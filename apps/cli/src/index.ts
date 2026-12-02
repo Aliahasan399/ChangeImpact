@@ -7,12 +7,12 @@ import {
   isChangeImpactError,
   type ScanConfigInput,
 } from "@changeimpact/core";
+import { runScan } from "@changeimpact/engine";
 import { Command, CommanderError } from "commander";
 import { formatSummary } from "./format.js";
-import { runScan } from "./scan.js";
 
-export { runScan } from "./scan.js";
-export type { RunScanOptions, RunScanResult } from "./scan.js";
+export { runScan } from "@changeimpact/engine";
+export type { RunScanOptions, RunScanResult } from "@changeimpact/engine";
 
 export const CLI_VERSION = "0.1.0";
 

@@ -44,6 +44,9 @@ importers:
       '@changeimpact/core':
         specifier: workspace:*
         version: link:../../packages/core
+      '@changeimpact/engine':
+        specifier: workspace:*
+        version: link:../../packages/engine
       '@changeimpact/repo-intel':
         specifier: workspace:*
         version: link:../../packages/repo-intel
@@ -68,6 +71,21 @@ importers:
       zod:
         specifier: 4.6.7
         version: 4.6.7
+
+  packages/engine:
+    dependencies:
+      '@changeimpact/analyzer-ts':
+        specifier: workspace:*
+        version: link:../analyzer-ts
+      '@changeimpact/core':
+        specifier: workspace:*
+        version: link:../core
+      '@changeimpact/repo-intel':
+        specifier: workspace:*
+        version: link:../repo-intel
+      '@changeimpact/report':
+        specifier: workspace:*
+        version: link:../report
 
   packages/repo-intel:
     dependencies:

@@ -1,14 +1,26 @@
-export type ErrorCode =
-  | "E_USAGE"
-  | "E_REPO_NOT_FOUND"
-  | "E_REPO_INVALID"
-  | "E_PATH_ESCAPE"
-  | "E_LIMIT_EXCEEDED"
-  | "E_SCAN_ERROR"
-  | "E_PROJECT_LOAD"
-  | "E_PARSE"
-  | "E_ANALYSIS"
-  | "E_SCHEMA";
+export const ERROR_CODES = [
+  "E_USAGE",
+  "E_REPO_NOT_FOUND",
+  "E_REPO_INVALID",
+  "E_PATH_ESCAPE",
+  "E_LIMIT_EXCEEDED",
+  "E_SCAN_ERROR",
+  "E_PROJECT_LOAD",
+  "E_PARSE",
+  "E_ANALYSIS",
+  "E_SCHEMA",
+  "E_GIT",
+  "E_GIT_TIMEOUT",
+  "E_GIT_UNMERGED",
+  "E_GIT_UNSUPPORTED",
+  "E_GIT_NOT_FOUND",
+  "E_GIT_WORKTREE_CHANGED",
+  "E_BASE_NOT_FOUND",
+  "E_HEAD_NOT_FOUND",
+  "E_GIT_MERGE_BASE_NOT_FOUND",
+] as const;
+
+export type ErrorCode = (typeof ERROR_CODES)[number];
 
 export type ErrorDetails = Readonly<Record<string, unknown>>;
 

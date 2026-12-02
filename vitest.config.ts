@@ -12,6 +12,7 @@ export default defineConfig({
       "@changeimpact/repo-intel": source("./packages/repo-intel/src/index.ts"),
       "@changeimpact/analyzer-ts": source("./packages/analyzer-ts/src/index.ts"),
       "@changeimpact/report": source("./packages/report/src/index.ts"),
+      "@changeimpact/engine": source("./packages/engine/src/index.ts"),
       "@changeimpact/cli": source("./apps/cli/src/index.ts"),
     },
   },

@@ -12,4 +12,13 @@ export {
   buildGraphSummary,
   stringifyGraphSummary,
 } from "./build.js";
+export {
+  ChangeReportSchema,
+  parseChangeReport,
+  type ChangeReport,
+  type ChangeReportFile,
+  type ChangeReportHunk,
+  type ChangeReportSymbolChange,
+} from "./change-schema.js";
+export { GapSchema } from "./schema.js";
 export { stableStringify } from "./stable-json.js";

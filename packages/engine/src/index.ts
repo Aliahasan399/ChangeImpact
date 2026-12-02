@@ -1,5 +1,9 @@
 import { analyzeManifest } from "@changeimpact/analyzer-ts";
-import type { AnalysisArtifacts, ScanConfigInput, ScanManifest } from "@changeimpact/core";
+import type {
+  AnalysisArtifacts,
+  ScanConfigInput,
+  ScanManifest,
+} from "@changeimpact/core";
 import {
   buildGraphSummary,
   stringifyGraphSummary,
@@ -19,8 +23,8 @@ export interface RunScanResult {
 }
 
 /**
- * Phase 1 composition root (ADR-020). No Git, diff, impact, test
- * recommendation, or risk stage is executed here.
+ * Phase 1 composition, moved unchanged from the CLI under ADR-023. No Git,
+ * diff, impact, test, risk, or AI stage is executed here.
  */
 export async function runScan(
   options: RunScanOptions,

@@ -1,3 +1,5 @@
+import type { GitConfig } from "./config.js";
+
 export const LANGUAGES = [
   "typescript",
   "tsx",
@@ -72,6 +74,20 @@ export const GAP_CODES = [
   "edge-limit",
   "symbol-limit",
   "package-json-error",
+  "git-error",
+  "dirty-worktree",
+  "binary-diff",
+  "symlink-change",
+  "submodule-unsupported",
+  "type-changed",
+  "mode-only-change",
+  "git-unknown-status",
+  "untracked-files-skipped",
+  "rename-ambiguous",
+  "ambiguous-symbol-match",
+  "unstable-symbol-match",
+  "staged-add-deleted-in-worktree",
+  "path-collision",
 ] as const;
 export type GapCode = (typeof GAP_CODES)[number];
 
@@ -168,4 +184,166 @@ export interface AnalysisArtifacts {
   gaps: AnalysisGap[];
   stats: AnalysisStats;
   analyzerVersion: string;
+}
+
+// --- Phase 2 contracts (ADR-023 through ADR-029) ---
+
+export const GIT_MODES = [
+  "file",
+  "executable",
+  "symlink",
+  "submodule",
+  "unknown",
+] as const;
+export type GitMode = (typeof GIT_MODES)[number];
+
+export const SNAPSHOT_KINDS = ["commit", "working-tree"] as const;
+export type SnapshotKind = (typeof SNAPSHOT_KINDS)[number];
+
+export const COMPARISON_MODES = ["merge-base", "direct"] as const;
+export type ComparisonMode = (typeof COMPARISON_MODES)[number];
+
+export const FILE_CHANGE_KINDS = [
+  "added",
+  "deleted",
+  "modified",
+  "renamed",
+  "copied",
+  "type-changed",
+  "mode-only",
+  "unsupported",
+] as const;
+export type FileChangeKind = (typeof FILE_CHANGE_KINDS)[number];
+
+export const SYMBOL_CHANGE_KINDS = [
+  "symbol-added",
+  "symbol-deleted",
+  "signature-changed",
+  "export-changed",
+  "body-changed",
+  "comment-only",
+  "file-level",
+] as const;
+export type SymbolChangeKind = (typeof SYMBOL_CHANGE_KINDS)[number];
+
+export interface RawPath {
+  display: string;
+  rawBase64: string;
+  rawDigest: string;
+}
+
+export interface RepositoryIdentity {
+  id: string;
+  provider: "local";
+  rootDigest: string;
+  remote?: {
+    host: string;
+    owner: string;
+    name: string;
+    urlHash: string;
+  };
+}
+
+export interface GitTreeEntry {
+  path: RawPath;
+  blobOid?: string;
+  mode: GitMode;
+  size: number;
+}
+
+export interface Snapshot {
+  id: string;
+  repositoryId: string;
+  kind: SnapshotKind;
+  commitSha?: string;
+  dirty: boolean;
+  includeUntracked: boolean;
+  treeDigest: string;
+  tree: GitTreeEntry[];
+  gaps: AnalysisGap[];
+}
+
+export interface SnapshotRequest {
+  root: string;
+  base: string;
+  head: string;
+  comparison: ComparisonMode;
+  includeUntracked: boolean;
+  gitConfig: GitConfig;
+}
+
+export interface Hunk {
+  id: string;
+  oldStart: number;
+  oldLines: number;
+  newStart: number;
+  newLines: number;
+}
+
+export interface FileChange {
+  id: string;
+  kind: FileChangeKind;
+  oldPath?: RawPath;
+  newPath?: RawPath;
+  oldOid?: string;
+  newOid?: string;
+  oldMode?: GitMode;
+  newMode?: GitMode;
+  modeChanged?: boolean;
+  similarity?: number;
+  copySource?: RawPath;
+  binary: boolean;
+  hunks: Hunk[];
+  gaps: AnalysisGap[];
+}
+
+export interface GitChangeSetStats {
+  added: number;
+  deleted: number;
+  modified: number;
+  renamed: number;
+  copied: number;
+  binary: number;
+  hunks: number;
+  unmappedLineRanges: number;
+}
+
+export interface GitChangeSet {
+  id: string;
+  baseSnapshotId: string;
+  headSnapshotId: string;
+  comparison: ComparisonMode;
+  mergeBase?: string;
+  files: FileChange[];
+  stats: GitChangeSetStats;
+  gaps: AnalysisGap[];
+}
+
+export interface LineRange {
+  start: number;
+  end: number;
+}
+
+export interface SymbolChange {
+  id: string;
+  changeId: string;
+  hunkId?: string;
+  targetPath: RawPath;
+  symbolId?: string;
+  oldSymbolId?: string;
+  newSymbolId?: string;
+  kind: SymbolChangeKind;
+  certainty: Certainty;
+  confidenceBasis: string;
+  lineRange?: LineRange;
+  alsoMatched?: string[];
+  evidenceRefs?: string[];
+}
+
+export interface EffectiveLimits {
+  maxFileBytes: number;
+  maxBlobBytes: number;
+  maxGaps: number;
+  maxSymbolMatchesPerHunk: number;
+  maxRenameCandidates: number;
 }

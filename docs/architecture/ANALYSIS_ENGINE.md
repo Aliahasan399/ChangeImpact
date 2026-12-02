@@ -180,62 +180,68 @@ Performance: `getSymbolAtLocation` is the expensive step. Phase 1 starts correct
 
 These are labeled in `certainty` and, where applicable, `gaps`.
 
-## 7. Change analysis
+## 7. Change analysis (Phase 2 design; see ADR-023–ADR-029)
 
 ### 7.1 Git invocation
 
-All Git commands are executed with:
+Git access belongs solely to `@changeimpact/git-intel`. The runner builds argv in three explicit layers (ADR-024):
 
-```
-git -c core.hooksPath= -c diff.external= -c diff.<driver>.command= \
-    --no-pager --no-ext-diff --no-textconv <command>
-```
+1. **Global options on every call:** `-c core.hooksPath=`, `-c core.pager=`, `-c pager.diff=false`, `-c core.fsmonitor=false`, `--no-pager`, `--no-optional-locks`.
+2. **Environment sanitization:** force `GIT_CONFIG_NOSYSTEM=1`, `GIT_TERMINAL_PROMPT=0`, `GIT_OPTIONAL_LOCKS=0`, `GIT_PAGER=cat`; unset `GIT_EXTERNAL_DIFF`, `GIT_DIFF_OPTS`, `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_CONFIG`, `GIT_CONFIG_COUNT`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_SSH_COMMAND`, `GIT_ASKPASS`, `GIT_TRACE*`; sandbox `HOME`/`XDG_CONFIG_HOME`.
+3. **Subcommand-specific options only where valid:** `diff` alone receives `--no-ext-diff`, `--no-textconv`, `--unified=0`, `--no-color`, `--raw -z`, `--find-renames=50%`, optional `--find-copies=80%`; `ls-tree` uses `-r -z --long`; `status` uses `--porcelain=v1 -z --untracked-files=all|no`; `cat-file`, `rev-parse`, `merge-base`, `for-each-ref`, and `version` use only their own options.
 
-Plus `--no-optional-locks`, sanitized env (`GIT_CONFIG_NOSYSTEM=1`, `GIT_TERMINAL_PROMPT=0`), and a timeout. Never run `checkout`, `reset`, `clean`, or hooks.
+No shell, no string-built commands; refs and pathspecs are validated then passed as argv after `--`. SHA-256 repositories are explicitly rejected with `E_GIT_UNSUPPORTED`.
 
-### 7.2 Snapshot identity
+### 7.2 Identity and hashing
 
-```
-snapshotId = sha256(commitSha + dirtyFlag + sorted(filePath + contentHash) + analyzerVersion)
-```
+All hashes use domain-separated, length-prefixed encoding (ADR-025). Exact inputs:
 
-This makes a snapshot reproducible even with uncommitted changes.
+- `treeDigest = sha256("changeimpact.tree.v1" || sortedEntries)`. Entries sort by raw path bytes; each contributes raw path bytes, `rawDigest`, `mode`, `objectRef` (`blobOid` for committed trees, `contentHash` for worktree files), and `size`. File text, timestamps, author/committer identity, and absolute paths are excluded.
+- `snapshotId = sha256("changeimpact.snapshot.v1" || repositoryId || kind || commitSha-or-empty || dirtyFlag || includeUntrackedFlag || treeDigest)`. Excluded: analyzer/git-intel versions, Git version, all config hashes, timestamps, absolute paths.
+- `analysisId = sha256("changeimpact.analysis.v2" || baseSnapshotId || headSnapshotId || gitConfigHash || effectiveLimitsHash || analyzerVersion || gitIntelVersion || gitVersion || reportSchemaVersion)`.
+  - `gitConfigHash`: `comparison`, `renameThreshold`, `copyThreshold`, `detectCopies`, and path-filter/exclude settings affecting the analyzed file set.
+  - `effectiveLimitsHash`: only limits that can change a successful report or its gaps — `maxFileBytes`, `maxBlobBytes`, `maxGaps`, `maxSymbolMatchesPerHunk`, `maxRenameCandidates`. These are recorded in report metadata.
+  - Hard-failure limits (`maxFiles`, `maxDirectories`, `maxEntries`, `maxTotalBytes`, `maxDepth`, `maxOutputBytes`, `maxPatchBytes`, `maxChangedFiles`, `maxHunks`, `maxHunkLines`, `commandTimeoutMs`, path length) and timeouts are excluded from `analysisId`. Exceeding any of them produces a typed incomplete/failure result (`E_LIMIT_EXCEEDED` / `E_GIT_TIMEOUT`), never a complete report.
+  - Git version is **included** as normalized `git version` output because it can affect diff/rename behavior. It is recorded in report metadata. Full-report byte identity therefore requires the same Git version; CI must pin a behavioral version for golden tests, or golden assertions must compare a version-independent `changeDigest` while asserting recorded `gitVersion`. Run IDs, AI state, and absolute paths remain excluded.
 
-### 7.3 Diff parsing
+Reports contain both snapshot IDs and `analysisId`; snapshots are immutable.
 
-Commands:
+### 7.3 Comparison and WORKING_TREE
 
-```
-git diff --name-status -z --find-renames=50% <base>...<head>
-git diff --unified=0 --no-color --no-ext-diff --no-textconv <base>...<head> -- <paths>
-```
+Default comparison is three-dot merge-base; `comparison: "direct"` selects two-dot tree comparison. Missing base/merge-base fails explicitly.
 
-Parse unified hunks ourselves (small, testable parser) rather than adding a dependency initially.
+`WORKING_TREE` head semantics (ADR-025):
+- HEAD OID is context only; content is the worktree snapshot from `repo-intel`.
+- Status comes from `git status --porcelain=v1 -z`.
+- Staged (`M `, `A `, `R `, `C `) and unstaged (` M`, ` D`, `MM`) changes use final worktree content. Staged/worktree deletions are deleted files; `AD` emits `staged-add-deleted-in-worktree`.
+- `??` untracked files are excluded by default with `untracked-files-skipped`; included as added when `includeUntracked=true`.
+- Unmerged statuses fail `E_GIT_UNMERGED`.
+- Captured worktree bytes are authoritative for scanning and hunk-to-symbol mapping. Immutable capture means those bytes are fixed in the snapshot artifact, **not** that the filesystem is atomically frozen.
+- Mutation detection: hash captured files, run status/diff with pathspecs from that capture, re-hash, and compare. If paths or hashes changed, discard and retry once with a fresh capture; if still changed, fail `E_GIT_WORKTREE_CHANGED`. This is before/after detection, not an atomic guarantee. A local process mutating files during the initial capture remains a residual limitation; committed snapshots are immune because Git objects are immutable.
 
-`Change` record:
+### 7.4 Diff parsing
 
-```
-filePath, oldPath?, changeType (added|deleted|modified|renamed),
-hunks[{oldStart,oldLines,newStart,newLines}],
-oldContentHash?, newContentHash?
-```
+Authoritative file identity comes from `git diff --raw -z` status records (A/D/M/R/C/T/mode-only/binary/unmerged). Patches come from a strict `--unified=0 --no-ext-diff --no-textconv` parser. Hunk ranges are half-open `[start, start + lines)`. CRLF and `\ No newline at end of file` are handled explicitly.
 
-### 7.4 Mapping hunks to symbols
+Paths use ADR-027 `RawPath`: `rawBase64` authoritative, `display` an injective POSIX string for Phase 1 `ScanManifest.path`, `rawDigest` for Phase 2 IDs. Invalid UTF-8 bytes are escaped as `\xNN`; literal backslashes as `\\`; control characters as `\n`/`\r`/`\t`/`\u00XX`. Display collisions fail rather than merge.
 
-For modified files, parse both sides (base content via `git show <base>:<path>`; head from disk or `git show`):
+### 7.5 Changed-symbol mapping
 
-1. Determine symbols whose ranges intersect any hunk on either side.
-2. Classify:
-   - `symbol-added` / `symbol-deleted`
-   - `signature-changed` (signature node range intersects; parameters/return/type changed)
-   - `export-changed` (export modifier/declaration/export list intersects)
-   - `body-changed`
-   - `file-level` fallback when no symbol range intersects.
-3. If a file is renamed, match symbols by `(qualifiedName, kind, signatureHash)`; unmatched symbols become delete+add.
-4. If a symbol's body hash is unchanged, do not emit a body change even if whitespace shifted.
-5. Comment-only hunks are `comment-only`; they do not seed impact unless configured.
+Phase 1 `SymbolNode` existing fields are `id`, `fileId`, `path`, `name`, `qualifiedName`, `kind`, `exported`, `defaultExport`, line/column/offset starts and ends, `signatureHash`, and `bodyHash`. It has no signature span, export span, body span, ordinal, or cross-revision identity. Phase 2 derives `ordinal`, `logicalSymbolKey`, optional ranges, and `rawPathDigest` in the engine; Phase 1 artifacts are never mutated.
 
-Changed symbol IDs are the seeds for impact traversal. File-level changes seed the file node.
+- Two separate procedures:
+  - **Same path:** group by `(rawPathDigest, qualifiedName, kind)`. Unique candidate on each side with at least one equal hash (`signatureHash` or `bodyHash`) → `confirmed`. Unique candidate with **both hashes differing** → capped at `probable`, `confidenceBasis: "same-name-kind-only"`, and `unstable-symbol-match` gap; ordinal cannot upgrade it. Multiple candidates → pair by equal `signatureHash`, then equal `bodyHash`, then `ordinal` only as a hint; ordinal-only or hash-less ties → `ambiguous-symbol-match` and `inferred`.
+  - **Renamed file:** use the Git R association to pair old and new paths; path-digest equality is not required. Group by `(qualifiedName, kind)` within the rename pair and use the same pairing order; cap at `probable`, and at `inferred` with `unstable-symbol-match` if both hashes differ. Ambiguity emits `rename-ambiguous`.
+- `ordinal` is a deterministic disambiguation hint from `startOffset` order, not an identity guarantee. Inserting an overload can shift ordinals. When both hashes change, ordinal alone cannot establish a confirmed logical-symbol match; the result is capped, explicitly gapped, or falls back to delete+add.
+- Each hunk is split into old-side deleted lines and new-side added lines. Deleted lines map to base symbols; added lines map to head symbols; the matched sets are then compared.
+- Classification: export flag differs → `export-changed`; `signatureHash` differs → `signature-changed`; `bodyHash` differs → `body-changed`; normalized hashes equal but raw text differs → `comment-only`; base only → `symbol-deleted`; head only → `symbol-added`; no symbols → `file-level` plus `unmapped-line-range` gap.
+- Innermost overlapping symbol wins with deterministic tie-breaks; other overlaps are capped in `alsoMatched`.
+- Same path + same blob OID + different mode → `mode-only-change` with no symbol changes. Different OID is a content change with a `modeChanged` flag.
+- The report exposes only `certainty` and `confidenceBasis`. Numeric weights (`confirmed=0.95`, `probable=0.75`, `inferred=0.50`, `unknown=0.0`) are **internal engine ordering values only**, not serialized, not calibrated probabilities, and not usable for risk multiplication. No runtime claim is made.
+
+### 7.6 Resource limits and gaps
+
+Defaults and hard maxima are defined in ADR-029 (timeout 30 s/300 s, output 64/256 MiB, patch 32/128 MiB, changed files 5k/50k, hunks 50k/500k, hunk lines 100k/1M, symbol matches 16/256, rename candidates 8/64). Effective content-affecting limits (`maxFileBytes`, `maxBlobBytes`, `maxGaps`, `maxSymbolMatchesPerHunk`, `maxRenameCandidates`) are hashed into `analysisId` and recorded in report metadata. Hard-limit exhaustion always produces a typed incomplete/failure result (`E_LIMIT_EXCEEDED` / `E_GIT_TIMEOUT`), never a complete report. Unsupported or weak-evidence cases become explicit gaps. The analyzer wall-clock timeout remains an accepted limitation.
 
 ## 8. Impact traversal
 

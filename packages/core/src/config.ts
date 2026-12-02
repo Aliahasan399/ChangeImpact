@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { COMPARISON_MODES } from "./types.js";
 
 const MiB = 1024 * 1024;
 
@@ -20,4 +21,42 @@ export function resolveScanConfig(
   input: ScanConfigInput = {},
 ): ScanConfig {
   return ScanConfigSchema.parse(input);
+}
+
+/** Phase 2 Git configuration (ADR-029). */
+export const GitConfigSchema = z.strictObject({
+  comparison: z.enum(COMPARISON_MODES).default("merge-base"),
+  includeUntracked: z.boolean().default(false),
+  exclude: z.array(z.string().min(1)).max(1_000).default([]),
+  commandTimeoutMs: z.number().int().min(1).max(300_000).default(30_000),
+  maxOutputBytes: z
+    .number()
+    .int()
+    .min(1)
+    .max(256 * MiB)
+    .default(64 * MiB),
+  maxPatchBytes: z
+    .number()
+    .int()
+    .min(1)
+    .max(128 * MiB)
+    .default(32 * MiB),
+  maxChangedFiles: z.number().int().min(1).max(50_000).default(5_000),
+  maxHunks: z.number().int().min(1).max(500_000).default(50_000),
+  maxHunkLines: z.number().int().min(1).max(1_000_000).default(100_000),
+  maxBlobBytes: z.number().int().min(1).max(1024 * MiB).default(2 * MiB),
+  maxSymbolMatchesPerHunk: z.number().int().min(1).max(256).default(16),
+  maxRenameCandidates: z.number().int().min(1).max(64).default(8),
+  renameThreshold: z.number().int().min(1).max(100).default(50),
+  copyThreshold: z.number().int().min(1).max(100).default(80),
+  detectCopies: z.boolean().default(false),
+  worktreeConsistencyRetries: z.number().int().min(0).max(3).default(1),
+  rawPathBytes: z.number().int().min(1).max(8_192).default(4_096),
+});
+
+export type GitConfig = z.infer<typeof GitConfigSchema>;
+export type GitConfigInput = z.input<typeof GitConfigSchema>;
+
+export function resolveGitConfig(input: GitConfigInput = {}): GitConfig {
+  return GitConfigSchema.parse(input);
 }

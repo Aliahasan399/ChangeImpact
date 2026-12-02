@@ -45,44 +45,51 @@ Crossing a boundary requires validation and an explicit policy check.
 
 ## 4. Git hardening (critical)
 
-Every Git command uses a single hardened runner:
+All Git access goes through one runner in `@changeimpact/git-intel` (ADR-024). argv is built in three distinct layers; options are not applied indiscriminately.
+
+### 4.1 Global options — every invocation
 
 ```
-git
-  -c core.hooksPath=
-  -c diff.external=
-  -c core.pager=
-  -c pager.diff=false
-  --no-pager
-  --no-ext-diff
-  --no-textconv
-  --no-optional-locks
+-c core.hooksPath=
+-c core.pager=
+-c pager.diff=false
+-c core.fsmonitor=false
+--no-pager
+--no-optional-locks
 ```
 
-Environment:
+### 4.2 Environment sanitization — separate from argv
 
-```
-GIT_CONFIG_NOSYSTEM=1
-GIT_TERMINAL_PROMPT=0
-GIT_OPTIONAL_LOCKS=0
-GIT_PAGER=cat
-GIT_EXTERNAL_DIFF=            # unset; never inherit
-HOME=<sandbox temp>           # isolate user gitconfig
-XDG_CONFIG_HOME=<sandbox>
-```
+Forced: `GIT_CONFIG_NOSYSTEM=1`, `GIT_TERMINAL_PROMPT=0`, `GIT_OPTIONAL_LOCKS=0`, `GIT_PAGER=cat`.\
+Unset: `GIT_EXTERNAL_DIFF`, `GIT_DIFF_OPTS`, `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_CONFIG`, `GIT_CONFIG_COUNT`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_SSH_COMMAND`, `GIT_ASKPASS`, `GIT_TRACE*`.\
+Sandbox `HOME` and `XDG_CONFIG_HOME`.
 
-`--no-ext-diff` and `--no-textconv` are the authoritative controls. Empty config overrides are defense in depth, and the sandboxed `HOME` prevents user/system config from reintroducing drivers.
+### 4.3 Subcommand-specific options
 
-Rules:
+| Subcommand | Permitted options |
+| --- | --- |
+| `rev-parse` | `--verify`, `--end-of-options`, `--show-object-format` |
+| `cat-file` | explicit blob read; no diff flags |
+| `ls-tree` | `-r -z --long <tree>` |
+| `diff` | `--raw -z`, `--unified=0`, `--no-color`, `--no-ext-diff`, `--no-textconv`, `--find-renames=<n>%`, optional `--find-copies=<n>%` |
+| `status` | `--porcelain=v1 -z --untracked-files=all\|no` |
+| `merge-base` | refs only |
+| `for-each-ref` | `--format=<safe>` |
+| `version` | none |
 
-- Only allowlisted subcommands: `rev-parse`, `status`, `log`, `show`, `diff`, `ls-files`, `cat-file`, `for-each-ref`.
-- Never `checkout`, `switch`, `reset`, `clean`, `stash`, `apply`, `am`, `rebase`, `pull`, `fetch`, `submodule update`, `config --global`.
-- Always pass `--` before pathspecs.
-- Reject refs that begin with `-` or contain control characters.
-- Timeout every command (default 30 s; diff larger than cap fails with `E_LIMIT_EXCEEDED`).
-- Capture stdout/stderr with size caps; never stream unbounded output.
+`--no-ext-diff` and `--no-textconv` are authoritative for `diff` only; empty config overrides are defense in depth.
 
-Note: `git show`/`diff` can still read repository files only; no writes occur.
+### 4.4 Invocation and input rules
+
+- Argument arrays only; never `exec`, shell strings, or template-built commands.
+- Allowlisted read-only subcommands only. Never `checkout`, `switch`, `reset`, `clean`, `stash`, `apply`, `am`, `rebase`, `pull`, `fetch`, `submodule update`, or `config` writes.
+- Refs validated before argv and resolved with `--end-of-options`; reject leading `-`, control characters, whitespace, `..`, `@{`, `:`, `\`, and glob metacharacters unless explicit OIDs.
+- Pathspecs only after `--`; use validated `RawPath` bytes (ADR-027).
+- Detect object format; SHA-256 repositories are rejected with `E_GIT_UNSUPPORTED`.
+- Timeouts, stdout/stderr caps, cancellation with process termination, typed errors (`E_GIT_TIMEOUT`, `E_GIT`, `E_GIT_UNSUPPORTED`, `E_LIMIT_EXCEEDED`).
+- Exact argv assertions in tests prevent option leakage between subcommands.
+- For `WORKING_TREE`, hash files before and after Git commands; retry once, then fail `E_GIT_WORKTREE_CHANGED` to avoid mixed state.
+- Git commands read repository state only; no writes occur.
 
 ## 5. Filesystem and path safety
 

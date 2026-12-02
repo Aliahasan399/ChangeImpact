@@ -5,6 +5,7 @@
     { "path": "packages/repo-intel" },
     { "path": "packages/analyzer-ts" },
     { "path": "packages/report" },
+    { "path": "packages/engine" },
     { "path": "apps/cli" }
   ]
 }

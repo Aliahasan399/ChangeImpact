@@ -144,9 +144,11 @@ interface RepositorySource {
 
 interface SnapshotRequest {
   repository: RepositorySource;
-  baseRef?: string;
-  headRef?: string;             // default: working tree
-  includeUntracked?: boolean;
+  baseRef?: string;             // validated ref or OID
+  headRef?: string;             // validated ref, OID, or "WORKING_TREE"
+  comparison?: "merge-base" | "direct";  // default: merge-base
+  includeUntracked?: boolean;   // default: false
+  gitConfig?: GitConfigInput;   // validated by core GitConfigSchema
 }
 
 interface ScanManifest {
@@ -186,6 +188,7 @@ Rules:
 - Adapters return plain data, never class instances with behavior, so results can be serialized and diffed.
 - All IDs are deterministic and stable for the same snapshot.
 - Every artifact carries `analyzerVersion` and `confidence`.
+- Phase 2 refines these conceptual contracts in `ANALYSIS_ENGINE.md` §7 and ADR-023–ADR-029; where a refined contract differs, the ADRs govern. Phase 1 contracts and `graph-summary@1.0` are unchanged.
 
 ## 7. API architecture
 

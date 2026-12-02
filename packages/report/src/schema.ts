@@ -51,7 +51,7 @@ const EdgeSchema = z.strictObject({
   spanEnd: z.number().int().nonnegative().optional(),
 });
 
-const GapSchema = z.strictObject({
+export const GapSchema = z.strictObject({
   code: z.enum(GAP_CODES),
   filePath: z.string().min(1).optional(),
   detail: z.string().min(1).max(500),

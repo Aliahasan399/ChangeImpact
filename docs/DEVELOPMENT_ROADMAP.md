@@ -144,55 +144,68 @@ Prove that a JS/TS repository can be scanned and modeled deterministically, with
 
 ## Phase 2 — Git intelligence
 
-**Git intelligence starts here.** Phase 1 does not implement or scaffold Git execution.
+**Git intelligence starts here.** Phase 1 does not implement or scaffold Git execution. Phase 2 design is governed by ADR-023–ADR-029.
 
 ### Objectives
-Create reproducible snapshots and map a real diff to changed files and symbols without executing repository code.
+Create reproducible snapshots and map a real diff to changed files and symbols without executing repository code, while keeping Phase 1 behavior and `graph-summary@1.0` unchanged.
 
 ### Deliverables
 1. `@changeimpact/git-intel`:
-   - hardened Git runner (settings from SECURITY §4)
-   - snapshot identity (commit, dirty, content digest)
-   - diff parser (`-U0`, name-status, renames)
-   - file content retrieval at base/head (`git show`)
-2. Change mapping:
-   - hunk → symbol ranges (old/new)
-   - change types: added/deleted/modified/renamed
-   - symbol change kinds: signature/export/body/comment/file-level
-3. CLI: `changeimpact changes --base <ref> --head <ref> --format json|text`.
-4. Fixture repo C with a scripted history covering renames, signature changes, deletions, and dirty trees.
+   - layered hardened Git runner (global options, environment sanitization, subcommand-specific options)
+   - repository identity, object-format check, and SHA-256 rejection
+   - `treeDigest`, `snapshotId`, `analysisId` (ADR-025)
+   - tree inspection, blob content retrieval, raw diff and hunk parsing
+2. `@changeimpact/engine`:
+   - move `runScan()` unchanged from CLI
+   - `runChangeAnalysis()` composition
+   - derived symbol keys and old/new-side hunk mapping (ADR-026)
+3. `@changeimpact/repo-intel`: `scanVirtualFiles()` for in-memory Git blobs using Phase 1 caps and ADR-027 display paths
+4. `@changeimpact/report`: strict `change-report@1.0`; Phase 1 schema untouched
+5. CLI: `changeimpact changes --base <ref> --head <ref> --format json|text`.
+6. Fixture repo C: add/delete/modify/rename/copy/signature/body/export/comment-only/mode-only/binary/unusual-filename/dirty-worktree history.
 
 ### Technical tasks
-- Implement Git runner with timeout, output caps, sanitized env, allowlisted subcommands.
-- Parse `--name-status -z` and unified hunks; handle CRLF and no-newline markers.
-- Build base/head symbol tables; hash normalization; rename matching.
-- Classify changes; emit `ChangeSet` artifact.
-- Add dirty-worktree snapshot mode and explicit `dirty` flag.
-- Add the Git security test matrix: malicious `.git/config` (`diff.external`, `textconv`, hooks, pager), unusual refs (`-`-prefixed, control characters, missing refs), unusual filenames (spaces, newlines, Unicode, leading dashes, quotes), Windows junctions/reparse points, path escape attempts, and command timeouts.
+- Build argv in three layers; assert exact argv per subcommand; reject SHA-256 repos.
+- Parse `--raw -z` statuses and `--unified=0` hunks; CRLF/no-newline handling.
+- Define exact WORKING_TREE semantics for committed, staged, unstaged, deleted, and untracked files; implement retry-then-fail consistency.
+- Compute logical symbol keys without requiring `signatureHash` equality; use separate same-path and Git-rename-pair procedures; treat `ordinal` as a hint only.
+- Map old-side deletions and new-side additions separately; emit explicit `ambiguous-symbol-match` / `rename-ambiguous` gaps instead of silent false matches.
+- Expose only `certainty` and `confidenceBasis`; keep numeric tier weights internal to the engine.
+- Exclude Git version from `analysisId` and reports; enforce a documented minimum Git version instead.
+- Treat captured worktree bytes as authoritative; implement before/after mutation detection, not an atomic-snapshot claim.
+- Apply ADR-029 resource defaults/maxima; emit explicit gaps for unsupported objects.
 
 ### Dependencies
-- Phase 1 symbol model.
+- Phase 1 symbol model and strict `graph-summary@1.0`.
+- Human approval of ADR-023–ADR-029.
 
 ### Acceptance criteria
-- Fixture C: changed symbols and change kinds match the expected fixture exactly.
-- Rename without content change is `renamed`, not delete+add.
-- Signature change is distinguished from body change.
-- Malicious `diff.external`/`textconv` config cannot execute a marker binary (test asserts no file created).
-- Base ref missing fails with `E_BASE_NOT_FOUND`, not a partial result.
-- Determinism holds across OSes for the same fixture history.
-- Git commands time out with `E_GIT_TIMEOUT`; no command runs without the hardened flags.
+- Fixture C: changed symbols and change kinds match exactly; signature changes still match the logical symbol via same-path pairing.
+- Renames match via the Git rename association without requiring path-digest equality; rename without content change is `renamed`, not delete+add; copies are opt-in and labeled.
+- Inserting an overload or same-kind symbol produces explicit ambiguity or correct hash-based pairing, never a silent false match.
+- Mode-only changes are detected from old/new mode + blob OID and produce no symbol change.
+- Invalid UTF-8 and backslash-containing filenames are preserved without display collisions.
+- WORKING_TREE staged/unstaged/deleted/untracked states are represented exactly; captured bytes are authoritative; mixed-state analysis retries then fails cleanly.
+- Malicious Git config cannot execute hooks, external diff, textconv, or pagers; exact argv tests pass.
+- SHA-256 repositories fail with `E_GIT_UNSUPPORTED`.
+- `treeDigest`, `snapshotId`, `analysisId` use exact ADR-025 inputs; Git version and resource caps are excluded; only `certainty`/`confidenceBasis` are serialized.
+- Change reports are deterministic for a given `analysisId`; full-report byte identity requires the same Git version, which CI pins for golden tests. Version-independent `changeDigest` equality is asserted separately. `graph-summary@1.0` remains strict and unchanged.
+- `analysisId` includes Git version and content-affecting effective limits; hard-limit exhaustion yields typed incomplete/failure results and never a complete report.
+- Git timeouts/caps fail with typed errors; no process remains after timeout.
 
 ### Required tests
-- Unit: diff parser (binary, CRLF, rename, mode change), range intersection, hash normalization.
-- Integration: fixture C golden change set.
-- Security: ext-diff, textconv, hooks, pager, `core.hooksPath`, unusual refs, unusual filenames, Windows junctions/reparse points, path escape, command timeout. See SECURITY §14.
-- Cross-platform: line endings and path separators.
+- Unit: layered argv, env sanitization, ref/path validation, raw status parser, hunk parser, same-path/rename symbol matching, overload insertion and ordinal shift, old/new-side mapping, internal-only tier weights, exact hash inputs/exclusions.
+- Integration: fixture C golden change report; dirty-tree scenarios; virtual manifest equivalence; cross-Git-version report equality.
+- Security: ext-diff, textconv, hooks, pager, `core.fsmonitor`, unusual refs/filenames, Windows junctions/reparse points, path escape, timeout/output caps, SHA-256 rejection.
+- Adversarial: malformed hunks, ambiguous renames, ordinal collisions, worktree mutation during analysis, invalid UTF-8 paths.
+- Cross-platform: line endings, path separators, case-only rename behavior.
 
 ### Risks
 - Git output differences across versions.
 - Shallow clones/CI fetch depth.
 - Ambiguous symbol mapping for heavily edited files.
-- Worktrees and submodules (explicitly unsupported in MVP, must error clearly).
+- Framework and nested tsconfig behavior remains deferred (ADR-022).
+- Submodules/worktrees explicitly unsupported; fail clearly.
 
 ---
 
