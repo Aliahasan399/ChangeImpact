@@ -1,0 +1,131 @@
+# ChangeImpact
+
+> Understand the blast radius of every code change.
+
+ChangeImpact is a local-first, evidence-based change impact analysis tool for JavaScript and TypeScript repositories. It combines deterministic static analysis with optional, consent-gated AI explanations to answer three questions about a change:
+
+1. **What can this change affect?** — direct and transitive dependents, derived from a real import/symbol graph.
+2. **What should be re-tested?** — ranked test recommendations with traceable reasons.
+3. **How risky is it?** — an explainable score built from visible factors, never a black box.
+
+## Status
+
+**Phase 0 — Research and architecture: complete.**  
+**Phase 1 — Repository intelligence: implemented as a local CLI, with deterministic graph-summary JSON.**  
+Phases 2–8 are not started. There is no Git diff analysis, impact traversal, test recommendation, risk scoring, AI, API, database, queue, or dashboard.
+
+## Phase 1 usage
+
+Prerequisites: Node.js 24+ and pnpm 11.9 (Git is not required for Phase 1 scanning).
+
+```bash
+pnpm install
+pnpm build
+pnpm test
+pnpm test:integration
+
+# human-readable summary
+pnpm scan fixtures/basic
+
+# deterministic JSON
+pnpm scan fixtures/basic --format json --out report.json
+
+# configurable hard limits
+pnpm scan fixtures/basic --max-files 5000 --max-directories 2000 --max-entries 50000 --max-file-bytes 1048576
+```
+
+Exit codes: `0` success, `2` usage/repository error, `3` analysis or hard-limit failure.
+
+The report is `graph-summary@1.0`: files, supported symbols, file/symbol edges, explicit gaps, and counts. The same input and analyzer version produce byte-identical JSON.
+
+### Phase 1 support
+
+- JavaScript/TypeScript: `.ts`, `.tsx`, `.js`, `.jsx`, `.mjs`, `.cjs`.
+- Static ES imports/exports, re-exports, type-only imports, literal `require(...)`, literal `import(...)`.
+- TypeScript root-`tsconfig` module resolution and `paths` aliases, including workspace package imports.
+- Deterministic IDs, SHA-256 content hashes, POSIX-relative paths.
+- Explicit gaps for unsupported files, binaries, oversized files, dynamic specifiers, unresolved internal modules, parse errors, and skipped symlinks/junctions.
+
+### Known Phase 1 limitations
+
+- Static relationships do not prove runtime behavior. No finding says code "will" execute.
+- Non-literal dynamic imports/requires are gaps, not resolved edges.
+- Framework conventions (Next.js routes, NestJS DI, decorators) are not modeled.
+- Phase 1 applies the root `tsconfig` to all files; nested per-package configs and solution-style project references are not loaded separately (ADR-022).
+- Symlinks, junctions, and reparse points are skipped rather than followed.
+- Pure declaration of `exported`/`defaultExport` is syntactic; barrel alias semantics may differ from a runtime bundler.
+- No Git history is read; no diff, impact, test, or risk stage exists.
+- `maxFiles` and `maxTotalBytes` are hard failures; per-file skips are gaps.
+- Phase 1 enforces file/directory/size/depth/edge/symbol budgets but does not yet enforce a wall-clock parse timeout.
+- Branch coverage is 77.5%, below the 80% cross-phase target; OS-level fault injection and some error branches remain untested.
+- The analyzer uses the TypeScript 6 Compiler API because TypeScript 7.0 has no programmatic API (ADR-002), with a manifest allowlist host (ADR-021).
+- The CLI is the Phase 1 composition root; `@changeimpact/engine` is introduced in Phase 2 (ADR-020).
+
+### Security boundary
+
+Scanning does not execute repository code, install packages, run tests, invoke Git, or make network requests. It reads files under the canonical root only, skips symlinks/junctions, enforces caps, and never serializes source content or absolute host paths into the report.
+
+### Phase 1 verification (2026-12-02)
+
+- Windows local: build, typecheck, lint, 50 passing tests + 1 skipped (7 files), 6 focused integration tests, and coverage (86.3% statements / 86.8% lines; 77.5% branches) pass. The skipped test is a Windows-privilege-dependent symlink case; it runs on Linux CI.
+- A synthetic 25,000-file tree exits with `E_LIMIT_EXCEEDED` (exit code 3) instead of OOM.
+- Linux CI is defined in `.github/workflows/ci.yml` and has not been executed on this Windows-only host; CI must confirm it before Phase 1 is considered fully closed.
+
+## Core principles
+
+- **Evidence before explanation.** Every finding cites deterministic evidence (file, span, analyzer, relationship kind).
+- **Deterministic analysis first.** The engine never asks an LLM to discover dependencies.
+- **Confirmed vs inferred is explicit.** Static/compiler-confirmed relationships are never presented as runtime proof.
+- **Local-first by default.** Analysis runs on the user's machine. No source code leaves it unless the user explicitly enables an AI feature.
+- **Explainable risk.** Every score exposes its factors, weights, and inputs.
+- **Modular engine.** The analysis engine is a library consumed by the CLI, API, worker, and GitHub integration — not coupled to the web UI.
+
+## Documentation
+
+| Document | Purpose |
+| --- | --- |
+| [docs/product/PRODUCT_REQUIREMENTS.md](docs/product/PRODUCT_REQUIREMENTS.md) | Problem, users, scope, requirements, success metrics |
+| [docs/architecture/SYSTEM_ARCHITECTURE.md](docs/architecture/SYSTEM_ARCHITECTURE.md) | System, component, data-flow, API, deployment architecture |
+| [docs/architecture/ANALYSIS_ENGINE.md](docs/architecture/ANALYSIS_ENGINE.md) | Parsing, graphing, diff, impact, tests, risk, evidence |
+| [docs/architecture/DATA_MODEL.md](docs/architecture/DATA_MODEL.md) | Entities, relationships, invariants, persistence |
+| [docs/architecture/SECURITY.md](docs/architecture/SECURITY.md) | Threat model, controls, privacy, AI boundaries |
+| [docs/architecture/TECH_STACK.md](docs/architecture/TECH_STACK.md) | Validated stack, versions, alternatives, deferrals |
+| [docs/COMPETITOR_RESEARCH.md](docs/COMPETITOR_RESEARCH.md) | CodeScene, Nx, Graphite, CodeQL, adjacent tools |
+| [docs/DEVELOPMENT_ROADMAP.md](docs/DEVELOPMENT_ROADMAP.md) | Phases 0–8 with acceptance criteria and tests |
+| [docs/decisions/ARCHITECTURE_DECISIONS.md](docs/decisions/ARCHITECTURE_DECISIONS.md) | ADR log for irreversible or high-impact choices |
+
+## Planned repository layout
+
+```
+changeimpact/
+├─ apps/
+│  ├─ api/          Fastify HTTP API (server mode)
+│  ├─ cli/          `changeimpact` command
+│  ├─ web/          Next.js dashboard
+│  └─ worker/       BullMQ background worker (later phase)
+├─ packages/
+│  ├─ core/         Domain types, evidence, confidence, graph interfaces, pure algorithms
+│  ├─ repo-intel/   Safe file discovery, ignore rules, caps, scan manifest
+│  ├─ analyzer-ts/  TypeScript/JavaScript project loading, symbols, dependency graph
+│  ├─ git-intel/    Git snapshot and diff intelligence
+│  ├─ engine/       Analysis orchestration and traversal
+│  ├─ report/       JSON/Markdown/HTML report generation
+│  ├─ ai/           Optional, evidence-only explanation layer
+│  └─ testing/      Fixture builders and golden-test helpers
+├─ integrations/
+│  └─ github/       GitHub App webhook + PR reporting
+├─ fixtures/        Small realistic repositories for tests
+└─ docs/
+```
+
+## Non-goals for the first release
+
+- Runtime tracing or dynamic instrumentation.
+- Languages other than JavaScript/TypeScript.
+- Cross-repository/cross-service contract analysis.
+- Autonomous code modification.
+- Hosting customer source code by default.
+
+## License
+
+License selection is an open decision (see ADR-013). Until decided, no license file is included.

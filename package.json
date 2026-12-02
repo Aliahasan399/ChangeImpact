@@ -1,0 +1,33 @@
+{
+  "name": "changeimpact",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@11.9.0",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "turbo run build",
+    "clean": "tsc -b --clean",
+    "typecheck": "turbo run typecheck",
+    "lint": "eslint .",
+    "pretest": "pnpm build",
+    "test": "vitest run",
+    "pretest:integration": "pnpm build",
+    "test:integration": "vitest run test/integration",
+    "test:coverage": "vitest run --coverage",
+    "scan": "node apps/cli/dist/index.js scan"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@types/node": "26.6.11",
+    "@types/picomatch": "4.0.3",
+    "@vitest/coverage-v8": "5.1.2",
+    "eslint": "10.16.0",
+    "turbo": "2.11.13",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.74.0",
+    "vitest": "5.1.2"
+  }
+}

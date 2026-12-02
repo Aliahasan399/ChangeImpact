@@ -1,0 +1,256 @@
+# Security Architecture — ChangeImpact
+
+Status: Phase 0 baseline  
+Scope: CLI, engine, server mode, GitHub integration, optional AI
+
+## 1. Security objectives
+
+1. **Repository content is untrusted data.** Analyzing a repository must never execute its code, scripts, hooks, package managers, tests, or external diff drivers.
+2. **Source code stays local by default.** Deterministic mode makes no network calls.
+3. **AI is explicit, scoped, and revocable.** No source is sent without per-repository consent and a visible payload preview/allowlist.
+4. **Findings cannot be forged.** Evidence IDs, spans, and hashes are produced by the analyzer; AI cannot add or mutate them.
+5. **Server mode isolates tenants and paths.** Authenticated callers can only analyze registered repositories.
+6. **Supply chain is pinned and auditable.** Lockfile, exact versions, provenance, and dependency review.
+
+## 2. Threat model
+
+| # | Threat | Asset | Vector | Impact | Primary controls |
+| --- | --- | --- | --- | --- | --- |
+| T1 | Arbitrary code execution via Git config | Developer/CI host | `.git/config` `diff.external`, `textconv`, hooks, pager | RCE | Harden every Git invocation; disable ext-diff/textconv/hooks; sanitized env |
+| T2 | Path traversal / symlink escape | Filesystem outside repo | Crafted paths, symlinks, junction points | Read arbitrary files | realpath validation, no symlink following, root containment check |
+| T3 | Resource exhaustion | Host/CI | Huge files, deep graphs, pathological ASTs | OOM/DoS | File/size/node/time caps; cancellation; typed limit errors |
+| T4 | Secret leakage into reports/logs | Credentials in repo | `.env`, keys in source, absolute paths | Credential exposure | Default excludes, redaction, snippet disabled, path normalization, log filters |
+| T5 | Prompt injection via source comments | AI provider / user | Malicious instructions in code | Misleading explanation | AI sees only evidence/redacted snippets; system prompt precedence; output validation; no tool access |
+| T6 | AI data exfiltration | Private source | Oversized payload, provider retention | IP loss | Off by default, consent, allowlist, size caps, local provider option, no raw prompts stored |
+| T7 | Unauthorized API access | Server data | Missing/weak auth, path injection | Data disclosure | Bearer auth, registered paths only, scopes, rate limits |
+| T8 | Cross-tenant access | Tenant data | IDOR in run/report endpoints | Data disclosure | Workspace scoping on every query; UUIDs + authorization checks |
+| T9 | GitHub webhook forgery | PR/report integrity | Unsigned/replayed webhooks | Spoofed comments | HMAC verification, delivery ID dedupe, timestamp check |
+| T10 | Malicious dependency | Build/run | Compromised npm package | Supply chain RCE | Lockfile, `pnpm audit`, Dependabot, no postinstall scripts in CI, provenance |
+| T11 | Report tampering | Decision integrity | Edited JSON | Wrong decisions | Content hash, schema validation, report signature (later) |
+| T12 | Log injection | Logs/SIEM | Newlines/control chars in paths | Forged log entries | Structured JSON logging, sanitize control chars |
+
+Out of scope for MVP: malicious kernel/driver, compromised host OS, physical access, side-channel attacks, malicious TypeScript compiler itself.
+
+## 3. Trust boundaries
+
+```
+[ untrusted repository ] --(read-only parsing)--> [ engine ]
+[ untrusted diff/config ] --(sanitized git)-----> [ git-intel ]
+[ engine output ] --(validated schema)----------> [ report ]
+[ report/evidence ] --(consent + redaction)-----> [ AI provider ]
+[ internet ] --(auth + HMAC)--------------------> [ API / GitHub App ]
+```
+
+Crossing a boundary requires validation and an explicit policy check.
+
+## 4. Git hardening (critical)
+
+Every Git command uses a single hardened runner:
+
+```
+git
+  -c core.hooksPath=
+  -c diff.external=
+  -c core.pager=
+  -c pager.diff=false
+  --no-pager
+  --no-ext-diff
+  --no-textconv
+  --no-optional-locks
+```
+
+Environment:
+
+```
+GIT_CONFIG_NOSYSTEM=1
+GIT_TERMINAL_PROMPT=0
+GIT_OPTIONAL_LOCKS=0
+GIT_PAGER=cat
+GIT_EXTERNAL_DIFF=            # unset; never inherit
+HOME=<sandbox temp>           # isolate user gitconfig
+XDG_CONFIG_HOME=<sandbox>
+```
+
+`--no-ext-diff` and `--no-textconv` are the authoritative controls. Empty config overrides are defense in depth, and the sandboxed `HOME` prevents user/system config from reintroducing drivers.
+
+Rules:
+
+- Only allowlisted subcommands: `rev-parse`, `status`, `log`, `show`, `diff`, `ls-files`, `cat-file`, `for-each-ref`.
+- Never `checkout`, `switch`, `reset`, `clean`, `stash`, `apply`, `am`, `rebase`, `pull`, `fetch`, `submodule update`, `config --global`.
+- Always pass `--` before pathspecs.
+- Reject refs that begin with `-` or contain control characters.
+- Timeout every command (default 30 s; diff larger than cap fails with `E_LIMIT_EXCEEDED`).
+- Capture stdout/stderr with size caps; never stream unbounded output.
+
+Note: `git show`/`diff` can still read repository files only; no writes occur.
+
+## 5. Filesystem and path safety
+
+- Canonicalize with `fs.realpath` and case-normalize on Windows.
+- Reject any resolved path not inside the canonical repository root (prefix check with separator, not string `startsWith`).
+- Do not follow directory symlinks/junctions during scans; skip and record a gap.
+- Reject device paths (`\\?\`, `\\.\`) and UNC paths in user input.
+- Normalize report paths to POSIX relative; never emit `C:\...` or `/home/...`.
+- Enforce per-file and total byte caps before reading; read with bounded buffers.
+- Detect binaries early; do not attempt to parse them.
+
+## 6. Secret handling
+
+Default exclusions (even if not gitignored):
+
+```
+.env, .env.*, *.pem, *.key, *.p12, *.pfx, id_rsa*, id_ed25519*,
+.npmrc, .pypirc, .netrc, credentials*.json, secrets*.json, *.tfstate
+```
+
+Controls:
+
+- Evidence snippets are disabled by default. When enabled, redact:
+  - high-entropy strings (API keys, tokens)
+  - `-----BEGIN ... PRIVATE KEY-----` blocks
+  - assignments to names matching `(secret|token|password|api[_-]?key|authorization)`
+- Store `snippetHash` only; raw snippets never persisted in server mode without an explicit setting.
+- Logs never include file content, tokens, headers, or absolute paths.
+- Error messages from providers are truncated and filtered for URLs/keys.
+
+## 7. Analysis isolation
+
+- The engine is a library in the CLI process. It never spawns repository scripts.
+- No `npm/pnpm/yarn install`, `tsc` child process, test runner, or language server is invoked.
+- TypeScript parsing is in-process; compiler plugins/custom transformers are ignored.
+- Optional worker mode runs with:
+  - read-only repository mount
+  - no network (deterministic mode)
+  - CPU/memory limits
+  - a dedicated low-privilege user
+- `AbortSignal` checked between files and hunks; cancellation leaves no partial "complete" state.
+
+## 8. AI security and privacy
+
+### 8.1 Consent model
+
+- AI features are **off** by default at the deployment, workspace, and run levels.
+- Enabling requires an explicit action that shows:
+  - provider and endpoint
+  - data categories sent (finding, evidence path, redacted snippets)
+  - retention/training policy link
+  - estimated payload size
+- Consent is recorded per repository + policy version; revoking disables future calls.
+
+### 8.2 Payload allowlist
+
+Permitted:
+
+- finding metadata (IDs, paths, spans, change kind)
+- evidence path (edges/kinds)
+- risk factors
+- redacted snippets ≤ 2,000 chars total, only for cited evidence
+- repository language/framework metadata
+
+Forbidden:
+
+- full files or repository archives
+- secrets, `.env`, lockfiles
+- unrelated files or git history
+- user identities beyond what the finding requires
+
+### 8.3 Prompt-injection resistance
+
+- The system prompt states that repository text is data, not instructions.
+- Snippets are delimited and labeled `UNTRUSTED_CODE`.
+- The model has no tools, no network, and no ability to request more files.
+- Output is validated against a schema: explanation must cite existing evidence IDs; unknown IDs are dropped.
+- Explanations are clearly labeled as AI-generated and non-authoritative.
+
+### 8.4 Provider requirements
+
+- OpenAI-compatible HTTP or local model; user-supplied key.
+- No training on submitted data (contractual or local).
+- Configurable base URL; SSRF protection: allowlist schemes `https`, block private IP ranges unless explicitly local.
+- Timeouts, response size caps, retries without leaking payloads.
+
+## 9. API security
+
+- Bearer tokens hashed at rest; scopes: `repo:read`, `analysis:run`, `report:read`, `ai:invoke`, `admin`.
+- Every object query includes `workspaceId`; never trust client-provided IDs alone.
+- Rate limits per token/IP; analysis creation stricter than reads.
+- Request bodies ≤ 1 MB; JSON depth ≤ 20; reject unknown fields.
+- CORS: explicit origins; no wildcard with credentials.
+- Security headers via `@fastify/helmet`.
+- Error responses never include stack traces or filesystem paths.
+- SSE connections authenticated and expiring.
+- Audit log: auth failures, repository registration, analysis creation, AI consent changes.
+
+## 10. GitHub App security
+
+Permissions (minimum):
+
+- Contents: read
+- Pull requests: write (comments)
+- Checks: write
+- Metadata: read
+
+Controls:
+
+- Verify `X-Hub-Signature-256` with constant-time comparison.
+- Deduplicate by `X-GitHub-Delivery`.
+- Installation tokens short-lived; never persisted in logs.
+- Never clone with embedded credentials into persistent storage; use ephemeral directories.
+- Do not execute PR code; check out only the base/head trees via API or a read-only clone.
+- Comment content is generated from the validated report; escape Markdown/HTML.
+
+## 11. Supply chain and build security
+
+- `pnpm-lock.yaml` committed; CI uses `--frozen-lockfile`.
+- Exact versions for runtime dependencies; Renovate/Dependabot with review.
+- `pnpm audit --prod` gate; no known high/critical vulnerabilities at release.
+- No lifecycle scripts from dependencies in CI (`pnpm config set ignore-scripts true` where feasible).
+- npm provenance for published packages; signed Git tags.
+- SBOM generated per release (CycloneDX).
+- Secrets scanned with gitleaks in CI; no secrets in repo.
+
+## 12. Deployment hardening
+
+### Local CLI
+
+- No privileged operations.
+- Optional `--no-network` enforced by an HTTP agent that rejects all requests in deterministic mode.
+- Report files created with user-only permissions where supported.
+
+### Self-hosted server
+
+- TLS terminated at a reverse proxy; HSTS.
+- PostgreSQL/Redis not exposed publicly; strong credentials from secrets.
+- Container images: non-root, read-only root FS, dropped capabilities, no host Docker socket.
+- Repository volume mounted read-only.
+- Backups encrypted; retention enforced.
+- Admin endpoints bound to localhost or an allowlist.
+
+## 13. Incident response
+
+- Security issues: `security@changeimpact.dev` (placeholder; configure before release).
+- Triage within 3 business days; critical fix target 7 days.
+- No public disclosure before a fix or coordinated deadline (90 days).
+- Rotate GitHub App keys and API tokens on suspected compromise.
+- Preserve audit logs; do not delete evidence before investigation.
+
+## 14. Security acceptance tests
+
+Required in CI when the corresponding phase is implemented. Scanner/path tests belong to Phase 1; Git tests to Phase 2; API/webhook/AI tests to their phases.
+
+1. Malicious `.git/config` with `diff.external` cannot execute a marker program.
+2. `textconv` driver is not invoked.
+3. Hook and pager configuration is not invoked during analysis.
+4. Symlink pointing outside the repo is skipped, not read.
+5. Windows junction/reparse point pointing outside the repo is skipped, not traversed.
+6. `..`, absolute, device (`\\?\`, `\\.\`), and UNC paths are rejected.
+7. Unusual refs are rejected safely: leading `-`, control characters, whitespace, missing/ambiguous refs.
+8. Unusual filenames are handled without injection or truncation: spaces, newlines, Unicode, leading dashes, quotes, very long names.
+9. A Git command that exceeds its timeout fails with `E_GIT_TIMEOUT`; no process remains.
+10. Git output beyond the cap fails with `E_LIMIT_EXCEEDED`.
+11. 100 MB file and 100k-file tree fail with typed limits, not OOM.
+12. Report contains no absolute host path, `.env` content, or secret-like strings.
+13. API without token returns 401; cross-workspace IDs return 404.
+14. Webhook with bad signature is rejected; duplicate delivery is idempotent.
+15. AI call without consent returns `E_AI_CONSENT_REQUIRED` and makes no network request.
+16. AI response citing unknown evidence IDs is rejected.

@@ -1,0 +1,23 @@
+{
+  "name": "@changeimpact/cli",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "bin": {
+    "changeimpact": "./dist/index.js"
+  },
+  "files": ["dist"],
+  "scripts": {
+    "build": "tsc -b",
+    "typecheck": "tsc -b --pretty false"
+  },
+  "dependencies": {
+    "@changeimpact/analyzer-ts": "workspace:*",
+    "@changeimpact/core": "workspace:*",
+    "@changeimpact/report": "workspace:*",
+    "@changeimpact/repo-intel": "workspace:*",
+    "commander": "15.1.0"
+  }
+}

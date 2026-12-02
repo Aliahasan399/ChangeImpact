@@ -1,0 +1,184 @@
+#!/usr/bin/env node
+import { promises as fs } from "node:fs";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import {
+  ChangeImpactError,
+  isChangeImpactError,
+  type ScanConfigInput,
+} from "@changeimpact/core";
+import { Command, CommanderError } from "commander";
+import { formatSummary } from "./format.js";
+import { runScan } from "./scan.js";
+
+export { runScan } from "./scan.js";
+export type { RunScanOptions, RunScanResult } from "./scan.js";
+
+export const CLI_VERSION = "0.1.0";
+
+export interface ScanCommandOptions {
+  format?: string;
+  out?: string;
+  maxFiles?: number;
+  maxDirectories?: number;
+  maxEntries?: number;
+  maxFileBytes?: number;
+  maxTotalBytes?: number;
+  maxDepth?: number;
+}
+
+function parsePositiveInteger(value: string): number {
+  const parsed = Number(value);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+    throw new ChangeImpactError(
+      "E_USAGE",
+      `Expected a positive integer, received: ${value}`,
+    );
+  }
+  return parsed;
+}
+
+function buildConfigInput(options: ScanCommandOptions): ScanConfigInput {
+  const config: ScanConfigInput = {};
+  if (options.maxFiles !== undefined) {
+    config.maxFiles = options.maxFiles;
+  }
+  if (options.maxDirectories !== undefined) {
+    config.maxDirectories = options.maxDirectories;
+  }
+  if (options.maxEntries !== undefined) {
+    config.maxEntries = options.maxEntries;
+  }
+  if (options.maxFileBytes !== undefined) {
+    config.maxFileBytes = options.maxFileBytes;
+  }
+  if (options.maxTotalBytes !== undefined) {
+    config.maxTotalBytes = options.maxTotalBytes;
+  }
+  if (options.maxDepth !== undefined) {
+    config.maxDepth = options.maxDepth;
+  }
+  return config;
+}
+
+export async function executeScan(
+  root: string,
+  options: ScanCommandOptions = {},
+): Promise<number> {
+  const format = options.format ?? "text";
+  if (format !== "text" && format !== "json") {
+    throw new ChangeImpactError(
+      "E_USAGE",
+      `Unsupported format "${format}". Use "text" or "json".`,
+    );
+  }
+
+  const result = await runScan({
+    root,
+    ...buildConfigInput(options),
+  });
+
+  const output =
+    format === "json"
+      ? `${result.json}\n`
+      : `${formatSummary(result.report, options.out)}\n`;
+
+  if (options.out !== undefined) {
+    await fs.writeFile(path.resolve(options.out), output, "utf8");
+    process.stderr.write(`Wrote ${options.out}\n`);
+  } else {
+    process.stdout.write(output);
+  }
+
+  return 0;
+}
+
+function exitCodeFor(error: unknown): number {
+  if (isChangeImpactError(error)) {
+    if (
+      error.code === "E_USAGE" ||
+      error.code === "E_REPO_NOT_FOUND" ||
+      error.code === "E_REPO_INVALID"
+    ) {
+      return 2;
+    }
+    return 3;
+  }
+  return 3;
+}
+
+export async function main(
+  argv: readonly string[] = process.argv,
+): Promise<number> {
+  const program = new Command();
+  program
+    .name("changeimpact")
+    .description("Local-first repository intelligence for JavaScript and TypeScript")
+    .version(CLI_VERSION)
+    .exitOverride();
+
+  program
+    .command("scan <path>")
+    .description("Scan a repository and produce a deterministic graph summary")
+    .option("--format <format>", "output format: text or json", "text")
+    .option("--out <file>", "write the report to a file")
+    .option("--max-files <count>", "maximum accepted files", parsePositiveInteger)
+    .option(
+      "--max-directories <count>",
+      "maximum visited directories",
+      parsePositiveInteger,
+    )
+    .option(
+      "--max-entries <count>",
+      "maximum visited files and directories",
+      parsePositiveInteger,
+    )
+    .option(
+      "--max-file-bytes <bytes>",
+      "maximum size of a single file",
+      parsePositiveInteger,
+    )
+    .option(
+      "--max-total-bytes <bytes>",
+      "maximum total size of accepted files",
+      parsePositiveInteger,
+    )
+    .option("--max-depth <depth>", "maximum directory depth", parsePositiveInteger)
+    .action(async (root: string, options: ScanCommandOptions) => {
+      await executeScan(root, options);
+    });
+
+  try {
+    await program.parseAsync([...argv]);
+    return 0;
+  } catch (error) {
+    if (error instanceof CommanderError) {
+      if (error.exitCode === 0) {
+        return 0;
+      }
+      process.stderr.write(`${error.message}\n`);
+      return 2;
+    }
+    const message =
+      error instanceof Error ? error.message : "Unknown failure.";
+    process.stderr.write(`Error: ${message}\n`);
+    return exitCodeFor(error);
+  }
+}
+
+const invokedPath = process.argv[1];
+if (
+  invokedPath !== undefined &&
+  import.meta.url === pathToFileURL(path.resolve(invokedPath)).href
+) {
+  main()
+    .then((code) => {
+      process.exitCode = code;
+    })
+    .catch((error: unknown) => {
+      process.stderr.write(
+        `Error: ${error instanceof Error ? error.message : String(error)}\n`,
+      );
+      process.exitCode = 3;
+    });
+}

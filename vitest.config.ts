@@ -1,0 +1,35 @@
+import { fileURLToPath } from "node:url";
+import { defineConfig } from "vitest/config";
+
+function source(path: string): string {
+  return fileURLToPath(new URL(path, import.meta.url));
+}
+
+export default defineConfig({
+  resolve: {
+    alias: {
+      "@changeimpact/core": source("./packages/core/src/index.ts"),
+      "@changeimpact/repo-intel": source("./packages/repo-intel/src/index.ts"),
+      "@changeimpact/analyzer-ts": source("./packages/analyzer-ts/src/index.ts"),
+      "@changeimpact/report": source("./packages/report/src/index.ts"),
+      "@changeimpact/cli": source("./apps/cli/src/index.ts"),
+    },
+  },
+  test: {
+    environment: "node",
+    include: [
+      "packages/**/test/**/*.test.ts",
+      "apps/**/test/**/*.test.ts",
+      "test/**/*.test.ts",
+    ],
+    exclude: ["**/node_modules/**", "**/dist/**"],
+    testTimeout: 30_000,
+    hookTimeout: 30_000,
+    coverage: {
+      provider: "v8",
+      reporter: ["text", "json-summary"],
+      include: ["packages/*/src/**/*.ts", "apps/*/src/**/*.ts"],
+      exclude: ["**/index.ts", "**/*.d.ts"],
+    },
+  },
+});

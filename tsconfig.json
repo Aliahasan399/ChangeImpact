@@ -1,0 +1,10 @@
+{
+  "files": [],
+  "references": [
+    { "path": "packages/core" },
+    { "path": "packages/repo-intel" },
+    { "path": "packages/analyzer-ts" },
+    { "path": "packages/report" },
+    { "path": "apps/cli" }
+  ]
+}
