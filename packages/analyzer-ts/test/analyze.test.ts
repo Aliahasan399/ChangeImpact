@@ -345,6 +345,9 @@ describe("analyzeManifest — gaps and unsupported references", () => {
     expect(artifacts.files.map((file) => file.path)).toEqual([
       "src/back\\slash.ts",
     ]);
+    expect(
+      artifacts.gaps.some((gap) => gap.code === "project-load-error"),
+    ).toBe(false);
     expect(artifacts.symbols.map((symbol) => symbol.name)).toContain("value");
   });
 

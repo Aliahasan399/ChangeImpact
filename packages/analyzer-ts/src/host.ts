@@ -1,6 +1,7 @@
 import path from "node:path";
 import ts from "typescript";
 import type { ScanManifest } from "@changeimpact/core";
+import { compilerPath } from "./paths.js";
 
 function isInside(root: string, candidate: string): boolean {
   const relative = path.relative(root, candidate);
@@ -13,7 +14,7 @@ function isInside(root: string, candidate: string): boolean {
 }
 
 function canonicalKey(fileName: string): string {
-  const resolved = path.resolve(fileName);
+  const resolved = compilerPath(fileName);
   return process.platform === "win32" ? resolved.toLowerCase() : resolved;
 }
 

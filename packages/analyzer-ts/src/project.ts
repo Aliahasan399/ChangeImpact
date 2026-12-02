@@ -3,6 +3,7 @@ import ts from "typescript";
 import type { ScanManifest } from "@changeimpact/core";
 import { errorMessage, toPosixPath } from "@changeimpact/core";
 import type { GapStore } from "./gaps.js";
+import { compilerPath } from "./paths.js";
 
 export interface LoadedProject {
   options: ts.CompilerOptions;
@@ -33,7 +34,7 @@ function diagnosticText(diagnostic: ts.Diagnostic): string {
 }
 
 function configKey(fileName: string): string {
-  const resolved = path.resolve(fileName);
+  const resolved = compilerPath(fileName);
   return process.platform === "win32" ? resolved.toLowerCase() : resolved;
 }
 

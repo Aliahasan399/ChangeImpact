@@ -15,6 +15,7 @@ import { buildGraph } from "./graph.js";
 import { GapStore } from "./gaps.js";
 import { createAllowlistHost } from "./host.js";
 import { collectPackages, nearestPackageName } from "./packages.js";
+import { compilerPath } from "./paths.js";
 import { loadProjectOptions } from "./project.js";
 import { extractSymbols } from "./symbols.js";
 
@@ -111,7 +112,7 @@ export async function analyzeManifest(
   const project = loadProjectOptions(manifest, gaps);
   const allowlist = createAllowlistHost(manifest, project.options);
   const rootNames = sourceFiles.map((file) =>
-    path.resolve(manifest.root, file.path),
+    compilerPath(path.resolve(manifest.root, file.path)),
   );
 
   let program: ts.Program;
@@ -134,7 +135,7 @@ export async function analyzeManifest(
 
   for (const file of sourceFiles) {
     const absolutePath = path.resolve(manifest.root, file.path);
-    const sourceFile = program.getSourceFile(absolutePath);
+    const sourceFile = program.getSourceFile(compilerPath(absolutePath));
     if (sourceFile === undefined) {
       gaps.add(
         "project-load-error",

@@ -11,6 +11,7 @@ import {
   type SymbolNode,
 } from "@changeimpact/core";
 import type { GapStore } from "./gaps.js";
+import { compilerPath } from "./paths.js";
 
 function isInside(root: string, candidate: string): boolean {
   const relative = path.relative(root, candidate);
@@ -288,7 +289,9 @@ export function buildGraph(input: GraphInput): GraphResult {
     specifier: string,
     containingFile: ScannedFile,
   ): ScannedFile | undefined {
-    const containingAbsolute = path.resolve(manifest.root, containingFile.path);
+    const containingAbsolute = compilerPath(
+      path.resolve(manifest.root, containingFile.path),
+    );
     let resolved: ts.ResolvedModuleFull | undefined;
     try {
       resolved = ts.resolveModuleName(
@@ -357,7 +360,7 @@ export function buildGraph(input: GraphInput): GraphResult {
     }
     const fileNodeId = fileNode.id;
     const programSource = program.getSourceFile(
-      path.resolve(manifest.root, sourceFile.path),
+      compilerPath(path.resolve(manifest.root, sourceFile.path)),
     );
     if (programSource === undefined) {
       gaps.add(
