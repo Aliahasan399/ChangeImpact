@@ -67,9 +67,9 @@ Scanning does not execute repository code, install packages, run tests, invoke G
 
 ### Phase 1 verification (2026-12-02)
 
-- Windows local: build, typecheck, lint, 50 passing tests + 1 skipped (7 files), 6 focused integration tests, and coverage (86.3% statements / 86.8% lines; 77.5% branches) pass. The skipped test is a Windows-privilege-dependent symlink case; it runs on Linux CI.
+- Windows local: build, typecheck, lint, 50 passing tests + 3 skipped (7 files), 6 focused integration tests, and coverage (86.3% statements / 86.8% lines; 77.5% branches) pass. Skips are two POSIX-only tests and a Windows-privilege-dependent symlink case; they run in the CI matrix.
 - A synthetic 25,000-file tree exits with `E_LIMIT_EXCEEDED` (exit code 3) instead of OOM.
-- Linux CI is defined in `.github/workflows/ci.yml` and has not been executed on this Windows-only host; CI must confirm it before Phase 1 is considered fully closed.
+- `.github/workflows/ci.yml` runs install, build, typecheck, lint, unit/integration tests, and coverage on Ubuntu and Windows, including POSIX-only backslash filename, case-sensitive tsconfig key, and symlinked-ignore-file tests.
 
 ## Core principles
 

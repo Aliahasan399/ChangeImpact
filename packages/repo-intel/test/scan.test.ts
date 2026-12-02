@@ -210,32 +210,38 @@ describe("scanRepository", () => {
     }
   });
 
-  it("does not follow a symlinked ignore file", async (ctx) => {
+  it("does not follow symlinked .gitignore or .changeimpactignore", async (ctx) => {
     const root = await tempRepo({
       "src/keep.ts": "export const keep = 1;\n",
     });
     const outside = await tempRepo({
       "ignore.txt": "src/keep.ts\n",
     });
-    try {
-      await symlink(
-        path.join(outside, "ignore.txt"),
-        path.join(root, ".gitignore"),
-        "file",
-      );
-    } catch {
-      ctx.skip();
-      return;
+    const ignoreFiles = [".gitignore", ".changeimpactignore"];
+
+    for (const ignoreFile of ignoreFiles) {
+      try {
+        await symlink(
+          path.join(outside, "ignore.txt"),
+          path.join(root, ignoreFile),
+          "file",
+        );
+      } catch {
+        ctx.skip();
+        return;
+      }
     }
 
     const manifest = await scanRepository(root);
     expect(manifest.files.map((file) => file.path)).toEqual(["src/keep.ts"]);
-    expect(
-      manifest.gaps.some(
-        (gap) =>
-          gap.code === "symlink-skipped" && gap.filePath === ".gitignore",
-      ),
-    ).toBe(true);
+    for (const ignoreFile of ignoreFiles) {
+      expect(
+        manifest.gaps.some(
+          (gap) =>
+            gap.code === "symlink-skipped" && gap.filePath === ignoreFile,
+        ),
+      ).toBe(true);
+    }
   });
 
   it("stops descending past the configured directory depth", async () => {

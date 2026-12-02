@@ -47,3 +47,6 @@ jobs:
 
       - name: Integration suite
         run: pnpm test:integration
+
+      - name: Coverage
+        run: pnpm test:coverage

@@ -328,6 +328,75 @@ describe("analyzeManifest — gaps and unsupported references", () => {
     expect(artifacts.files.map((file) => file.path)).toEqual(["main.ts"]);
   });
 
+  it("preserves POSIX filenames containing literal backslashes", async (ctx) => {
+    if (process.platform === "win32") {
+      ctx.skip();
+      return;
+    }
+    const root = await tempRepo({
+      "src/back\\slash.ts": "export const value = 1;\n",
+    });
+    const manifest = await scanRepository(root);
+    const artifacts = await analyzeManifest(manifest);
+
+    expect(manifest.files.map((file) => file.path)).toEqual([
+      "src/back\\slash.ts",
+    ]);
+    expect(artifacts.files.map((file) => file.path)).toEqual([
+      "src/back\\slash.ts",
+    ]);
+    expect(artifacts.symbols.map((symbol) => symbol.name)).toContain("value");
+  });
+
+  it("keeps case-sensitive tsconfig config keys on POSIX", async (ctx) => {
+    if (process.platform === "win32") {
+      ctx.skip();
+      return;
+    }
+    const compilerOptions = {
+      target: "ES2022",
+      module: "ESNext",
+      moduleResolution: "Bundler",
+      strict: false,
+      noEmit: true,
+      allowJs: true,
+      skipLibCheck: true,
+    };
+    const root = await tempRepo({
+      "tsconfig.json": JSON.stringify({ extends: "./tsconfig.BASE.json" }),
+      "tsconfig.BASE.json": JSON.stringify({
+        compilerOptions: {
+          ...compilerOptions,
+          paths: { "@UPPER/*": ["./src/*"] },
+        },
+      }),
+      "tsconfig.base.json": JSON.stringify({
+        compilerOptions: {
+          ...compilerOptions,
+          paths: { "@LOWER/*": ["./src/*"] },
+        },
+      }),
+      "src/format.ts": "export function format(): string { return 'ok'; }\n",
+      "src/main.ts":
+        'import { format } from "@UPPER/format.js";\nexport const value = format();\n',
+    });
+    const manifest = await scanRepository(root);
+    const artifacts = await analyzeManifest(manifest);
+
+    expect(
+      artifacts.gaps.some((gap) => gap.code === "project-load-error"),
+    ).toBe(false);
+    expect(
+      artifacts.edges.some(
+        (edge) =>
+          edge.fromId === "file:src/main.ts" &&
+          edge.toId === "file:src/format.ts" &&
+          edge.kind === "import" &&
+          edge.certainty === "confirmed",
+      ),
+    ).toBe(true);
+  });
+
   it("reports invalid tsconfig and package.json safely", async () => {
     const root = await tempRepo({
       "tsconfig.json": "{ this is not json",
