@@ -134,7 +134,6 @@ describe("Phase 2 deterministic identifiers", () => {
 
   it("separates snapshot identity from analysis identity", () => {
     const base = {
-      repositoryId: "r".repeat(64),
       kind: "commit" as const,
       commitSha: "1".repeat(40),
       dirty: false,
@@ -143,6 +142,11 @@ describe("Phase 2 deterministic identifiers", () => {
     };
     const head = snapshotId({ ...base, treeDigest: treeDigest([entry("src/a.ts", "b".repeat(40))]) });
     expect(head).not.toBe(snapshotId({ ...base, dirty: true, treeDigest: head }));
+
+    // Snapshot identity is content-only: the same content yields the same ID
+    // regardless of which checkout produced it (repositoryId is not an input).
+    expect(snapshotId({ ...base })).toBe(snapshotId({ ...base }));
+    expect(head).not.toBe(snapshotId(base));
 
     const analysisInput = {
       baseSnapshotId: base.commitSha ? "b".repeat(64) : "b".repeat(64),

@@ -87,6 +87,12 @@ importers:
         specifier: workspace:*
         version: link:../report
 
+  packages/git-intel:
+    dependencies:
+      '@changeimpact/core':
+        specifier: workspace:*
+        version: link:../core
+
   packages/repo-intel:
     dependencies:
       '@changeimpact/core':

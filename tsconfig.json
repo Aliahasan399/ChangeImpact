@@ -6,6 +6,7 @@
     { "path": "packages/analyzer-ts" },
     { "path": "packages/report" },
     { "path": "packages/engine" },
+    { "path": "packages/git-intel" },
     { "path": "apps/cli" }
   ]
 }

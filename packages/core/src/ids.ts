@@ -139,8 +139,15 @@ export function rawPathDigest(raw: Uint8Array | string): RawPathDigest {
   return createHash("sha256").update(bytes).digest("hex") as RawPathDigest;
 }
 
+/**
+ * Snapshot identity is **content-only** (ADR-025).
+ *
+ * It deliberately excludes repository identity, because `repositoryId` is
+ * derived from the absolute checkout path and would make the same commit
+ * produce different snapshot IDs in two clones. Repository identity stays
+ * available separately on `Snapshot.repositoryId` and in repository metadata.
+ */
 export interface SnapshotIdInput {
-  repositoryId: string;
   kind: "commit" | "working-tree";
   commitSha?: string;
   dirty: boolean;
@@ -150,7 +157,6 @@ export interface SnapshotIdInput {
 
 export function snapshotId(input: SnapshotIdInput): SnapshotId {
   return canonicalHash("changeimpact.snapshot.v1", [
-    input.repositoryId,
     input.kind,
     input.commitSha ?? "",
     input.dirty,

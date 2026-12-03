@@ -391,7 +391,7 @@ Rules:
 **Canonical hashing:** every hash input uses a domain-separated, length-prefixed encoding. No ambiguous string concatenation.
 
 - `treeDigest = sha256("changeimpact.tree.v1" || sortedEntries)`. Entries sort by raw path bytes. Each entry contributes, in order: raw path bytes, `rawDigest`, `mode`, `objectRef` (`blobOid` for committed trees, `contentHash` for working-tree files), and `size`, each length-prefixed. File text, timestamps, author/committer identity, and absolute paths are excluded.
-- `snapshotId = sha256("changeimpact.snapshot.v1" || repositoryId || kind || commitSha-or-empty || dirtyFlag || includeUntrackedFlag || treeDigest)`. It is content identity only. Excluded: analyzer version, git-intel version, Git version, all config hashes, timestamps, absolute paths.
+- `snapshotId = sha256("changeimpact.snapshot.v1" || kind || commitSha-or-empty || dirtyFlag || includeUntrackedFlag || treeDigest)`. It is content identity only and is therefore identical for the same commit in any clone. Excluded: repository identity (`repositoryId` is location-specific and is recorded separately), analyzer version, git-intel version, Git version, all config hashes, timestamps, absolute paths. `repositoryId` remains available on the `Snapshot` and in repository metadata for associating a snapshot with a checkout.
 - `analysisId = sha256("changeimpact.analysis.v2" || baseSnapshotId || headSnapshotId || gitConfigHash || effectiveLimitsHash || analyzerVersion || gitIntelVersion || gitVersion || reportSchemaVersion)`.
   - `gitConfigHash` includes exactly `comparison`, `renameThreshold`, `copyThreshold`, `detectCopies`, and validated path-filter/exclude settings that change the analyzed file set.
   - `effectiveLimitsHash` includes only limits that can change a **successful** report's contents or gaps: `maxFileBytes`, `maxBlobBytes`, `maxGaps`, `maxSymbolMatchesPerHunk`, and `maxRenameCandidates`. These are also recorded in report metadata.
@@ -473,6 +473,7 @@ Rules:
 **Context:** Git paths are byte strings. The actual Phase 1 `ScanManifest` requires `ScannedFile.path: string`; `assertManifestPaths()` rejects empty/NUL paths and paths escaping the manifest root. A naive UTF-8 decode can lose invalid bytes, and escaped display strings can collide (for example literal `\x41` versus byte `0x41`).\
 **Decision:** every Git path is `{ display, rawBase64, rawDigest }`:
 - `rawBase64` is the authoritative byte identity; `rawDigest = sha256(raw bytes)`.
+- RawPath represents POSIX-relative Git path bytes. Bytes that happen to resemble a Windows UNC or device prefix are still valid POSIX filenames and are preserved; Windows device/UNC and absolute-path rejection belongs to the filesystem/pathspec boundary (`validatePathspec`), not to RawPath.
 - `display` is an **injective** POSIX-relative string suitable for `ScannedFile.path`:
   - decode valid UTF-8 subsequences as characters;
   - escape literal backslash as `\\`;

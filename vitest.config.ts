@@ -13,6 +13,7 @@ export default defineConfig({
       "@changeimpact/analyzer-ts": source("./packages/analyzer-ts/src/index.ts"),
       "@changeimpact/report": source("./packages/report/src/index.ts"),
       "@changeimpact/engine": source("./packages/engine/src/index.ts"),
+      "@changeimpact/git-intel": source("./packages/git-intel/src/index.ts"),
       "@changeimpact/cli": source("./apps/cli/src/index.ts"),
     },
   },

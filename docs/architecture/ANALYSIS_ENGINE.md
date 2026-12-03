@@ -197,7 +197,7 @@ No shell, no string-built commands; refs and pathspecs are validated then passed
 All hashes use domain-separated, length-prefixed encoding (ADR-025). Exact inputs:
 
 - `treeDigest = sha256("changeimpact.tree.v1" || sortedEntries)`. Entries sort by raw path bytes; each contributes raw path bytes, `rawDigest`, `mode`, `objectRef` (`blobOid` for committed trees, `contentHash` for worktree files), and `size`. File text, timestamps, author/committer identity, and absolute paths are excluded.
-- `snapshotId = sha256("changeimpact.snapshot.v1" || repositoryId || kind || commitSha-or-empty || dirtyFlag || includeUntrackedFlag || treeDigest)`. Excluded: analyzer/git-intel versions, Git version, all config hashes, timestamps, absolute paths.
+- `snapshotId = sha256("changeimpact.snapshot.v1" || kind || commitSha-or-empty || dirtyFlag || includeUntrackedFlag || treeDigest)`. Identical for the same commit in any clone; repository identity is recorded separately on the snapshot. Excluded: repository identity, analyzer/git-intel versions, Git version, all config hashes, timestamps, absolute paths.
 - `analysisId = sha256("changeimpact.analysis.v2" || baseSnapshotId || headSnapshotId || gitConfigHash || effectiveLimitsHash || analyzerVersion || gitIntelVersion || gitVersion || reportSchemaVersion)`.
   - `gitConfigHash`: `comparison`, `renameThreshold`, `copyThreshold`, `detectCopies`, and path-filter/exclude settings affecting the analyzed file set.
   - `effectiveLimitsHash`: only limits that can change a successful report or its gaps — `maxFileBytes`, `maxBlobBytes`, `maxGaps`, `maxSymbolMatchesPerHunk`, `maxRenameCandidates`. These are recorded in report metadata.

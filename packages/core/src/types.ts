@@ -246,6 +246,8 @@ export interface RepositoryIdentity {
 
 export interface GitTreeEntry {
   path: RawPath;
+  /** Git object referenced by the tree entry (blob OID or submodule commit OID). */
+  objectRef: string;
   blobOid?: string;
   mode: GitMode;
   size: number;
