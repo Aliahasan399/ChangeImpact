@@ -95,6 +95,8 @@ Loading strategy:
 4. Read compiler options without mutating them; force `noEmit: true`, `skipLibCheck: true`, `incremental: false` for analysis.
 5. Never run `tsc` as a child process; no build output is produced.
 
+**Manifest-backed host (Milestone 2.3 Stage 1):** `createAllowlistHost` validates the complete manifest before constructing any host state. It rejects empty, NUL-containing, absolute/drive/UNC, dot-segment, Windows-invalid, platform-canonical-duplicate, and file/directory-prefix paths with the existing `E_PATH_ESCAPE` error. Compiler-path aliases created by backslashes are normalized consistently and collisions are rejected. A repository root equal to or nested inside the TypeScript library directory is rejected with `E_REPO_INVALID`. It derives repository directory structure, repository file listings, and realpath from the validated manifest file set. A directory exists in the host view only when it is the manifest root or an ancestor of a manifest file; requests outside that root return no repository entries. `getDirectories` returns only manifest-backed child names, sorted by code unit; `readDirectory` delegates include/exclude/extension/depth matching to the pinned TypeScript `matchFiles` implementation over a virtual manifest-backed file system, restricted to directories inside the root, and never enumerates the live repository. It does not make tsconfig include/exclude drive analysis: program root names remain explicit; `directoryExists` consults the derived index; `realpath` returns the normalized manifest path without querying live aliases. Repository file content remains allowlisted to manifest entries. TypeScript's own library directory is served by the system host only when the repository root is not inside it; it is a separate trusted toolchain boundary. This makes repository resolution independent of live directory enumeration; it does not yet virtualize repository file content beyond the captured manifest.
+
 Known limitations (reported as gaps):
 
 - Phase 1 applies one root `tsconfig` to the manifest; per-package configs and solution-style project references are deferred (ADR-022).
@@ -221,13 +223,27 @@ Default comparison is three-dot merge-base; `comparison: "direct"` selects two-d
 
 ### 7.4 Diff parsing
 
-Authoritative file identity comes from `git diff --raw -z` status records (A/D/M/R/C/T/mode-only/binary/unmerged). Patches come from a strict `--unified=0 --no-ext-diff --no-textconv` parser. Hunk ranges are half-open `[start, start + lines)`. CRLF and `\ No newline at end of file` are handled explicitly.
+Authoritative file identity comes from `git diff --raw -z` status records (A/D/M/R/C/T/mode-only/binary/unmerged). Patches are requested per file: commit pairs use the raw record's two validated blob OIDs; a working-tree new side is materialised into private scratch files and compared with `git diff --no-index`. Patch commands pass `--exit-code`; the dedicated diff runner accepts only 0 and 1, and only with empty stderr and recognisable diff output. `maxPatchBytes` is an aggregate budget over combined stdout and stderr, decremented sequentially. Hunk ranges are half-open `[start, start + lines)`. CRLF and `\ No newline at end of file` are handled explicitly.
 
 Paths use ADR-027 `RawPath`: `rawBase64` authoritative, `display` an injective POSIX string for Phase 1 `ScanManifest.path`, `rawDigest` for Phase 2 IDs. Invalid UTF-8 bytes are escaped as `\xNN`; literal backslashes as `\\`; control characters as `\n`/`\r`/`\t`/`\u00XX`. Display collisions fail rather than merge.
+
+### 7.4.1 Path representations and filtering
+
+Status: approved for future virtual scanning; not implemented in Stage 0/1.
+
+Three representations remain distinct:
+
+- **Raw identity.** `rawBase64`/`rawDigest` are authoritative for record identity, equality, capture and rehash keys, path-set comparison, duplicate detection, and consistency. Filtering and display strings never replace raw identity.
+- **Filtering input.** Exclusion matching derives a decoded string from raw bytes: `decoded = rawBytes.toString("utf8")` (a leading U+FEFF is preserved), and validity is `Buffer.from(decoded, "utf8").equals(rawBytes)`. Valid UTF-8 uses `decoded`; invalid UTF-8 uses Node-compatible replacement decoding. `config.exclude` keeps Phase 1 semantics (`dot: true`, probes `p` and `p + "/"`); directory exclusions are component-based. Filtering is **not injective**: an invalid byte and a valid U+FFFD can decode to the same string, so filtering strings never merge records or influence identity. For valid UTF-8 POSIX paths this reproduces Phase 1 matcher input; for invalid UTF-8 only matcher-input compatibility is claimed, not filesystem capture parity.
+- **Display.** ADR-027 escaped output is for manifests, reports, diagnostics, and serialization only. It is not the filtering input.
+
+`.changeimpactignore` virtual-scanning semantics are **not** defined by this section; they remain a verification item before Stage 6.
 
 ### 7.5 Changed-symbol mapping
 
 Phase 1 `SymbolNode` existing fields are `id`, `fileId`, `path`, `name`, `qualifiedName`, `kind`, `exported`, `defaultExport`, line/column/offset starts and ends, `signatureHash`, and `bodyHash`. It has no signature span, export span, body span, ordinal, or cross-revision identity. Phase 2 derives `ordinal`, `logicalSymbolKey`, optional ranges, and `rawPathDigest` in the engine; Phase 1 artifacts are never mutated.
+
+The Git R/C record is a **file-level** association only: it supplies the old/new path pair. Symbol identity is decided by the matching rules below and is never taken from Git's association.
 
 - Two separate procedures:
   - **Same path:** group by `(rawPathDigest, qualifiedName, kind)`. Unique candidate on each side with at least one equal hash (`signatureHash` or `bodyHash`) → `confirmed`. Unique candidate with **both hashes differing** → capped at `probable`, `confidenceBasis: "same-name-kind-only"`, and `unstable-symbol-match` gap; ordinal cannot upgrade it. Multiple candidates → pair by equal `signatureHash`, then equal `bodyHash`, then `ordinal` only as a hint; ordinal-only or hash-less ties → `ambiguous-symbol-match` and `inferred`.
@@ -241,7 +257,7 @@ Phase 1 `SymbolNode` existing fields are `id`, `fileId`, `path`, `name`, `qualif
 
 ### 7.6 Resource limits and gaps
 
-Defaults and hard maxima are defined in ADR-029 (timeout 30 s/300 s, output 64/256 MiB, patch 32/128 MiB, changed files 5k/50k, hunks 50k/500k, hunk lines 100k/1M, symbol matches 16/256, rename candidates 8/64). Effective content-affecting limits (`maxFileBytes`, `maxBlobBytes`, `maxGaps`, `maxSymbolMatchesPerHunk`, `maxRenameCandidates`) are hashed into `analysisId` and recorded in report metadata. Hard-limit exhaustion always produces a typed incomplete/failure result (`E_LIMIT_EXCEEDED` / `E_GIT_TIMEOUT`), never a complete report. Unsupported or weak-evidence cases become explicit gaps. The analyzer wall-clock timeout remains an accepted limitation.
+Defaults and hard maxima are defined in ADR-029 (timeout 30 s/300 s, output 64/256 MiB, patch 32/128 MiB, changed files 5k/50k, hunks 50k/500k, hunk lines 100k/1M, symbol matches 16/256, rename candidates 8/64). Effective content-affecting limits (`maxFileBytes`, `maxBlobBytes`, `maxGaps`, `maxSymbolMatchesPerHunk`, `maxRenameCandidates`) are hashed into `analysisId` and recorded in report metadata. Hard-limit exhaustion always produces a typed incomplete/failure result (`E_LIMIT_EXCEEDED` / `E_GIT_TIMEOUT`), never a complete report. `maxPatchBytes` is an aggregate budget over combined stdout and stderr, consumed sequentially; a per-file effective limit produces a `file-too-large` gap and an incomplete snapshot instead of a hard failure. `maxRenameCandidates` remains hashed but is unused in Milestone 2.3. Unsupported or weak-evidence cases become explicit gaps. Unsupported paths reuse the existing `scan-error` gap with precise structured detail; no new error or gap code is introduced for that case. The analyzer wall-clock timeout remains an accepted limitation.
 
 ## 8. Impact traversal
 

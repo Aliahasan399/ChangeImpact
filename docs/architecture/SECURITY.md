@@ -90,6 +90,8 @@ Sandbox `HOME` and `XDG_CONFIG_HOME`.
 - Exact argv assertions in tests prevent option leakage between subcommands.
 - For `WORKING_TREE`, hash files before and after Git commands; retry once, then fail `E_GIT_WORKTREE_CHANGED` to avoid mixed state.
 - Git commands read repository state only; no writes occur.
+- Diff patches are requested per file and pass `--exit-code`; the dedicated diff runner accepts only 0/1 with empty stderr and recognisable output. `maxPatchBytes` is an aggregate budget over combined stdout and stderr, consumed sequentially.
+- No minimum Git version is declared until oldest-version Linux and Windows CI passes.
 
 ## 5. Filesystem and path safety
 
@@ -100,6 +102,14 @@ Sandbox `HOME` and `XDG_CONFIG_HOME`.
 - Normalize report paths to POSIX relative; never emit `C:\...` or `/home/...`.
 - Enforce per-file and total byte caps before reading; read with bounded buffers.
 - Detect binaries early; do not attempt to parse them.
+
+### 5.1 Path representations (Milestone 2.3, approved)
+
+- Raw path bytes (`rawBase64`/`rawDigest`) are authoritative for identity, equality, containment, path-set comparison, duplicate detection, and snapshot consistency. Display and filtering strings never replace raw identity.
+- Filtering strings are derived from raw bytes with Node-compatible UTF-8 decoding (`decoded = rawBytes.toString("utf8")`); a leading U+FEFF is preserved. They are used only for exclusion matching. The projection is **not injective** (an invalid byte and a valid U+FFFD can decode alike), so filtering strings must never be used for containment, equality, duplicate detection, or collision detection.
+- ADR-027 display strings are for manifests, reports, diagnostics, and serialization only. They are **not** filtering inputs.
+- Filtering-input collisions never merge records. Raw identity remains authoritative, and display-collision checks keep their hard-failure policy (`E_PATH_ESCAPE`/`path-collision`). Collision detection runs before filtering so an exclusion cannot hide a collision.
+- Invalid UTF-8 filenames cannot be addressed through Phase 1's string paths. Virtual scanning claims matcher-input compatibility only; it does not claim filesystem-capture parity for invalid UTF-8 names.
 
 ## 6. Secret handling
 
@@ -125,6 +135,7 @@ Controls:
 - The engine is a library in the CLI process. It never spawns repository scripts.
 - No `npm/pnpm/yarn install`, `tsc` child process, test runner, or language server is invoked.
 - TypeScript parsing is in-process; compiler plugins/custom transformers are ignored.
+- The analyzer compiler host validates every manifest entry before construction and rejects a repository root that is equal to or nested inside the TypeScript library directory. It derives repository directories, directory listings, file listings, and realpath from the validated manifest. Directory requests outside the repository root or library directory are denied; unlisted files remain invisible; live repository enumeration and filesystem aliases are not consulted for manifest-backed paths. TypeScript library files remain a separate trusted toolchain boundary; repository file content stays allowlisted to the manifest.
 - Optional worker mode runs with:
   - read-only repository mount
   - no network (deterministic mode)

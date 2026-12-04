@@ -14,6 +14,7 @@ import {
 import { buildGraph } from "./graph.js";
 import { GapStore } from "./gaps.js";
 import { createAllowlistHost } from "./host.js";
+import { assertManifestPaths } from "./manifest.js";
 import { collectPackages, nearestPackageName } from "./packages.js";
 import { compilerPath } from "./paths.js";
 import { loadProjectOptions } from "./project.js";
@@ -42,31 +43,6 @@ function lineCount(text: string): number {
 
 function compareCodeUnits(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
-}
-
-function assertManifestPaths(manifest: ScanManifest): void {
-  const root = path.resolve(manifest.root);
-  for (const file of manifest.files) {
-    if (file.path.length === 0 || file.path.includes("\0")) {
-      throw new ChangeImpactError(
-        "E_PATH_ESCAPE",
-        "Manifest contains an invalid empty or NUL-containing path.",
-      );
-    }
-    const absolute = path.resolve(root, file.path);
-    const relative = path.relative(root, absolute);
-    if (
-      path.isAbsolute(file.path) ||
-      relative === ".." ||
-      relative.startsWith(`..${path.sep}`) ||
-      path.isAbsolute(relative)
-    ) {
-      throw new ChangeImpactError(
-        "E_PATH_ESCAPE",
-        `Manifest path escapes the repository root: ${file.path}`,
-      );
-    }
-  }
 }
 
 function diagnosticText(diagnostic: ts.Diagnostic): string {

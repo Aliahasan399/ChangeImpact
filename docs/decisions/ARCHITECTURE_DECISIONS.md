@@ -67,6 +67,7 @@ Format: lightweight ADR. Status values: `proposed`, `accepted`, `superseded`, `r
 **Date:** 2026-12-02  
 **Context:** We need snapshot metadata, diffs, renames, and file content at revisions. isomorphic-git is pure JS and portable but slower and may diverge from Git behavior on edge cases. The Git CLI is ubiquitous and fast, but repository-controlled config can execute programs (`diff.external`, `textconv`, hooks).  
 **Decision:** Use `simple-git` 4.x as a typed wrapper, but route every invocation through one hardened runner that disables hooks, external diff, textconv, pager, and optional locks; uses a sanitized environment; allowlists subcommands; and applies timeouts/output caps. Never run state-changing Git commands.  
+**Implementation note (Milestone 2.2):** the hardened runner is implemented with `child_process.spawn` and `shell: false`; `simple-git` is not a dependency. This is permitted by the alternatives below.\
 **Consequences:**
 - Fast, faithful Git semantics.
 - Security depends on the runner being the only path to Git (lint/test enforced).
@@ -304,6 +305,7 @@ Execution must not occur in Phase 1; the matrix is recorded now and enforced whe
 **Date:** 2026-12-02  
 **Context:** ADR-003 selects `ts-morph` for symbol/project traversal. Phase 1 requires a hard guarantee that the analyzer cannot read or parse files outside the `ScanManifest` (ADR-017, SECURITY §7). A normal ts-morph project uses a real filesystem host and can lazily load imports outside the manifest, bypassing scan caps. A custom ts-morph `FileSystemHost` is possible but adds a large surface to audit. The raw Compiler API supports a small, explicit `CompilerHost` that permits only manifest files plus TypeScript lib files.  
 **Decision:** Phase 1's `analyzer-ts` uses the TypeScript 6.0.x Compiler API directly (`createProgram`, `TypeChecker`, `resolveModuleName`) with a manifest allowlist `CompilerHost`. `ts-morph` is not a Phase 1 runtime dependency and is not used. It remains a candidate for Phase 3+ refactoring ergonomics if it can consume the same allowlist host or if the host constraint is relaxed by a later ADR.  
+**Implementation note (Milestone 2.3 Stage 1):** the manifest-backed host uses the TypeScript 6.0.3 runtime export `ts.matchFiles` for `readDirectory`. This is an internal, undocumented TypeScript API, not a public compatibility promise. The call is isolated behind a narrow adapter and must be re-verified, not merely detected, on every TypeScript upgrade. A missing or incompatible implementation fails explicitly and must never fall back to live filesystem enumeration.\
 **Consequences:**
 - File access is bounded by the scan manifest by construction; blocked reads become gaps, not silent extra parsing.
 - More compiler-API boilerplate than ts-morph; contained in `analyzer-ts`.
@@ -335,7 +337,7 @@ Execution must not occur in Phase 1; the matrix is recorded now and enforced whe
 **Context:** ADR-020 deliberately kept the CLI as the Phase 1 composition root and deferred `@changeimpact/engine` to Phase 2. Phase 2 adds Git snapshot resolution, virtual snapshots, base/head analysis, and change mapping; leaving that orchestration in the CLI would couple a second pipeline to a surface. Phase 1 `repo-intel` scans only the filesystem, but Git snapshots exist as in-memory blobs and must not be written to disk to be analyzed.\
 **Decision:**
 - Introduce `@changeimpact/git-intel` as the only adapter allowed to execute Git. It produces repository identity, snapshots, tree entries, blob contents, and raw changes. It does not parse TypeScript, classify files, or build reports.
-- Extend `@changeimpact/repo-intel` with a `scanVirtualFiles` entry point that applies the existing scan policy (caps, language/test classification, ignore semantics where applicable, gaps) to in-memory `(path, content)` entries. Paths use the injective `RawPath.display` string from ADR-027. `scanRepository` delegates to it after safe filesystem reads. Git blobs never bypass scan policy and are never written to temporary files.
+- Extend `@changeimpact/repo-intel` with a `scanVirtualFiles` entry point that applies the existing scan policy (caps, language/test classification, ignore semantics where applicable, gaps) to in-memory `(path, content)` entries. Paths use the injective `RawPath.display` string from ADR-027. `scanRepository` delegates to it after safe filesystem reads. Git blobs never bypass scan policy and are never written to temporary files. Exclusion filtering is a separate projection: it uses the decoded raw path from ADR-027, never the display string. `.changeimpactignore` virtual-scanning semantics remain subject to verification before Stage 6.
 - Introduce `@changeimpact/engine` in Phase 2, fulfilling ADR-020. It owns `runScan()` (moved unchanged from the CLI) and `runChangeAnalysis()` (git-intel → repo-intel virtual scan → analyzer-ts on base and head → changed-symbol mapping → report). Derived symbol fields (ADR-026) are computed here; Phase 1 `SymbolNode` and `AnalysisArtifacts` are not mutated.
 - `@changeimpact/cli` becomes a thin surface: argument parsing, formatting, exit codes. No composition logic remains there.
 - `@changeimpact/core` gains Git/snapshot/change contracts, Git config validation, error codes, and gap codes. `@changeimpact/report` gains the `change-report@1.0` schema. Test helpers remain in the existing root `test/` directory; no new `@changeimpact/testing` package is added in Phase 2. No API, DB, queue, web, GitHub App, AI, impact traversal, test recommendation, or risk package is added.
@@ -369,13 +371,22 @@ Execution must not occur in Phase 1; the matrix is recorded now and enforced whe
 | `version` | none |
 
 Rules:
-- invoke Git with an **argument array** only (`simple-git.raw([...])` or `execFile`-style); never `exec`, shell strings, or template-built commands;
+- invoke Git with an **argument array** only (`child_process.spawn` with `shell: false`, or an equivalent `execFile`-style API); never `exec`, shell strings, or template-built commands;
 - allowlisted read-only subcommands only; never writing commands (`checkout`, `reset`, `clean`, `apply`, `fetch`, `pull`, `submodule update`, `config` writes);
 - refs validated before argv and resolved with `--end-of-options`; leading `-`, control characters, whitespace, `..`, `@{`, `:`, `\`, and glob metacharacters are rejected unless they are explicit OIDs;
 - pathspecs passed only after `--`, using validated raw path bytes;
 - detect object format with `git rev-parse --show-object-format`; SHA-256 repositories are explicitly rejected with `E_GIT_UNSUPPORTED` in Phase 2; only SHA-1 (40-hex OIDs) is supported;
 - timeouts, stdout/stderr byte caps, cancellation with process termination, and typed errors `E_GIT_TIMEOUT`, `E_GIT`, `E_LIMIT_EXCEEDED`, `E_GIT_UNSUPPORTED`;
 - exact argv assertions in unit tests so no flag leaks into the wrong subcommand.
+
+**Diff execution contract (Milestone 2.3, approved):**
+- Raw diff and patch output are separate invocations; `-z` applies to the raw format only, and patch pathnames are never parsed for identity.
+- Patch commands pass `--exit-code`. A dedicated diff runner accepts exit codes 0 and 1 only, and only when stderr is empty and the output is recognisable as diff output. A missing file also returns 1 with stderr, so exit code alone is insufficient; invalid exit-1 results become typed `E_GIT` errors.
+- Patches are generated per file: commit pairs use the raw record's two validated blob OIDs; a working-tree new side is materialised into private scratch files and compared with `git diff --no-index` with external diff and text conversion disabled. No write is made to the repository object database.
+- `maxPatchBytes` is an aggregate budget across the comparison, decremented from combined stdout plus stderr. Patches run sequentially so the budget accounting is exact.
+- `-c diff.renameLimit=1000` pins inexact rename detection. Exact renames may still be detected above the limit; rename detection is never claimed to be unlimited or fully independent of Git's internals.
+- No minimum Git version is declared yet. A supported floor requires oldest-version Linux and Windows CI evidence.
+
 **Consequences:** the runner is a security boundary and sole Git access path; adversarial tests are mandatory; SHA-256 support would need a later ADR.
 **Alternatives:** isomorphic-git (rejected in ADR-005); direct `child_process.exec` (rejected: shell injection); one undifferentiated flag list (rejected: invalid flags and untestable); allowing repository config (rejected: RCE).
 
@@ -434,6 +445,7 @@ Rules:
 5. A match made solely by ordinal, using no stable hash, or with any remaining tie emits `ambiguous-symbol-match` and is `inferred`; unpaired symbols become delete+add. Ordinal alone can **never** produce a `confirmed` match. No silent false match is allowed.
 
 *Renamed files (Git R association):*
+The Git R/C record is a **file-level** association: it supplies the old/new path pair only. Symbol identity is decided by the matching rules below and is never taken from Git's association.
 1. Use the Git rename record to pair old and new paths; path-digest equality is **not** required.
 2. Group symbols within the rename pair by `(qualifiedName, kind)`.
 3. Apply the same pairing order as same-path matching, but cap confidence at `probable` because the file association is heuristic.
@@ -452,8 +464,9 @@ Rules:
 - Mode-only: same blob OID and path with mode differing → `mode-only-change`, no hunks, no symbol changes. If OID also differs, record `modeChanged` plus normal content changes.
 
 **Rename/copy detection**
-- Diff flags: `--find-renames=50%`; optional `--find-copies=80%` when enabled; `--find-copies-harder` disabled by default for cost.
-- Similarity from raw status (`R100`, `C075`) is heuristic, not semantic proof. Candidates sort by `(similarity desc, rawPathBase64, oldOid)`; ties within the configured epsilon emit a gap.
+- Diff flags: `--find-renames=<renameThreshold>%`; optional `--find-copies=<copyThreshold>%` when enabled; `--find-copies-harder` disabled by default for cost. `-c diff.renameLimit=1000` pins inexact detection.
+- Git reports one file-level rename/copy association per record. That association is authoritative for file pairing; ChangeImpact does not derive an independent candidate set. `rename-ambiguous` is emitted only when records actually contradict each other (duplicate source or destination association, or duplicate identical associations). Multiple copies from one source are not ambiguous.
+- Similarity from raw status (`R100`, `C075`) is heuristic, not semantic proof. Exact renames may still be detected by Git above any detection limit. `maxRenameCandidates` remains in configuration and effective-limit hashing but is unused in Milestone 2.3 because no candidate discovery is performed.
 
 **Certainty and internal tier weights**
 - The report exposes only the `certainty` tier (`confirmed`, `probable`, `inferred`, `unknown`) and a human-readable `confidenceBasis` string.
@@ -481,6 +494,8 @@ Rules:
   - escape each invalid UTF-8 byte as `\xNN`.
 - Because escaping is injective, two different raw paths cannot produce the same display path. If the engine ever detects a display collision, it fails with `E_PATH_ESCAPE`/`path-collision` rather than merging identities.
 - Phase 2 virtual manifests use `display` as `path`, so `analyzer-ts` and Phase 1 IDs remain unchanged. Phase 2 file changes, symbol changes, and evidence additionally carry `rawDigest`; IDs for Phase 2 artifacts derive from `rawDigest`, not from display alone.
+- `display` is a representation for manifests, reports, diagnostics, and serialization; it is **not** the exclusion-filtering input. Filtering derives a decoded string from `rawBase64`: `decoded = rawBytes.toString("utf8")` (a leading U+FEFF is preserved) and validity is `Buffer.from(decoded, "utf8").equals(rawBytes)`. Valid UTF-8 matching uses `decoded`; invalid UTF-8 uses Node-compatible replacement decoding. The projection is not injective across raw paths (an invalid byte and a valid U+FFFD can decode alike), so filtering strings are never used for identity, equality, duplicate detection, or collision detection.
+- For valid UTF-8 POSIX paths the filtering string reproduces Phase 1 matcher input. For invalid UTF-8 paths only matcher-input compatibility is claimed; string-based filesystem access cannot address the original bytes.
 - Reject raw paths containing NUL, absolute paths, or `..` segments; cap raw path length (default 4096 bytes per path, hard maximum 8192).
 - All Git pathspecs are passed as argv after `--`; no string is interpreted by a shell. Invalid-byte paths are never emitted raw into JSON or logs.
 **Consequences:** Phase 1 compatibility without collision or data loss; safe handling of unusual and invalid-byte paths.
@@ -529,10 +544,10 @@ Rules:
 | `worktreeConsistencyRetries` | 1 | 3 |
 | raw path length | 4096 bytes | 8192 bytes |
 
-Hard caps fail with `E_LIMIT_EXCEEDED`, `E_GIT_TIMEOUT`, or `E_GIT_UNSUPPORTED` and never yield a complete report. Per-object unsupported or weak-evidence cases become gaps: `binary-diff`, `symlink-change`, `submodule-unsupported`, `type-changed`, `mode-only-change`, `git-unknown-status`, `untracked-files-skipped`, `rename-ambiguous`, `ambiguous-symbol-match`, `unstable-symbol-match`, `staged-add-deleted-in-worktree`, `path-collision`. Effective limits that can change successful contents or gaps are `maxFileBytes`, `maxBlobBytes`, `maxGaps`, `maxSymbolMatchesPerHunk`, and `maxRenameCandidates`; they are hashed into `analysisId` per ADR-025 and recorded in report metadata.
+Hard caps fail with `E_LIMIT_EXCEEDED`, `E_GIT_TIMEOUT`, or `E_GIT_UNSUPPORTED` and never yield a complete report. Per-object unsupported or weak-evidence cases become gaps: `binary-diff`, `symlink-change`, `submodule-unsupported`, `type-changed`, `mode-only-change`, `git-unknown-status`, `untracked-files-skipped`, `rename-ambiguous`, `ambiguous-symbol-match`, `unstable-symbol-match`, `staged-add-deleted-in-worktree`, `path-collision`. Unsupported paths reuse the existing `scan-error` gap with precise structured detail; no new error or gap code is introduced for that case. Effective limits that can change successful contents or gaps are `maxFileBytes`, `maxBlobBytes`, `maxGaps`, `maxSymbolMatchesPerHunk`, and `maxRenameCandidates`; they are hashed into `analysisId` per ADR-025 and recorded in report metadata.
 
 Explicit rejection/failure: SHA-256 repositories, shallow clones without required bases, missing bases/merge-bases, unmerged indexes, worktrees/submodules, and repeated worktree changes during analysis (`E_GIT_WORKTREE_CHANGED`). Missing Git executable fails with `E_GIT_NOT_FOUND`.
 
-Phase 1 scan caps continue to apply to virtual manifests; the absence of an analyzer wall-clock timeout remains an accepted limitation, not a Phase 2 weakening. Git version and these resource limits are deliberately **not** inputs to `analysisId` (ADR-025); they constrain execution and failure behavior, not successful report content.
+Phase 1 scan caps continue to apply to virtual manifests; the absence of an analyzer wall-clock timeout remains an accepted limitation, not a Phase 2 weakening. Git version **is** an input to `analysisId` and is recorded in report metadata (ADR-025); hard-failure limits are not inputs. `maxRenameCandidates` remains in configuration and effective-limits hashing for forward compatibility but is unused in Milestone 2.3, which performs no independent candidate discovery.
 **Consequences:** bounded, explicit resource behavior; unsupported cases are never silently coerced into symbol mappings.
 **Alternatives:** no Git-specific caps (rejected: DoS); treating unsupported objects as ordinary files (rejected: fabricated mapping); supporting SHA-256 by assumption (rejected: unverified object-format behavior).
