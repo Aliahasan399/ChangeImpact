@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, realpath, writeFile } from "node:fs/promises";
 import path from "node:path";
 import ts from "typescript";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -49,14 +49,16 @@ function scannedOutsideFile(): ScannedFile {
 
 describe("manifest-derived analyzer host", () => {
   it("indexes only directories backed by manifest files", async () => {
-    const root = await tempRepo({
+    const inputRoot = await tempRepo({
       "src/index.ts": "export const a = 1;\n",
       "src/components/Button.tsx": "export const Button = 1;\n",
       "packages/core/src/index.ts": "export const core = 1;\n",
     });
-    const manifest = await scanRepository(root);
+    const manifest = await scanRepository(inputRoot);
+    const root = manifest.root;
     const { host } = createAllowlistHost(manifest, OPTIONS);
 
+    expect(host.getCurrentDirectory()).toBe(compilerPath(root));
     expect(host.directoryExists?.(root)).toBe(true);
     expect(host.directoryExists?.(path.join(root, "src"))).toBe(true);
     expect(host.directoryExists?.(path.join(root, "src", "components"))).toBe(true);
@@ -66,11 +68,12 @@ describe("manifest-derived analyzer host", () => {
   });
 
   it("does not expose live directories or files absent from the manifest", async () => {
-    const root = await tempRepo({
+    const inputRoot = await tempRepo({
       "src/index.ts": "export const a = 1;\n",
       "extra/secret.ts": "export const secret = 1;\n",
     });
-    const manifest = await scanRepository(root, { exclude: ["extra/**"] });
+    const manifest = await scanRepository(inputRoot, { exclude: ["extra/**"] });
+    const root = manifest.root;
     expect(manifest.files.map((file) => file.path)).not.toContain("extra/secret.ts");
 
     const { host, moduleHost } = createAllowlistHost(manifest, OPTIONS);
@@ -90,11 +93,12 @@ describe("manifest-derived analyzer host", () => {
   });
 
   it("keeps directory component boundaries distinct", async () => {
-    const root = await tempRepo({
+    const inputRoot = await tempRepo({
       "src/a/x.ts": "export const a = 1;\n",
       "src/ab/y.ts": "export const ab = 1;\n",
     });
-    const manifest = await scanRepository(root, { exclude: ["src/ab/**"] });
+    const manifest = await scanRepository(inputRoot, { exclude: ["src/ab/**"] });
+    const root = manifest.root;
     const { host } = createAllowlistHost(manifest, OPTIONS);
 
     expect(host.directoryExists?.(path.join(root, "src", "a"))).toBe(true);
@@ -103,7 +107,8 @@ describe("manifest-derived analyzer host", () => {
   });
 
   it("handles an empty manifest deterministically", async () => {
-    const root = await tempRepo({});
+    const inputRoot = await tempRepo({});
+    const root = inputRoot;
     const { host } = createAllowlistHost(emptyManifest(root), OPTIONS);
 
     expect(host.directoryExists?.(root)).toBe(true);
@@ -112,12 +117,13 @@ describe("manifest-derived analyzer host", () => {
   });
 
   it("sorts nested directory listings by code unit", async () => {
-    const root = await tempRepo({
+    const inputRoot = await tempRepo({
       "b/z.ts": "export const b = 1;\n",
       "a/z.ts": "export const a = 1;\n",
       "a/b/z.ts": "export const ab = 1;\n",
     });
-    const manifest = await scanRepository(root);
+    const manifest = await scanRepository(inputRoot);
+    const root = manifest.root;
     const { host } = createAllowlistHost(manifest, OPTIONS);
 
     expect(host.getDirectories?.(root)).toEqual(["a", "b"]);
@@ -126,7 +132,8 @@ describe("manifest-derived analyzer host", () => {
   });
 
   it("rejects manifest entries that escape the repository root before building a host", async () => {
-    const root = await tempRepo({});
+    const inputRoot = await tempRepo({});
+    const root = inputRoot;
     const manifest: ScanManifest = {
       root,
       files: [scannedOutsideFile()],
@@ -143,10 +150,11 @@ describe("manifest-derived analyzer host", () => {
   });
 
   it("keeps directory resolution fixed after the live tree changes", async () => {
-    const root = await tempRepo({
+    const inputRoot = await tempRepo({
       "src/index.ts": "export const a = 1;\n",
     });
-    const manifest = await scanRepository(root);
+    const manifest = await scanRepository(inputRoot);
+    const root = manifest.root;
     const { host, moduleHost } = createAllowlistHost(manifest, OPTIONS);
     const rootChildrenBefore = host.getDirectories?.(root);
     const rootFilesBefore = host.readDirectory?.(root, [".ts"]);
@@ -171,8 +179,9 @@ describe("manifest-derived analyzer host", () => {
   });
 
   it("does not consult live filesystem realpath for manifest-backed paths", async () => {
-    const root = await tempRepo({ "src/index.ts": "export const a = 1;\n" });
-    const manifest = await scanRepository(root);
+    const inputRoot = await tempRepo({ "src/index.ts": "export const a = 1;\n" });
+    const manifest = await scanRepository(inputRoot);
+    const root = manifest.root;
     const { host, moduleHost } = createAllowlistHost(manifest, OPTIONS);
     const manifestPath = path.join(root, "src", "index.ts");
     const spy = vi.spyOn(ts.sys, "realpath");
@@ -187,8 +196,8 @@ describe("manifest-derived analyzer host", () => {
   });
 
   it("still resolves TypeScript standard-library files", async () => {
-    const root = await tempRepo({ "src/index.ts": "export const a = 1;\n" });
-    const manifest = await scanRepository(root);
+    const inputRoot = await tempRepo({ "src/index.ts": "export const a = 1;\n" });
+    const manifest = await scanRepository(inputRoot);
     const { host, moduleHost } = createAllowlistHost(manifest, OPTIONS);
     const libFile = ts.getDefaultLibFilePath(OPTIONS);
 
@@ -230,9 +239,9 @@ describe("manifest-derived analyzer host", () => {
   });
 
   it("does not expose arbitrary external declaration files", async () => {
-    const root = await tempRepo({ "src/index.ts": "export const a = 1;\n" });
+    const inputRoot = await tempRepo({ "src/index.ts": "export const a = 1;\n" });
     const outside = await tempRepo({ "types.d.ts": "export type Outside = true;\n" });
-    const manifest = await scanRepository(root);
+    const manifest = await scanRepository(inputRoot);
     const { host, isAllowed } = createAllowlistHost(manifest, OPTIONS);
     const outsideFile = path.join(outside, "types.d.ts");
 
@@ -243,8 +252,9 @@ describe("manifest-derived analyzer host", () => {
   });
 
   it("returns undefined for source files absent from the manifest and library", async () => {
-    const root = await tempRepo({ "src/index.ts": "export const a = 1;\n" });
-    const manifest = await scanRepository(root);
+    const inputRoot = await tempRepo({ "src/index.ts": "export const a = 1;\n" });
+    const manifest = await scanRepository(inputRoot);
+    const root = manifest.root;
     const { host } = createAllowlistHost(manifest, OPTIONS);
     const missing = path.join(root, "src", "missing.ts");
 
@@ -274,10 +284,13 @@ describe("manifest-backed readDirectory", () => {
   }
 
   async function readFixture() {
-    const root = await tempRepo(files);
-    const manifest = await scanRepository(root);
+    const inputRoot = await tempRepo(files);
+    const manifest = await scanRepository(inputRoot);
+    const root = manifest.root;
     const { host } = createAllowlistHost(manifest, OPTIONS);
-    return { root, host };
+    expect(manifest.files.length).toBeGreaterThan(0);
+    expect(host.getCurrentDirectory()).toBe(compilerPath(root));
+    return { root, inputRoot, manifest, host };
   }
 
   it("uses the pinned TypeScript runtime matcher", () => {
@@ -322,6 +335,19 @@ describe("manifest-backed readDirectory", () => {
     expect(host.readDirectory?.(path.parse(root).root, [".ts"])).toEqual([]);
     expect(host.readDirectory?.(path.join(root, ".."), [".ts"])).toEqual([]);
     expect(host.readDirectory?.(path.join(root, "missing"), [".ts"])).toEqual([]);
+  });
+
+  it("uses the canonical manifest root and fails closed for an input alias", async () => {
+    const { root, inputRoot, host } = await readFixture();
+    expect(host.getCurrentDirectory()).toBe(compilerPath(root));
+    expect(await realpath(inputRoot)).toBe(await realpath(root));
+
+    if (compilerPath(inputRoot) !== compilerPath(root)) {
+      expect(host.directoryExists?.(inputRoot)).toBe(false);
+      expect(host.readDirectory?.(inputRoot, [".ts"])).toEqual([]);
+    } else {
+      expect(host.directoryExists?.(inputRoot)).toBe(true);
+    }
   });
 
   it("matches file extensions exactly using TypeScript semantics", async () => {
@@ -409,11 +435,12 @@ describe("manifest-backed readDirectory", () => {
 
 describe.runIf(process.platform !== "win32")("POSIX backslash path normalization", () => {
   it("keeps ordinary and backslash-containing filenames consistent", async () => {
-    const root = await tempRepo({
+    const inputRoot = await tempRepo({
       "src/back\\slash.ts": "export const slash = 1;\n",
       "src/pkg/file.ts": "export const ordinary = 1;\n",
     });
-    const manifest = await scanRepository(root);
+    const manifest = await scanRepository(inputRoot);
+    const root = manifest.root;
     const { host } = createAllowlistHost(manifest, OPTIONS);
     const slashFile = compilerPath(path.resolve(root, "src/back\\slash.ts"));
 
@@ -425,11 +452,12 @@ describe.runIf(process.platform !== "win32")("POSIX backslash path normalization
   });
 
   it("treats backslash directory components as the same compiler path", async () => {
-    const root = await tempRepo({
+    const inputRoot = await tempRepo({
       "src/index.ts": "import { value } from './pkg/file';\nexport const result = value;\n",
       "src\\pkg/file.ts": "export const value = 42;\n",
     });
-    const manifest = await scanRepository(root);
+    const manifest = await scanRepository(inputRoot);
+    const root = manifest.root;
     const { host, moduleHost } = createAllowlistHost(manifest, OPTIONS);
     const backslashFile = compilerPath(path.resolve(root, "src\\pkg/file.ts"));
 
@@ -453,11 +481,11 @@ describe.runIf(process.platform !== "win32")("POSIX backslash path normalization
   });
 
   it("rejects canonical aliases created by backslash paths", async () => {
-    const root = await tempRepo({
+    const inputRoot = await tempRepo({
       "src\\pkg/file.ts": "export const alias = 1;\n",
       "src/pkg/file.ts": "export const ordinary = 1;\n",
     });
-    const manifest = await scanRepository(root);
+    const manifest = await scanRepository(inputRoot);
 
     try {
       createAllowlistHost(manifest, OPTIONS);
