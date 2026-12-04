@@ -171,9 +171,13 @@ Create reproducible snapshots and map a real diff to changed files and symbols w
 - Compute logical symbol keys without requiring `signatureHash` equality; use separate same-path and Git-rename-pair procedures; treat `ordinal` as a hint only.
 - Map old-side deletions and new-side additions separately; emit explicit `ambiguous-symbol-match` / `rename-ambiguous` gaps instead of silent false matches.
 - Expose only `certainty` and `confidenceBasis`; keep numeric tier weights internal to the engine.
-- Exclude Git version from `analysisId` and reports; enforce a documented minimum Git version instead.
+- Include normalized Git version in `analysisId` and report metadata (ADR-025). Do not declare a minimum Git version until oldest-version Linux and Windows CI passes.
 - Treat captured worktree bytes as authoritative; implement before/after mutation detection, not an atomic-snapshot claim.
 - Apply ADR-029 resource defaults/maxima; emit explicit gaps for unsupported objects.
+
+### Implementation sequencing (Milestone 2.3)
+
+Milestone 2.3 is gated. Stage 0 records the approved decisions in the ADRs and architecture documents. Stage 1 is implemented but pending independent acceptance; it isolates the TypeScript analyzer host from live repository directory discovery and realpath, deriving both from the validated scan manifest while preserving the manifest allowlist and TypeScript library access. Stages 2–7 remain unauthorized and cover raw diff and porcelain parsing, commit and working-tree diff retrieval, per-file patch generation, rename/copy handling, working-tree capture and consistency, virtual scanning and filtering, and the change-report/CLI surface. O-1 remains deferred: no minimum Git version is declared until oldest-version Linux and Windows CI evidence exists.
 
 ### Dependencies
 - Phase 1 symbol model and strict `graph-summary@1.0`.
@@ -184,11 +188,11 @@ Create reproducible snapshots and map a real diff to changed files and symbols w
 - Renames match via the Git rename association without requiring path-digest equality; rename without content change is `renamed`, not delete+add; copies are opt-in and labeled.
 - Inserting an overload or same-kind symbol produces explicit ambiguity or correct hash-based pairing, never a silent false match.
 - Mode-only changes are detected from old/new mode + blob OID and produce no symbol change.
-- Invalid UTF-8 and backslash-containing filenames are preserved without display collisions.
+- Invalid UTF-8 and backslash-containing filenames preserve raw identity and injective display without collisions; invalid UTF-8 filtering claims matcher-input compatibility only, not filesystem-capture parity.
 - WORKING_TREE staged/unstaged/deleted/untracked states are represented exactly; captured bytes are authoritative; mixed-state analysis retries then fails cleanly.
 - Malicious Git config cannot execute hooks, external diff, textconv, or pagers; exact argv tests pass.
 - SHA-256 repositories fail with `E_GIT_UNSUPPORTED`.
-- `treeDigest`, `snapshotId`, `analysisId` use exact ADR-025 inputs; Git version and resource caps are excluded; only `certainty`/`confidenceBasis` are serialized.
+- `treeDigest`, `snapshotId`, `analysisId` use exact ADR-025 inputs; snapshot identity excludes tooling and Git versions, `analysisId` includes Git version and content-affecting effective limits; only `certainty`/`confidenceBasis` are serialized.
 - Change reports are deterministic for a given `analysisId`; full-report byte identity requires the same Git version, which CI pins for golden tests. Version-independent `changeDigest` equality is asserted separately. `graph-summary@1.0` remains strict and unchanged.
 - `analysisId` includes Git version and content-affecting effective limits; hard-limit exhaustion yields typed incomplete/failure results and never a complete report.
 - Git timeouts/caps fail with typed errors; no process remains after timeout.
