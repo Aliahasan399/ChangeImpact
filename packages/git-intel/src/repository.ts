@@ -6,6 +6,8 @@ import {
   snapshotId,
   toPosixPath,
   treeDigest,
+  type AnalysisGap,
+  type ComparisonMode,
   type ErrorCode,
   type GitConfig,
   type GitMode,
@@ -22,7 +24,10 @@ import {
   forEachRefNameArgs,
   GitRunner,
   lsTreeArgs,
-  mergeBaseArgs,
+  mergeBaseAllArgs,
+  porcelainStatusArgs,
+  rawDiffCommitArgs,
+  rawDiffWorktreeArgs,
   revParseCommitArgs,
   revParseTreeArgs,
   showObjectFormatArgs,
@@ -32,11 +37,17 @@ import {
   versionArgs,
   type GitRunnerOptions,
 } from "./exec.js";
-import { encodeRawPath } from "./raw-path.js";
+import { parsePorcelainStatus, type PorcelainParseResult } from "./porcelain.js";
+import { parseRawDiff, type RawDiffParseResult } from "./raw-diff.js";
+import { rawPathFromBytes } from "./raw-path.js";
 
 // The OID validator lives in exec.ts; this alias keeps call sites readable.
 function checkedOid(value: string): string {
   return validateOid(value);
+}
+
+function compareBase64Bytes(left: string, right: string): number {
+  return Buffer.compare(Buffer.from(left, "base64"), Buffer.from(right, "base64"));
 }
 
 export function normalizeGitVersion(raw: string): string {
@@ -95,6 +106,79 @@ function mapMode(mode: string): GitMode {
     default:
       return "unknown";
   }
+}
+
+/** Stage 2 retrieval contracts: commit and worktree ranges are never interchangeable. */
+export interface CommitDiffRange {
+  readonly kind: "commit";
+  readonly baseOid: string;
+  readonly headOid: string;
+}
+
+export interface WorktreeDiffRange {
+  readonly kind: "worktree";
+  readonly baseOid: string;
+  readonly head: "worktree";
+}
+
+export interface ComparisonSelection {
+  readonly comparisonMode: ComparisonMode;
+  readonly requestedBaseOid: string;
+  readonly effectiveBaseOid: string;
+  readonly mergeBaseOids: readonly string[];
+}
+
+export interface ComparisonMetadata extends ComparisonSelection {
+  readonly headOid: string;
+  readonly commitDiff: CommitDiffRange | null;
+  readonly worktreeDiff: WorktreeDiffRange | null;
+  readonly statusObservation: "independent";
+  readonly observation: "non-atomic";
+}
+
+export interface RawDiffRetrieval {
+  readonly records: RawDiffParseResult["records"];
+  readonly gaps: readonly AnalysisGap[];
+  readonly incomplete: boolean;
+  readonly baseOid: string;
+  readonly headOid: string;
+  readonly comparison: "direct";
+}
+
+export interface WorktreeDiffRetrieval {
+  readonly records: RawDiffParseResult["records"];
+  readonly gaps: readonly AnalysisGap[];
+  readonly incomplete: boolean;
+  readonly range: WorktreeDiffRange;
+}
+
+export interface PorcelainRetrieval {
+  readonly records: PorcelainParseResult["records"];
+  readonly gaps: readonly AnalysisGap[];
+  readonly incomplete: boolean;
+  readonly observation: "independent";
+}
+
+/** Pure helper: choose the effective base without ever guessing among bases. */
+export function selectEffectiveBase(
+  requestedBaseOid: string,
+  mergeBaseOids: readonly string[],
+  comparisonMode: ComparisonMode,
+): string {
+  const requested = checkedOid(requestedBaseOid);
+  if (comparisonMode === "direct") return requested;
+  const sorted = [...mergeBaseOids].map(checkedOid).sort();
+  if (sorted.length === 0) {
+    throw new ChangeImpactError("E_GIT_MERGE_BASE_NOT_FOUND", "No merge base exists.");
+  }
+  if (sorted.length > 1) {
+    throw new ChangeImpactError(
+      "E_GIT_MERGE_BASE_AMBIGUOUS",
+      "Multiple best merge bases exist; select direct comparison explicitly.",
+      { requestedBaseOid: requested, mergeBaseOids: sorted },
+    );
+  }
+  return sorted[0] as string;
 }
 
 export interface RepositoryInfo {
@@ -290,20 +374,10 @@ static async open(root: string, options: GitRunnerOptions = {}): Promise<GitRepo
   }
 
   async resolveMergeBase(baseOid: string, headOid: string): Promise<string> {
-    try {
-      const result = await this.runner.run(
-        mergeBaseArgs(checkedOid(baseOid), checkedOid(headOid)),
-      );
-      return checkedOid(result.text.trim());
-    } catch (error) {
-      if (isChangeImpactError(error) && error.code === "E_GIT") {
-        throw new ChangeImpactError(
-          "E_GIT_MERGE_BASE_NOT_FOUND",
-          "No merge base exists between the requested commits.",
-        );
-      }
-      throw error;
-    }
+    const requested = checkedOid(baseOid);
+    const head = checkedOid(headOid);
+    const bases = await this.readMergeBases(requested, head);
+    return selectEffectiveBase(requested, bases, "merge-base");
   }
 
   /**
@@ -353,7 +427,7 @@ static async open(root: string, options: GitRunnerOptions = {}): Promise<GitRepo
       }
       const blobOid = type === "blob" ? objectRef : undefined;
       entries.push({
-        path: encodeRawPath(rawPath, config.rawPathBytes),
+        path: rawPathFromBytes(rawPath, config.rawPathBytes),
         objectRef,
         mode: mapMode(mode),
         size,
@@ -397,6 +471,217 @@ static async open(root: string, options: GitRunnerOptions = {}): Promise<GitRepo
       );
     }
     return result.stdout;
+  }
+
+  /**
+   * Stage 2: direct commit-to-commit raw diff. The caller supplies the already
+   * resolved effective base OID; this method never resolves refs, never reads
+   * GitConfig.comparison and never invokes merge-base.
+   */
+  async readRawDiffCommit(
+    baseOid: string,
+    headOid: string,
+    config: GitConfig,
+  ): Promise<RawDiffRetrieval> {
+    const base = checkedOid(baseOid);
+    const head = checkedOid(headOid);
+    const result = await this.runner.run(rawDiffCommitArgs(base, head, config));
+    const parsed = parseRawDiff(result.stdout, {
+      maxRecords: config.maxChangedFiles,
+      maxPathBytes: config.rawPathBytes,
+    });
+    const unmerged = parsed.records.find((record) => record.kind === "unmerged");
+    if (unmerged !== undefined) {
+      throw new ChangeImpactError("E_GIT_UNMERGED", "Unmerged record in raw diff.", {
+        path: unmerged.path.display,
+      });
+    }
+    return {
+      records: parsed.records,
+      gaps: parsed.gaps,
+      incomplete: parsed.incomplete,
+      baseOid: base,
+      headOid: head,
+      comparison: "direct",
+    };
+  }
+
+  /** Stage 2: direct pinned-commit-to-working-tree raw diff. */
+  async readRawDiffWorktree(
+    pinnedHeadOid: string,
+    config: GitConfig,
+  ): Promise<WorktreeDiffRetrieval> {
+    const head = checkedOid(pinnedHeadOid);
+    const result = await this.runner.run(rawDiffWorktreeArgs(head, config));
+    const parsed = parseRawDiff(result.stdout, {
+      maxRecords: config.maxChangedFiles,
+      maxPathBytes: config.rawPathBytes,
+    });
+    const unmerged = parsed.records.find((record) => record.kind === "unmerged");
+    if (unmerged !== undefined) {
+      throw new ChangeImpactError("E_GIT_UNMERGED", "Unmerged record in raw diff.", {
+        path: unmerged.path.display,
+      });
+    }
+    return {
+      records: parsed.records,
+      gaps: parsed.gaps,
+      incomplete: parsed.incomplete,
+      range: { kind: "worktree", baseOid: head, head: "worktree" },
+    };
+  }
+
+  /**
+   * Stage 2: live porcelain observation. It takes no pinned OID and is never
+   * described as relative to one. Unmerged pairs fail with E_GIT_UNMERGED.
+   */
+  async readPorcelainStatus(config: GitConfig): Promise<PorcelainRetrieval> {
+    const result = await this.runner.run(porcelainStatusArgs(config.includeUntracked));
+    const parsed = parsePorcelainStatus(result.stdout, {
+      maxRecords: config.maxChangedFiles,
+      maxPathBytes: config.rawPathBytes,
+    });
+    const unmerged = parsed.records.find((record) => record.kind === "unmerged");
+    if (unmerged !== undefined) {
+      throw new ChangeImpactError("E_GIT_UNMERGED", "Repository has unmerged index entries.", {
+        path: unmerged.path.display,
+      });
+    }
+    return {
+      records: parsed.records,
+      gaps: parsed.gaps,
+      incomplete: parsed.incomplete,
+      observation: "independent",
+    };
+  }
+
+  /**
+   * Stage 2: all best merge bases. Exit 1 with empty stdout means no common
+   * ancestor; all other failures retain their typed runner semantics.
+   */
+  async readMergeBases(baseOid: string, headOid: string): Promise<string[]> {
+    const result = await this.runner.runWithAllowedExits(
+      mergeBaseAllArgs(baseOid, headOid),
+      [0, 1],
+    );
+    if (result.exitCode === 1) {
+      if (result.stdout.length !== 0) {
+        throw new ChangeImpactError("E_GIT", "Malformed merge-base output.", {
+          reason: "invalid-merge-base-output",
+        });
+      }
+      throw new ChangeImpactError("E_GIT_MERGE_BASE_NOT_FOUND", "No merge base exists.");
+    }
+    if (result.stdout.length === 0) {
+      throw new ChangeImpactError("E_GIT", "Empty merge-base output.", {
+        reason: "invalid-merge-base-output",
+      });
+    }
+    const oids: string[] = [];
+    for (const line of result.stdout.toString("latin1").split(/\r?\n/u)) {
+      if (line === "") continue;
+      if (!/^[0-9a-f]{40}$/u.test(line)) {
+        throw new ChangeImpactError("E_GIT", "Invalid merge-base OID.", {
+          reason: "invalid-merge-base-output",
+        });
+      }
+      oids.push(line);
+    }
+    if (oids.length === 0) {
+      throw new ChangeImpactError("E_GIT", "Empty merge-base output.", {
+        reason: "invalid-merge-base-output",
+      });
+    }
+    return [...new Set(oids)].sort();
+  }
+
+  /**
+   * Stage 2 combined worktree observation. The raw diff uses the pinned OID;
+   * status is a separate live observation. The result is explicitly non-atomic.
+   */
+  async readWorkingTreeChangeProbe(
+    selection: ComparisonSelection,
+    pinnedHeadOid: string,
+    config: GitConfig,
+  ): Promise<{
+    rawDiff: WorktreeDiffRetrieval;
+    status: PorcelainRetrieval;
+    metadata: ComparisonMetadata;
+    gitlinkPaths: readonly string[];
+  }> {
+    const head = checkedOid(pinnedHeadOid);
+    const effective = selectEffectiveBase(
+      selection.requestedBaseOid,
+      selection.mergeBaseOids,
+      selection.comparisonMode,
+    );
+    const rawDiff = await this.readRawDiffWorktree(head, config);
+    const status = await this.readPorcelainStatus(config);
+
+    const tree = await this.readTree(await this.resolveTree(head), config);
+    const treePaths = new Set(tree.map((entry) => entry.path.rawBase64));
+    const gitlinks = new Set(
+      tree.filter((entry) => entry.mode === "submodule").map((entry) => entry.path.rawBase64),
+    );
+    const diffPaths = new Set<string>();
+    for (const record of rawDiff.records) {
+      const paths =
+        record.kind === "rename" || record.kind === "copy"
+          ? [record.oldPath, record.newPath]
+          : [record.path];
+      for (const rawPath of paths) {
+        diffPaths.add(rawPath.rawBase64);
+        if (record.oldMode === "submodule" || record.newMode === "submodule") {
+          gitlinks.add(rawPath.rawBase64);
+        }
+      }
+    }
+
+    const gaps: AnalysisGap[] = [...status.gaps];
+    let incomplete = status.incomplete;
+    const gitlinkAffected = new Set<string>();
+    const unclassified = new Set<string>();
+    for (const record of status.records) {
+      if (record.kind === "untracked") continue; // known untracked, no tree evidence required
+      const key = record.path.rawBase64;
+      if (gitlinks.has(key)) {
+        gitlinkAffected.add(key);
+        continue;
+      }
+      if (!diffPaths.has(key) && !treePaths.has(key)) {
+        unclassified.add(key);
+      }
+    }
+    if (gitlinkAffected.size > 0) {
+      gaps.push({
+        code: "submodule-unsupported",
+        detail: "gitlink-mode-160000",
+        count: gitlinkAffected.size,
+      });
+    }
+    if (unclassified.size > 0) {
+      gaps.push({
+        code: "scan-error",
+        detail: "unclassified-path-kind",
+        count: unclassified.size,
+      });
+    }
+    if (gitlinkAffected.size > 0 || unclassified.size > 0) incomplete = true;
+
+    return {
+      rawDiff,
+      status: { ...status, gaps, incomplete },
+      metadata: {
+        ...selection,
+        effectiveBaseOid: effective,
+        headOid: head,
+        commitDiff: null,
+        worktreeDiff: rawDiff.range,
+        statusObservation: "independent",
+        observation: "non-atomic",
+      },
+      gitlinkPaths: [...gitlinks].sort(compareBase64Bytes),
+    };
   }
 
   async readStatus(

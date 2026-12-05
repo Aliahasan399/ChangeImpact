@@ -85,6 +85,7 @@ describe("Phase 2 approved codes", () => {
         "E_BASE_NOT_FOUND",
         "E_HEAD_NOT_FOUND",
         "E_GIT_MERGE_BASE_NOT_FOUND",
+        "E_GIT_MERGE_BASE_AMBIGUOUS",
       ]),
     );
     expect(GAP_CODES).toEqual(
