@@ -207,7 +207,7 @@ export function validatePathspec(value: string, maxBytes: number): string {
   if (
     value.startsWith("/") ||
     value.startsWith("\\") ||
-    /^[A-Za-z]:[\\/]/u.test(value) ||
+    /^[A-Za-z]:/u.test(value) ||
     /^[/\\]{2}/u.test(value)
   ) {
     throw new ChangeImpactError("E_PATH_ESCAPE", "Absolute pathspec rejected.");
@@ -216,14 +216,15 @@ export function validatePathspec(value: string, maxBytes: number): string {
   if (segments.includes("..")) {
     throw new ChangeImpactError("E_PATH_ESCAPE", "Path traversal rejected.");
   }
-  // Only the first path segment can be a device name, and only on Windows,
-  // because `CON` is an ordinary filename on POSIX. Windows treats a segment as
-  // reserved when its name before the first dot is a device name, so `CON.ts`
-  // and `CON` are both rejected while `CONSOLE.ts` is fine.
-  if (process.platform === "win32" && segments[0] !== undefined) {
-    const base = (segments[0] as string).split(".")[0] as string;
-    if (WINDOWS_DEVICE_NAMES.has(base.toUpperCase())) {
-      throw new ChangeImpactError("E_PATH_ESCAPE", "Windows device path rejected.");
+  // Windows treats any path segment whose base name before the first dot is a
+  // device name as reserved (so `dir\CON.ts` and `LPT1\out` are invalid), while
+  // names like `CONSOLE.ts` remain ordinary. POSIX permits `CON` as a filename.
+  if (process.platform === "win32") {
+    for (const segment of segments) {
+      const base = (segment as string).split(".")[0] as string;
+      if (WINDOWS_DEVICE_NAMES.has(base.toUpperCase())) {
+        throw new ChangeImpactError("E_PATH_ESCAPE", "Windows device path rejected.");
+      }
     }
   }
   return value;
@@ -277,8 +278,63 @@ export function statusArgs(includeUntracked: boolean): string[] {
   ];
 }
 
-export function mergeBaseArgs(base: string, head: string): string[] {
-  return ["merge-base", validateRef(base), validateRef(head)];
+/** Stage 2 porcelain command: rename detection disabled, submodules visible. */
+export function porcelainStatusArgs(includeUntracked: boolean): string[] {
+  return [
+    "status",
+    "--porcelain=v1",
+    "-z",
+    `--untracked-files=${includeUntracked ? "all" : "no"}`,
+    "--no-renames",
+    "--ignore-submodules=none",
+  ];
+}
+
+function diffThreshold(flag: string, value: number): string {
+  if (!Number.isInteger(value) || value < 1 || value > 100) {
+    throw new ChangeImpactError("E_USAGE", "Invalid diff rename/copy threshold.");
+  }
+  return `-${flag}${String(value)}%`;
+}
+
+function rawDiffHeadArgs(config: GitConfig): string[] {
+  const args = [
+    "-c",
+    "diff.renameLimit=1000",
+    "diff",
+    "--raw",
+    "-z",
+    "--no-color",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--no-abbrev",
+    "--ignore-submodules=none",
+    diffThreshold("M", config.renameThreshold),
+  ];
+  if (config.detectCopies) {
+    args.push(diffThreshold("C", config.copyThreshold));
+  }
+  return args;
+}
+
+/** Direct commit-to-commit raw diff; caller supplies the effective base OID. */
+export function rawDiffCommitArgs(baseOid: string, headOid: string, config: GitConfig): string[] {
+  return [
+    ...rawDiffHeadArgs(config),
+    validateOid(baseOid),
+    validateOid(headOid),
+    "--",
+  ];
+}
+
+/** Direct pinned-commit-to-working-tree raw diff. */
+export function rawDiffWorktreeArgs(pinnedHeadOid: string, config: GitConfig): string[] {
+  return [...rawDiffHeadArgs(config), validateOid(pinnedHeadOid), "--"];
+}
+
+/** Stage 2 merge-base retrieval with all best merge bases. */
+export function mergeBaseAllArgs(baseOid: string, headOid: string): string[] {
+  return ["merge-base", "--all", validateOid(baseOid), validateOid(headOid)];
 }
 
 export function forEachRefArgs(): string[] {
@@ -291,6 +347,47 @@ export function forEachRefNameArgs(): string[] {
 
 export function versionArgs(): string[] {
   return ["version"];
+}
+
+const RAW_DIFF_PREFIX = [
+  "-c",
+  "diff.renameLimit=1000",
+  "diff",
+  "--raw",
+  "-z",
+  "--no-color",
+  "--no-ext-diff",
+  "--no-textconv",
+  "--no-abbrev",
+  "--ignore-submodules=none",
+] as const;
+
+function isThreshold(token: string | undefined, flag: "M" | "C"): boolean {
+  if (token === undefined || !token.startsWith(`-${flag}`) || !token.endsWith("%")) return false;
+  const digits = token.slice(2, -1);
+  if (!/^[0-9]{1,3}$/u.test(digits)) return false;
+  const value = Number(digits);
+  return value >= 1 && value <= 100;
+}
+
+/** Exact-shape validation for the two approved raw diff invocations. */
+function isRawDiffArgs(args: readonly string[]): boolean {
+  if (!RAW_DIFF_PREFIX.every((part, index) => args[index] === part)) return false;
+  let cursor = RAW_DIFF_PREFIX.length;
+  if (!isThreshold(args[cursor], "M")) return false;
+  cursor += 1;
+  if (isThreshold(args[cursor], "C")) cursor += 1;
+  const remainder = args.length - cursor;
+  if (remainder !== 2 && remainder !== 3) return false;
+  if (args[args.length - 1] !== "--") return false;
+  try {
+    for (let index = cursor; index < args.length - 1; index += 1) {
+      validateOid(args[index] as string);
+    }
+  } catch {
+    return false;
+  }
+  return true;
 }
 
 function assertAllowedArgs(args: readonly string[]): void {
@@ -330,11 +427,19 @@ function assertAllowedArgs(args: readonly string[]): void {
     command === "status" && args.length === 4 && args[1] === "--porcelain=v1" &&
     args[2] === "-z" && ["--untracked-files=all", "--untracked-files=no"].includes(args[3] as string)
   ) return;
-  if (command === "merge-base" && args.length === 3) {
-    validateRef(args[1] as string);
-    validateRef(args[2] as string);
+  if (
+    command === "status" && args.length === 6 && args[1] === "--porcelain=v1" &&
+    args[2] === "-z" && ["--untracked-files=all", "--untracked-files=no"].includes(args[3] as string) &&
+    args[4] === "--no-renames" && args[5] === "--ignore-submodules=none"
+  ) return;
+  if (
+    command === "merge-base" && args.length === 4 && args[1] === "--all"
+  ) {
+    validateOid(args[2] as string);
+    validateOid(args[3] as string);
     return;
   }
+  if (isRawDiffArgs(args)) return;
   if (exact("for-each-ref", "--format=%(objectname)%00%(refname)")) return;
   if (exact("for-each-ref", "--format=%(refname)")) return;
 
@@ -348,6 +453,8 @@ export interface GitRunResult {
   stdout: Buffer;
   stderr: Buffer;
   text: string;
+  /** Exit code. Always 0 for `run()`; may be 1 for the internal merge-base path. */
+  exitCode: number;
 }
 
 export type SpawnImpl = (
@@ -633,6 +740,8 @@ export async function assertGitExecutable(
       env: sanitizeGitEnv(path.join(os.tmpdir(), "changeimpact-git-verify")),
       shell: false,
       windowsHide: true,
+      // POSIX needs a dedicated process group so the timeout can kill the tree.
+      detached: process.platform !== "win32",
       stdio: ["ignore", "pipe", "pipe"],
     });
   } catch (error) {
@@ -650,71 +759,109 @@ export async function assertGitExecutable(
     );
   }
 
-  const chunks: Buffer[] = [];
+  const stdoutChunks: Buffer[] = [];
   let totalBytes = 0;
   let timedOut = false;
+  let outputExceeded = false;
+  let settled = false;
+  let forceTimer: NodeJS.Timeout | undefined;
+
   const timer = setTimeout(() => {
+    if (settled) return;
     timedOut = true;
-    child.kill();
+    terminateAndSettleLater(
+      new ChangeImpactError("E_GIT_TIMEOUT", "Git executable verification timed out."),
+    );
   }, timeoutMs);
 
-  const append = (chunk: Buffer | string): void => {
-    if (totalBytes > 4096) {
+  const finish = (error: ChangeImpactError | undefined, resolve: () => void, reject: (error: ChangeImpactError) => void): void => {
+    if (settled) return;
+    settled = true;
+    clearTimeout(timer);
+    if (forceTimer !== undefined) {
+      clearTimeout(forceTimer);
+    }
+    child.stdout?.removeAllListeners();
+    child.stderr?.removeAllListeners();
+    child.removeAllListeners("error");
+    child.removeAllListeners("close");
+    if (error !== undefined) {
+      reject(error);
+    } else {
+      resolve();
+    }
+  };
+
+  // Assigned once the promise below is constructed; kept reachable so the
+  // force-settle timer can reject the promise without waiting for `close`.
+  let finishRef: (error: ChangeImpactError) => void = () => undefined;
+
+  const armForceSettle = (error: ChangeImpactError): void => {
+    if (forceTimer !== undefined) return;
+    forceTimer = setTimeout(() => {
+      finishRef(error);
+    }, TERMINATION_GRACE_MS + TASKKILL_TIMEOUT_MS + 250);
+  };
+
+  const terminateAndSettleLater = (error: ChangeImpactError): void => {
+    terminateProcessTree(child);
+    armForceSettle(error);
+  };
+
+  const append = (stream: "stdout" | "stderr"): ((chunk: Buffer | string) => void) => (chunk) => {
+    if (settled || outputExceeded) {
       return;
     }
     const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     totalBytes += buffer.length;
-    if (totalBytes <= 4096) {
-      chunks.push(buffer);
+    if (totalBytes > 4_096) {
+      outputExceeded = true;
+      terminateAndSettleLater(
+        new ChangeImpactError("E_LIMIT_EXCEEDED", "Git verification output exceeded 4096 bytes."),
+      );
+      return;
+    }
+    if (stream === "stdout") {
+      stdoutChunks.push(buffer);
     }
   };
-  child.stdout?.on("data", append);
-  child.stderr?.on("data", append);
+  child.stdout?.on("data", append("stdout"));
+  child.stderr?.on("data", append("stderr"));
 
-  try {
-    const { code } = await new Promise<{ code: number | null }>((resolve, reject) => {
-      child.once("error", reject);
-      child.once("close", (closeCode) => {
-        resolve({ code: closeCode });
-      });
+  return await new Promise<void>((resolve, reject) => {
+    finishRef = (error: ChangeImpactError): void => finish(error, resolve, reject);
+    child.once("error", (error) => {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOENT") {
+        finish(new ChangeImpactError("E_GIT_NOT_FOUND", "Git executable could not be started."), resolve, reject);
+        return;
+      }
+      finish(new ChangeImpactError(
+        "E_GIT",
+        `Git executable verification failed: ${sanitizeErrorText(errorMessage(error), "")}`,
+      ), resolve, reject);
     });
-    if (timedOut) {
-      throw new ChangeImpactError(
-        "E_GIT_TIMEOUT",
-        "Git executable verification timed out.",
-      );
-    }
-    if (code !== 0) {
-      throw new ChangeImpactError(
-        "E_GIT_NOT_FOUND",
-        "Executable did not report a Git version.",
-      );
-    }
-    const output = Buffer.concat(chunks).toString("utf8").trim();
-    if (!/^git version/i.test(output)) {
-      throw new ChangeImpactError(
-        "E_GIT_NOT_FOUND",
-        "Executable is not Git.",
-      );
-    }
-  } catch (error) {
-    if (error instanceof ChangeImpactError) {
-      throw error;
-    }
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === "ENOENT") {
-      throw new ChangeImpactError(
-        "E_GIT_NOT_FOUND",
-        "Git executable could not be started.",
-      );
-    }
-    throw new ChangeImpactError(
-      "E_GIT",
-      `Git executable verification failed: ${sanitizeErrorText(errorMessage(error), "")}`,
-    );
-  } finally {
-    clearTimeout(timer);
-  }
+    child.once("close", (code) => {
+      if (outputExceeded) {
+        finish(new ChangeImpactError("E_LIMIT_EXCEEDED", "Git verification output exceeded 4096 bytes."), resolve, reject);
+        return;
+      }
+      if (timedOut) {
+        finish(new ChangeImpactError("E_GIT_TIMEOUT", "Git executable verification timed out."), resolve, reject);
+        return;
+      }
+      if (code !== 0) {
+        finish(new ChangeImpactError("E_GIT_NOT_FOUND", "Executable did not report a Git version."), resolve, reject);
+        return;
+      }
+      const output = Buffer.concat(stdoutChunks).toString("utf8").trim();
+      if (!/^git version/i.test(output)) {
+        finish(new ChangeImpactError("E_GIT_NOT_FOUND", "Executable is not Git."), resolve, reject);
+        return;
+      }
+      finish(undefined, resolve, reject);
+    });
+  });
 }
 
 /**
@@ -789,6 +936,35 @@ export class GitRunner {
   }
 
   async run(args: readonly string[], capBytes?: number): Promise<GitRunResult> {
+    return this.#runAllowed(args, capBytes, [0]);
+  }
+
+  /**
+   * Internal allowed-exit path used only by merge-base retrieval. The argv must
+   * be exactly the `merge-base --all` shape and only exit codes 0 and 1 are
+   * accepted; this is deliberately not a generic exit-code bypass.
+   */
+  async runWithAllowedExits(
+    args: readonly string[],
+    allowedExitCodes: readonly number[],
+    capBytes?: number,
+  ): Promise<GitRunResult> {
+    if (
+      args[0] !== "merge-base" || !args.includes("--all") ||
+      allowedExitCodes.length === 0 ||
+      !allowedExitCodes.every((code) => code === 0 || code === 1) ||
+      new Set(allowedExitCodes).size !== allowedExitCodes.length
+    ) {
+      throw new ChangeImpactError("E_USAGE", "Allowed exits are restricted to merge-base --all.");
+    }
+    return this.#runAllowed(args, capBytes, allowedExitCodes);
+  }
+
+  async #runAllowed(
+    args: readonly string[],
+    capBytes: number | undefined,
+    allowedExitCodes: readonly number[],
+  ): Promise<GitRunResult> {
     if (args.length === 0 || typeof args[0] !== "string") {
       throw new ChangeImpactError("E_USAGE", "Git argv must not be empty.");
     }
@@ -808,7 +984,7 @@ export class GitRunner {
       } catch {
         // Windows ACLs are inherited from the temp parent; POSIX gets mode 0700.
       }
-      return await this.#runInSandbox(sandbox, argv, cap, args[0], (error) => {
+      return await this.#runInSandbox(sandbox, argv, cap, args[0], allowedExitCodes, (error) => {
         // A spawn failure maps to a typed error; the sandbox is still removed
         // by the finally block below.
         if (error instanceof ChangeImpactError) {
@@ -836,6 +1012,7 @@ export class GitRunner {
     argv: readonly string[],
     cap: number,
     subcommand: string,
+    allowedExitCodes: readonly number[],
     mapSpawnError: (error: unknown) => never,
   ): Promise<GitRunResult> {
     let child: ChildProcess;
@@ -924,7 +1101,7 @@ export class GitRunner {
           `Git command exceeded the ${this.config.commandTimeoutMs} ms timeout.`,
         );
       }
-      if (code !== 0) {
+      if (code === null || !allowedExitCodes.includes(code)) {
         const detail = sanitizeErrorText(
           Buffer.concat(stderrChunks).toString("utf8"),
           this.root,
@@ -938,7 +1115,12 @@ export class GitRunner {
       }
 
       const stdout = Buffer.concat(stdoutChunks);
-      return { stdout, stderr: Buffer.concat(stderrChunks), text: stdout.toString("utf8") };
+      return {
+        stdout,
+        stderr: Buffer.concat(stderrChunks),
+        text: stdout.toString("utf8"),
+        exitCode: code,
+      };
     } catch (error) {
       finished = true;
       clearTimeout(timer);

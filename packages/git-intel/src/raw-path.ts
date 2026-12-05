@@ -143,6 +143,40 @@ export function encodeRawPath(
   };
 }
 
+/**
+ * ADR-027, Layer 2: build RawPath identity from Git pathname bytes without
+ * applying any filesystem/materialization policy. Structural validity (non-empty,
+ * length, no NUL) is checked here; platform-specific eligibility (device names,
+ * traversal, drive/UNC prefixes) belongs to the filesystem boundary and must not
+ * reject a byte sequence Git legitimately reports.
+ */
+export function rawPathFromBytes(
+  raw: Uint8Array | Buffer,
+  maxBytes: number = DEFAULT_RAW_PATH_BYTES,
+): RawPath {
+  if (!Number.isInteger(maxBytes) || maxBytes < 1 || maxBytes > MAX_RAW_PATH_BYTES) {
+    throw new ChangeImpactError("E_USAGE", "Invalid raw path byte limit.");
+  }
+  const bytes = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
+  if (bytes.length === 0) {
+    throw new ChangeImpactError("E_PATH_ESCAPE", "Empty path rejected.");
+  }
+  if (bytes.length > maxBytes) {
+    throw new ChangeImpactError(
+      "E_LIMIT_EXCEEDED",
+      `Path length ${String(bytes.length)} exceeds the ${String(maxBytes)} byte limit.`,
+    );
+  }
+  if (bytes.includes(0)) {
+    throw new ChangeImpactError("E_PATH_ESCAPE", "NUL byte in path rejected.");
+  }
+  return {
+    display: rawPathDisplay(bytes),
+    rawBase64: bytes.toString("base64"),
+    rawDigest: rawPathDigest(bytes),
+  };
+}
+
 export function decodeRawPathBase64(value: string): Buffer {
   if (value.length === 0 || value.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/u.test(value)) {
     throw new ChangeImpactError("E_USAGE", "Invalid raw path base64.");

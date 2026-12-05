@@ -11,7 +11,6 @@ import {
   catFileBlobArgs,
   GitRunner,
   lsTreeArgs,
-  mergeBaseArgs,
   resolveGitExecutable,
   revParseCommitArgs,
   sanitizeGitEnv,
@@ -256,11 +255,6 @@ describe("hardened Git runner", () => {
       "--porcelain=v1",
       "-z",
       "--untracked-files=all",
-    ]);
-    expect(mergeBaseArgs("a".repeat(40), "b".repeat(40))).toEqual([
-      "merge-base",
-      "a".repeat(40),
-      "b".repeat(40),
     ]);
     expect(versionArgs()).toEqual(["version"]);
   });

@@ -4,6 +4,7 @@ import {
   encodeRawPath,
   rawPathDisplay,
   rawPathFromBase64,
+  rawPathFromBytes,
   validatePathspec,
 } from "@changeimpact/git-intel";
 
@@ -99,5 +100,45 @@ describe("ADR-027 RawPath encoding", () => {
         expect.objectContaining({ code: "E_PATH_ESCAPE" }),
       );
     }
+  });
+
+  describe("rawPathFromBytes (Layer 2 identity only)", () => {
+    it("preserves all structurally valid Git pathname bytes", () => {
+      for (const bytes of [
+        Buffer.from("src/index.ts"),
+        Buffer.from([0xff, 0x2e, 0x62, 0x69, 0x6e]),
+        Buffer.from("back\\slash.ts"),
+        Buffer.from("a\nb\tc"),
+        Buffer.from("CON.txt"),
+        Buffer.from("C:\\drive-looking.txt"),
+        Buffer.from("\\\\unc\\share"),
+        Buffer.from("../traversal-looking"),
+        Buffer.from("/absolute-looking"),
+      ]) {
+        const identity = rawPathFromBytes(bytes);
+        expect(decodeRawPathBase64(identity.rawBase64)).toEqual(bytes);
+        expect(identity.display).toBe(rawPathDisplay(bytes));
+      }
+    });
+
+    it("rejects empty input, NUL bytes and length overflow", () => {
+      expect(() => rawPathFromBytes(Buffer.alloc(0))).toThrow(
+        expect.objectContaining({ code: "E_PATH_ESCAPE" }),
+      );
+      expect(() => rawPathFromBytes(Buffer.from([0x61, 0x00, 0x62]))).toThrow(
+        expect.objectContaining({ code: "E_PATH_ESCAPE" }),
+      );
+      expect(() => rawPathFromBytes(Buffer.alloc(10, 0x61), 9)).toThrow(
+        expect.objectContaining({ code: "E_LIMIT_EXCEEDED" }),
+      );
+      expect(() => rawPathFromBytes(Buffer.alloc(9, 0x61), 9)).not.toThrow();
+    });
+
+    it("keeps injectivity for the literal escape collision", () => {
+      const literal = rawPathFromBytes(Buffer.from("\\x41"));
+      const byte = rawPathFromBytes(Buffer.from([0x41]));
+      expect(literal.display).not.toBe(byte.display);
+      expect(literal.rawDigest).not.toBe(byte.rawDigest);
+    });
   });
 });

@@ -18,6 +18,7 @@ export const ERROR_CODES = [
   "E_BASE_NOT_FOUND",
   "E_HEAD_NOT_FOUND",
   "E_GIT_MERGE_BASE_NOT_FOUND",
+  "E_GIT_MERGE_BASE_AMBIGUOUS",
 ] as const;
 
 export type ErrorCode = (typeof ERROR_CODES)[number];

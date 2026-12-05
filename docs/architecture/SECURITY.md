@@ -71,9 +71,9 @@ Sandbox `HOME` and `XDG_CONFIG_HOME`.
 | `rev-parse` | `--verify`, `--end-of-options`, `--show-object-format` |
 | `cat-file` | explicit blob read; no diff flags |
 | `ls-tree` | `-r -z --long <tree>` |
-| `diff` | `--raw -z`, `--unified=0`, `--no-color`, `--no-ext-diff`, `--no-textconv`, `--find-renames=<n>%`, optional `--find-copies=<n>%` |
-| `status` | `--porcelain=v1 -z --untracked-files=all\|no` |
-| `merge-base` | refs only |
+| `diff` | `-c diff.renameLimit=1000`, `--raw -z`, `--no-color`, `--no-ext-diff`, `--no-textconv`, `--no-abbrev`, `--ignore-submodules=none`, `-M<n>%`, optional `-C<n>%`, full OIDs, `--`; no `--exit-code`, no `--find-copies-harder` |
+| `status` | `--porcelain=v1 -z --untracked-files=all\|no`, legacy 4-arg shape for `readStatus()`; Stage 2 shape adds `--no-renames --ignore-submodules=none` |
+| `merge-base` | `--all <oid> <oid>` only; no single-base invocation is allowlisted |
 | `for-each-ref` | `--format=<safe>` |
 | `version` | none |
 
@@ -88,6 +88,11 @@ Sandbox `HOME` and `XDG_CONFIG_HOME`.
 - Detect object format; SHA-256 repositories are rejected with `E_GIT_UNSUPPORTED`.
 - Timeouts, stdout/stderr caps, cancellation with process termination, typed errors (`E_GIT_TIMEOUT`, `E_GIT`, `E_GIT_UNSUPPORTED`, `E_LIMIT_EXCEEDED`).
 - Exact argv assertions in tests prevent option leakage between subcommands.
+- Stage 2 adds exact allowlist shapes only; `runWithAllowedExits()` is restricted to `merge-base --all` with exit codes 0 and 1. Spawn `ENOENT`, timeouts, output-cap overflow and unexpected exits keep their distinct typed errors.
+- Raw path identity (`rawPathFromBytes()`) applies no filesystem/materialization checks; invalid-UTF-8 and Windows-invalid Git names remain records, never shell fragments or decoded identity strings. `readTree()` uses byte-preserving identity internally; filesystem eligibility remains in `validatePathspec()`/`encodeRawPath()`.
+- `validatePathspec()` rejects drive-relative prefixes (`C:relative`), absolute-looking paths, UNC/device prefixes, traversal, NUL, over-long inputs, and Windows device-name base names in every path segment.
+- `assertGitExecutable()` and `GitRunner.run()` share hardened process-tree termination, bounded verification timeout (4 KiB cap for the version probe) and no unbounded wait for child `close` events.
+- Gitlink records (mode `160000`) never reach blob-read APIs and never cause entry into a nested repository. `--ignore-submodules=none` prevents config from hiding submodule changes.
 - For `WORKING_TREE`, hash files before and after Git commands; retry once, then fail `E_GIT_WORKTREE_CHANGED` to avoid mixed state.
 - Git commands read repository state only; no writes occur.
 - Diff patches are requested per file and pass `--exit-code`; the dedicated diff runner accepts only 0/1 with empty stderr and recognisable output. `maxPatchBytes` is an aggregate budget over combined stdout and stderr, consumed sequentially.
