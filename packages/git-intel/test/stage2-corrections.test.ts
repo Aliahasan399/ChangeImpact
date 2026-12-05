@@ -254,19 +254,27 @@ describe.skipIf(!available)("Stage 2 corrections — Git integration", () => {
 });
 
 describe("Stage 2 corrections — pathspec and executable hardening", () => {
-  it("rejects drive-relative and nested Windows device names", () => {
+  it("enforces drive-relative and nested Windows device names by platform", () => {
     expect(() => validatePathspec("C:relative/path", 4096)).toThrow(
       expect.objectContaining({ code: "E_PATH_ESCAPE" }),
     );
-    expect(() => validatePathspec("a/b/CON.txt", 4096)).toThrow(
-      expect.objectContaining({ code: "E_PATH_ESCAPE" }),
-    );
     if (process.platform === "win32") {
+      expect(() => validatePathspec("a/b/CON.txt", 4096)).toThrow(
+        expect.objectContaining({ code: "E_PATH_ESCAPE" }),
+      );
       expect(() => validatePathspec("dir\\COM3\\name.ts", 4096)).toThrow(
         expect.objectContaining({ code: "E_PATH_ESCAPE" }),
       );
+      expect(() => validatePathspec("LPT9\\out", 4096)).toThrow(
+        expect.objectContaining({ code: "E_PATH_ESCAPE" }),
+      );
+      expect(validatePathspec("CONSOLE.ts", 4096)).toBe("CONSOLE.ts");
+    } else {
+      expect(validatePathspec("a/b/CON.txt", 4096)).toBe("a/b/CON.txt");
+      expect(validatePathspec("dir/COM3/name.ts", 4096)).toBe("dir/COM3/name.ts");
+      expect(validatePathspec("LPT9/out", 4096)).toBe("LPT9/out");
+      expect(validatePathspec("CONSOLE.ts", 4096)).toBe("CONSOLE.ts");
     }
-    expect(validatePathspec("CONSOLE.ts", 4096)).toBe("CONSOLE.ts");
   });
 
   it("returns E_GIT_TIMEOUT when a verification child never closes", async () => {
