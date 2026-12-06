@@ -1,0 +1,185 @@
+import type { ChildProcess } from "node:child_process";
+import { EventEmitter } from "node:events";
+import os from "node:os";
+import { PassThrough } from "node:stream";
+import { describe, expect, it } from "vitest";
+import { GitRunner, type SpawnImpl } from "@changeimpact/git-intel";
+
+/**
+ * Gate A regression coverage: after cancellation (timeout or output overflow),
+ * the runner must settle its promise within a bounded grace period even if the
+ * child never emits `close` (an escaped descendant may hold stdout/stderr open).
+ *
+ * The fake child deliberately never emits `close` unless a test asks it to, and
+ * leaves `pid` undefined so termination takes the no-OS-process path on every
+ * platform (no real signals, no taskkill).
+ */
+class FakeProcess extends EventEmitter {
+  readonly stdout = new PassThrough();
+  readonly stderr = new PassThrough();
+
+  constructor(
+    private readonly mode: "silent" | "overflow" | "overflow-then-close",
+  ) {
+    super();
+  }
+
+  // No pid on purpose: terminateProcessTree takes the child.kill() fallback.
+  kill(): boolean {
+    return true;
+  }
+}
+
+interface FakeSpawnResult {
+  spawnImpl: SpawnImpl;
+  childRef: () => FakeProcess | undefined;
+}
+
+function fakeSpawn(mode: FakeProcess["mode"]): FakeSpawnResult {
+  let child: FakeProcess | undefined;
+  const spawnImpl: SpawnImpl = (_command, args) => {
+    if (args.length === 1 && args[0] === "version") {
+      // executable verification probe: answer immediately and close cleanly.
+      const probe = new FakeProcess("silent");
+      setImmediate(() => {
+        probe.stdout.write("git version 2.53.0\n");
+        probe.stdout.end();
+        probe.stderr.end();
+        probe.emit("close", 0, null);
+      });
+      return probe as unknown as ChildProcess;
+    }
+    child = new FakeProcess(mode);
+    setImmediate(() => {
+      if (mode === "overflow" || mode === "overflow-then-close") {
+        child.stdout.write(Buffer.alloc(4_096, 0x61));
+        child.stdout.write(Buffer.alloc(4_096, 0x62));
+        if (mode === "overflow-then-close") {
+          child.stdout.end();
+          child.stderr.end();
+          child.emit("close", 0, null);
+        }
+      }
+      // "silent": never emit anything; the timer and force-settlement drive the outcome.
+    });
+    return child as unknown as ChildProcess;
+  };
+  return { spawnImpl, childRef: () => child };
+}
+
+function makeRunner(
+  spawnImpl: SpawnImpl,
+  gitConfig: { commandTimeoutMs?: number; maxOutputBytes?: number },
+): GitRunner {
+  return new GitRunner(os.tmpdir(), { spawnImpl, gitConfig });
+}
+
+describe("GitRunner bounded settlement after cancellation", () => {
+  it("reports E_GIT_TIMEOUT when the timeout fires and close follows normally", async () => {
+    const { spawnImpl, childRef } = fakeSpawn("silent");
+    const runner = makeRunner(spawnImpl, { commandTimeoutMs: 25 });
+    const promise = runner.run(["rev-parse", "--show-object-format"]);
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    childRef()!.emit("close", 0, null);
+    await expect(promise).rejects.toMatchObject({ code: "E_GIT_TIMEOUT" });
+  });
+
+  it("reports E_LIMIT_EXCEEDED when output overflows and close follows normally", async () => {
+    const { spawnImpl } = fakeSpawn("overflow-then-close");
+    const runner = makeRunner(spawnImpl, { commandTimeoutMs: 5_000, maxOutputBytes: 16 });
+    await expect(runner.run(["rev-parse", "--show-object-format"])).rejects.toMatchObject({ code: "E_LIMIT_EXCEEDED" });
+  });
+
+  it("settles with E_GIT_TIMEOUT when the child never emits close after a timeout", async () => {
+    const { spawnImpl } = fakeSpawn("silent");
+    const runner = makeRunner(spawnImpl, { commandTimeoutMs: 25 });
+    const started = Date.now();
+    await expect(runner.run(["rev-parse", "--show-object-format"])).rejects.toMatchObject({ code: "E_GIT_TIMEOUT" });
+    const elapsed = Date.now() - started;
+    // Force settlement fires after TERMINATION_GRACE_MS + TASKKILL_TIMEOUT_MS + 250.
+    expect(elapsed).toBeGreaterThanOrEqual(3_000);
+    expect(elapsed).toBeLessThan(10_000);
+  }, 10_000);
+
+  it("settles with E_LIMIT_EXCEEDED when the child never emits close after overflow", async () => {
+    const { spawnImpl } = fakeSpawn("overflow");
+    const runner = makeRunner(spawnImpl, { commandTimeoutMs: 30_000, maxOutputBytes: 16 });
+    const started = Date.now();
+    await expect(runner.run(["rev-parse", "--show-object-format"])).rejects.toMatchObject({ code: "E_LIMIT_EXCEEDED" });
+    const elapsed = Date.now() - started;
+    expect(elapsed).toBeGreaterThanOrEqual(3_000);
+    expect(elapsed).toBeLessThan(10_000);
+  }, 10_000);
+
+  it("ignores a late close after force settlement", async () => {
+    const { spawnImpl, childRef } = fakeSpawn("silent");
+    const runner = makeRunner(spawnImpl, { commandTimeoutMs: 25 });
+    await expect(runner.run(["rev-parse", "--show-object-format"])).rejects.toMatchObject({ code: "E_GIT_TIMEOUT" });
+    // Late events must not throw, reject again, or crash the process.
+    childRef()!.emit("close", 0, null);
+    await new Promise((resolve) => setImmediate(resolve));
+  }, 10_000);
+
+  it("ignores a late error after force settlement", async () => {
+    const { spawnImpl, childRef } = fakeSpawn("silent");
+    const unhandled: unknown[] = [];
+    const onUncaught = (error: unknown): void => {
+      unhandled.push(error);
+    };
+    process.on("uncaughtException", onUncaught);
+    try {
+      const runner = makeRunner(spawnImpl, { commandTimeoutMs: 25 });
+      await expect(runner.run(["rev-parse", "--show-object-format"])).rejects.toMatchObject({ code: "E_GIT_TIMEOUT" });
+      childRef()!.emit("error", new Error("late spawn failure"));
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.removeListener("uncaughtException", onUncaught);
+    }
+  }, 10_000);
+
+  it("keeps normal successful close behavior unchanged", async () => {
+    const spawnImpl: SpawnImpl = (_command, args) => {
+      const child = new FakeProcess("silent");
+      setImmediate(() => {
+        child.stdout.write(args[0] === "version" ? "git version 2.53.0\n" : "payload\n");
+        child.stdout.end();
+        child.stderr.end();
+        child.emit("close", 0, null);
+      });
+      return child as unknown as ChildProcess;
+    };
+    const runner = makeRunner(spawnImpl, {});
+    const result = await runner.run(["rev-parse", "--show-object-format"]);
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout.toString("utf8")).toBe("payload\n");
+  });
+
+  it("keeps spawn-failure behavior unchanged (E_GIT_NOT_FOUND)", async () => {
+    const spawnImpl: SpawnImpl = (_command, args) => {
+      if (args.length === 1 && args[0] === "version") {
+        const probe = new FakeProcess("silent");
+        setImmediate(() => {
+          probe.stdout.write("git version 2.53.0\n");
+          probe.stdout.end();
+          probe.stderr.end();
+          probe.emit("close", 0, null);
+        });
+        return probe as unknown as ChildProcess;
+      }
+      const error = new Error("spawn git ENOENT") as NodeJS.ErrnoException;
+      error.code = "ENOENT";
+      throw error;
+    };
+    const runner = makeRunner(spawnImpl, {});
+    await expect(runner.run(["rev-parse", "--show-object-format"])).rejects.toMatchObject({ code: "E_GIT_NOT_FOUND" });
+  });
+
+  it("prefers E_LIMIT_EXCEEDED over E_GIT_TIMEOUT when both are observed", async () => {
+    // Overflow happens immediately; the timeout fires afterwards but the
+    // force-settled outcome must still report the overflow.
+    const { spawnImpl } = fakeSpawn("overflow");
+    const runner = makeRunner(spawnImpl, { commandTimeoutMs: 25, maxOutputBytes: 16 });
+    await expect(runner.run(["rev-parse", "--show-object-format"])).rejects.toMatchObject({ code: "E_LIMIT_EXCEEDED" });
+  }, 10_000);
+});
