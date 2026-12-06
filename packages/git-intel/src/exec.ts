@@ -628,6 +628,14 @@ function sanitizeErrorText(value: string, root: string): string {
 const TERMINATION_GRACE_MS = 250;
 /** Upper bound on waiting for the Windows tree-kill helper. */
 const TASKKILL_TIMEOUT_MS = 3_000;
+/**
+ * How long the runner waits after cancellation before settling the invocation
+ * even if the child never emits `close` (for example when an escaped descendant
+ * holds stdout/stderr open). Mirrors the settlement grace used by the Git
+ * executable verification path (assertGitExecutable). Settlement is bounded;
+ * it does not prove that every descendant process was terminated.
+ */
+const FORCE_SETTLEMENT_GRACE_MS = TERMINATION_GRACE_MS + TASKKILL_TIMEOUT_MS + 250;
 
 function isProcessGroupAlive(groupId: number): boolean {
   try {
@@ -1040,12 +1048,46 @@ export class GitRunner {
     let timedOut = false;
     let finished = false;
     let cancelled = false;
+    let forceSettleTimer: NodeJS.Timeout | undefined;
+
+    // Overflow wins over timeout when both are observed. Evaluated at the
+    // moment of settlement so a later overflow still wins over an earlier timeout.
+    const cancellationError = (): ChangeImpactError =>
+      exceeded
+        ? new ChangeImpactError(
+            "E_LIMIT_EXCEEDED",
+            `Git output exceeded the configured cap of ${cap} bytes.`,
+          )
+        : new ChangeImpactError(
+            "E_GIT_TIMEOUT",
+            `Git command exceeded the ${this.config.commandTimeoutMs} ms timeout.`,
+          );
+
+    // Assigned once the settlement promise below is constructed; kept reachable so
+    // the force-settle timer can settle the promise without waiting for `close`.
+    let settleRef: (
+      outcome: { code: number | null; signal: string | null } | ChangeImpactError,
+    ) => void = () => undefined;
+
+    const clearForceSettle = (): void => {
+      if (forceSettleTimer !== undefined) {
+        clearTimeout(forceSettleTimer);
+        forceSettleTimer = undefined;
+      }
+    };
 
     const cancel = (): void => {
       if (cancelled || finished) {
         return;
       }
       cancelled = true;
+      if (forceSettleTimer === undefined) {
+        // Referenced on purpose: settlement must happen even if the child never
+        // emits `close` because an escaped descendant holds the output pipes open.
+        forceSettleTimer = setTimeout(() => {
+          settleRef(cancellationError());
+        }, FORCE_SETTLEMENT_GRACE_MS);
+      }
       terminateProcessTree(child);
     };
 
@@ -1081,13 +1123,56 @@ export class GitRunner {
         code: number | null;
         signal: string | null;
       }>((resolve, reject) => {
-        child.once("error", reject);
+        const finish = (
+          outcome: { code: number | null; signal: string | null } | ChangeImpactError,
+        ): void => {
+          if (finished) {
+            return;
+          }
+          finished = true;
+          clearTimeout(timer);
+          clearForceSettle();
+          child.stdout?.removeAllListeners();
+          child.stderr?.removeAllListeners();
+          child.removeAllListeners("error");
+          child.removeAllListeners("close");
+          // Keep late events harmless: a late 'error' must not surface as an
+          // unhandled error event, and a late 'close' must not re-enter here.
+          child.on("error", () => undefined);
+          for (const stream of [child.stdout, child.stderr]) {
+            if (stream && !stream.destroyed) {
+              stream.on("error", () => undefined);
+              stream.destroy();
+            }
+          }
+          if (outcome instanceof ChangeImpactError) {
+            reject(outcome);
+            return;
+          }
+          resolve(outcome);
+        };
+        settleRef = finish;
+        child.once("error", (error) => {
+          const code = (error as NodeJS.ErrnoException).code;
+          if (code === "ENOENT") {
+            finish(new ChangeImpactError(
+              "E_GIT_NOT_FOUND",
+              "Git executable could not be started.",
+            ));
+            return;
+          }
+          finish(new ChangeImpactError(
+            "E_GIT",
+            `Git command failed: ${sanitizeErrorText(errorMessage(error), this.root)}`,
+          ));
+        });
         child.once("close", (closeCode, closeSignal) => {
-          resolve({ code: closeCode, signal: closeSignal });
+          finish({ code: closeCode, signal: closeSignal });
         });
       });
       finished = true;
       clearTimeout(timer);
+      clearForceSettle();
 
       if (exceeded) {
         throw new ChangeImpactError(
@@ -1124,6 +1209,7 @@ export class GitRunner {
     } catch (error) {
       finished = true;
       clearTimeout(timer);
+      clearForceSettle();
       if (error instanceof ChangeImpactError) {
         throw error;
       }
