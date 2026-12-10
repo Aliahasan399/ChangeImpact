@@ -181,7 +181,7 @@ Milestone 2.3 is gated. Stage 0 records the approved decisions in the ADRs and a
 
 ### Dependencies
 - Phase 1 symbol model and strict `graph-summary@1.0`.
-- Human approval of ADR-023–ADR-029 (accepted) and ADR-030 (Gate A complete 2026-12-10; Gate B landing and Gate C implementation separately authorized).
+- Human approval: ADR-023–ADR-029 accepted; ADR-030 architecture approval (Gate A) completed 2026-12-10. Gate B is the documentation landing process; Gate C implementation requires its own separate explicit authorization.
 
 ### Acceptance criteria
 - Fixture C: changed symbols and change kinds match exactly; signature changes still match the logical symbol via same-path pairing.

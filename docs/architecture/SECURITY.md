@@ -72,7 +72,7 @@ Sandbox `HOME` and `XDG_CONFIG_HOME`.
 | `cat-file` | explicit blob read; no diff flags; Stage 3 preflight (ADR-030 §11): `--batch-check` with streamed 41-byte `<oid>` queries, `<40hex> <type> <size>` / `<40hex> missing` responses, stream cap `min(16 MiB, maxOutputBytes)` |
 | `ls-tree` | `-r -z --long <tree>` |
 | `diff` | `-c diff.renameLimit=1000`, `--raw -z`, `--no-color`, `--no-ext-diff`, `--no-textconv`, `--no-abbrev`, `--ignore-submodules=none`, `-M<n>%`, optional `-C<n>%`, full OIDs, `--`; no `--exit-code`, no `--find-copies-harder` |
-| `diff-pairs` | `-c core.quotePath=true`, `-z`, `--unified=0`, `--diff-algorithm=myers`, `--inter-hunk-context=0`, `--no-indent-heuristic`, `--no-color`, `--no-ext-diff`, `--no-textconv`, `--ignore-submodules=none` (Stage 3, ADR-030 §4; stdin-fed record spans, no revision arguments) |
+| `diff-pairs` | `-c core.quotePath=true`, `-c diff.external=`, `-z`, `--unified=0`, `--diff-algorithm=myers`, `--inter-hunk-context=0`, `--no-indent-heuristic`, `--no-color`, `--no-ext-diff`, `--no-textconv`, `--ignore-submodules=none` (Stage 3, ADR-030 §4; stdin-fed record spans, no revision arguments; `-c diff.external=` is part of the ADR-030 §4 hardened prefix for this invocation only) |
 | `status` | `--porcelain=v1 -z --untracked-files=all\|no`, legacy 4-arg shape for `readStatus()`; Stage 2 shape adds `--no-renames --ignore-submodules=none` |
 | `merge-base` | `--all <oid> <oid>` only; no single-base invocation is allowlisted |
 | `for-each-ref` | `--format=<safe>` |
