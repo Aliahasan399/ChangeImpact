@@ -103,11 +103,11 @@ async function createTreeFixture(): Promise<TreeFixture> {
     grandchildScript,
     [
       'import { writeFileSync } from "node:fs";',
-      "const [, , started, survived] = process.argv;",
+      "const [, , started, survived, survivedDelayMs] = process.argv;",
       'writeFileSync(started, "started");',
       "setTimeout(() => {",
       '  writeFileSync(survived, "survived");',
-      "}, 1500);",
+      "}, Number(survivedDelayMs ?? 1500));",
       "setInterval(() => {}, 1000);",
     ].join("\n"),
   );
@@ -116,21 +116,28 @@ async function createTreeFixture(): Promise<TreeFixture> {
     parentScript,
     [
       'import { spawn } from "node:child_process";',
-      'import { writeFileSync } from "node:fs";',
+      'import { existsSync, writeFileSync } from "node:fs";',
       "const [, , grandchild, started, survived, pidFile, mode] = process.argv;",
-      'const child = spawn(process.execPath, [grandchild, started, survived], { stdio: "ignore" });',
+      'const survivedDelay = mode === "flood" ? "1500" : "11000";',
+      'const child = spawn(process.execPath, [grandchild, started, survived, survivedDelay], { stdio: "ignore" });',
       "writeFileSync(pidFile, String(child.pid));",
       'if (mode === "flood") {',
-      "  setTimeout(() => {",
-      '    const chunk = "x".repeat(65536);',
-      "    const pump = () => {",
-      "      if (!process.stdout.destroyed) {",
-      "        process.stdout.write(chunk);",
-      "        setImmediate(pump);",
-      "      }",
-      "    };",
-      "    pump();",
-      "  }, 400);",
+      '  const chunk = "x".repeat(65536);',
+      "  const pump = () => {",
+      "    if (!process.stdout.destroyed) {",
+      "      process.stdout.write(chunk);",
+      "      setImmediate(pump);",
+      "    }",
+      "  };",
+      "  const floodDeadline = Date.now() + 10000;",
+      "  const waitForGrandchild = () => {",
+      "    if (existsSync(started)) {",
+      "      pump();",
+      "    } else if (Date.now() < floodDeadline) {",
+      "      setTimeout(waitForGrandchild, 10);",
+      "    }",
+      "  };",
+      "  waitForGrandchild();",
       "}",
       "setInterval(() => {}, 1000);",
     ].join("\n"),
@@ -186,7 +193,7 @@ function makeRunner(
 describe("process-tree termination", () => {
   it("kills the whole tree on timeout, including a started grandchild", async () => {
     const fixture = await createTreeFixture();
-    const { runner, parentPid } = makeRunner(fixture, "hang", { commandTimeoutMs: 1200 });
+    const { runner, parentPid } = makeRunner(fixture, "hang", { commandTimeoutMs: 10000 });
 
     const run = runner.run(["rev-parse", "--show-object-format"]);
     const started = await waitFor(() => existsSync(fixture.startedFile), 5000);
@@ -199,8 +206,8 @@ describe("process-tree termination", () => {
       pids.push(grandchildPid);
     }
 
-    // Wait past the grandchild's delayed marker (1500 ms) before asserting.
-    await sleep(2000);
+    // Wait past the grandchild's delayed marker (11000 ms after its start) before asserting.
+    await sleep(4000);
     expect(existsSync(fixture.survivedFile), "grandchild must not act after cancellation").toBe(false);
     expect(isAlive(parentPid() as number), "parent must be dead").toBe(false);
     expect(isAlive(grandchildPid), "grandchild must be dead").toBe(false);
