@@ -17,6 +17,7 @@ import { GitRunner, type SpawnImpl } from "@changeimpact/git-intel";
 class FakeProcess extends EventEmitter {
   readonly stdout = new PassThrough();
   readonly stderr = new PassThrough();
+  killRequested = false;
 
   constructor(
     private readonly mode: "silent" | "overflow" | "overflow-then-close",
@@ -26,8 +27,23 @@ class FakeProcess extends EventEmitter {
 
   // No pid on purpose: terminateProcessTree takes the child.kill() fallback.
   kill(): boolean {
+    this.killRequested = true;
     return true;
   }
+}
+
+async function waitForCondition(
+  predicate: () => boolean,
+  timeoutMs: number,
+): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) {
+      return true;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  return predicate();
 }
 
 interface FakeSpawnResult {
@@ -79,9 +95,20 @@ describe("GitRunner bounded settlement after cancellation", () => {
     const { spawnImpl, childRef } = fakeSpawn("silent");
     const runner = makeRunner(spawnImpl, { commandTimeoutMs: 25 });
     const promise = runner.run(["rev-parse", "--show-object-format"]);
-    await new Promise((resolve) => setTimeout(resolve, 150));
+    const outcomePromise = promise.then(
+      (value) => ({ kind: "fulfilled" as const, value }),
+      (error: unknown) => ({ kind: "rejected" as const, error }),
+    );
+    const registered = await waitForCondition(() => childRef() !== undefined, 5000);
+    expect(registered, "fake child must be registered").toBe(true);
+    const cancelled = await waitForCondition(() => childRef()?.killRequested === true, 5000);
+    expect(cancelled, "timeout cancellation must be requested").toBe(true);
     childRef()!.emit("close", 0, null);
-    await expect(promise).rejects.toMatchObject({ code: "E_GIT_TIMEOUT" });
+    const outcome = await outcomePromise;
+    if (outcome.kind !== "rejected") {
+      throw new Error("runner unexpectedly fulfilled instead of rejecting on timeout");
+    }
+    expect(outcome.error).toMatchObject({ code: "E_GIT_TIMEOUT" });
   });
 
   it("reports E_LIMIT_EXCEEDED when output overflows and close follows normally", async () => {
