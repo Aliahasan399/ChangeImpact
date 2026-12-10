@@ -144,7 +144,7 @@ Prove that a JS/TS repository can be scanned and modeled deterministically, with
 
 ## Phase 2 — Git intelligence
 
-**Git intelligence starts here.** Phase 1 does not implement or scaffold Git execution. Phase 2 design is governed by ADR-023–ADR-029.
+**Git intelligence starts here.** Phase 1 does not implement or scaffold Git execution. Phase 2 design is governed by ADR-023–ADR-030.
 
 ### Objectives
 Create reproducible snapshots and map a real diff to changed files and symbols without executing repository code, while keeping Phase 1 behavior and `graph-summary@1.0` unchanged.
@@ -166,22 +166,22 @@ Create reproducible snapshots and map a real diff to changed files and symbols w
 
 ### Technical tasks
 - Build argv in three layers; assert exact argv per subcommand; reject SHA-256 repos.
-- Parse `--raw -z` statuses and `--unified=0` hunks; CRLF/no-newline handling.
+- Parse `--raw -z` statuses; Stage 3 retains exact record spans, preflights blob sizes (BigInt), and retrieves `--unified=0` hunks via stdin-fed `diff-pairs` (ADR-030); CRLF/no-newline handling.
 - Define exact WORKING_TREE semantics for committed, staged, unstaged, deleted, and untracked files; implement retry-then-fail consistency.
 - Compute logical symbol keys without requiring `signatureHash` equality; use separate same-path and Git-rename-pair procedures; treat `ordinal` as a hint only.
 - Map old-side deletions and new-side additions separately; emit explicit `ambiguous-symbol-match` / `rename-ambiguous` gaps instead of silent false matches.
 - Expose only `certainty` and `confidenceBasis`; keep numeric tier weights internal to the engine.
-- Include normalized Git version in `analysisId` and report metadata (ADR-025). Do not declare a minimum Git version until oldest-version Linux and Windows CI passes.
+- Include normalized Git version in `analysisId` and report metadata (ADR-025). Git floors are declared in ADR-030 §2 (Windows ≥2.55.0, Linux ≥2.50.0, ABI-checked via `version --build-options`); oldest-version CI evidence is a Gate C (T8) verification duty.
 - Treat captured worktree bytes as authoritative; implement before/after mutation detection, not an atomic-snapshot claim.
-- Apply ADR-029 resource defaults/maxima; emit explicit gaps for unsupported objects.
+- Apply ADR-029 + ADR-030 §§11–12 resource defaults/maxima (including `maxTotalBlobBytes` 512 MiB/4 GiB, hard-failure only and excluded from `analysisId`); emit explicit gaps for unsupported objects.
 
 ### Implementation sequencing (Milestone 2.3)
 
-Milestone 2.3 is gated. Stage 0 records the approved decisions in the ADRs and architecture documents. Stage 1 is implemented and accepted; it isolates the TypeScript analyzer host from live repository directory discovery and realpath, deriving both from the validated scan manifest while preserving the manifest allowlist and TypeScript library access. Stage 2 is implemented locally on `feat/m2.3-stage2-raw-diff-porcelain`: byte-preserving raw diff and porcelain parsers, exact hardened-runner command shapes, merge-base `--all` retrieval with `E_GIT_MERGE_BASE_AMBIGUOUS`, gitlink evidence via existing `readTree()`, and explicit non-atomic worktree metadata; it awaits independent review. Stages 3–7 remain unauthorized and cover per-file patch generation, changed-symbol mapping, working-tree capture and consistency, virtual scanning and filtering, and the change-report/CLI surface. O-1 remains deferred: no minimum Git version is declared until oldest-version Linux and Windows CI evidence exists.
+Milestone 2.3 is gated. Stage 0 records the approved decisions in the ADRs and architecture documents. Stage 1 is implemented and accepted; it isolates the TypeScript analyzer host from live repository directory discovery and realpath, deriving both from the validated scan manifest while preserving the manifest allowlist and TypeScript library access. Stage 2 is implemented and merged (`feat/m2.3-stage2-raw-diff-porcelain`, PR #2; Gate A bounded-settlement fix PR #3): byte-preserving raw diff and porcelain parsers, exact hardened-runner command shapes, merge-base `--all` retrieval with `E_GIT_MERGE_BASE_AMBIGUOUS`, gitlink evidence via existing `readTree()`, and explicit non-atomic worktree metadata. Stage 3 architecture (ADR-030) is approved — Gate A complete; Gate B documentation landing is in progress on a docs-only branch/PR and Stage 3 implementation remains unauthorized. Corrected sequence (ADR-030): Gate A → Gate B → Gate C; T0 ABI/format floors, realpath/cache, streaming runner, allowlist → T1 spans/integrity → T2 Phase-1 compatibility → T3 preflight → T4 config → T5 feed → T6 serializers/grammar/decoders/bijection → T7 assembly → T8 CI matrix (Ubuntu {2.50.0, current}, Windows {2.55.0, current}). Stages 4–7 remain unauthorized and cover changed-symbol mapping, working-tree capture and consistency, virtual scanning and filtering, and the change-report/CLI surface. O-1 is resolved by ADR-030 §2 (platform floors declared); CI proof remains the T8 duty.
 
 ### Dependencies
 - Phase 1 symbol model and strict `graph-summary@1.0`.
-- Human approval of ADR-023–ADR-029.
+- Human approval: ADR-023–ADR-029 accepted; ADR-030 architecture approval (Gate A) completed 2026-12-10. Gate B is the documentation landing process; Gate C implementation requires its own separate explicit authorization.
 
 ### Acceptance criteria
 - Fixture C: changed symbols and change kinds match exactly; signature changes still match the logical symbol via same-path pairing.
@@ -198,7 +198,7 @@ Milestone 2.3 is gated. Stage 0 records the approved decisions in the ADRs and a
 - Git timeouts/caps fail with typed errors; no process remains after timeout.
 
 ### Required tests
-- Unit: layered argv, env sanitization, ref/path validation, raw status parser, hunk parser, same-path/rename symbol matching, overload insertion and ordinal shift, old/new-side mapping, internal-only tier weights, exact hash inputs/exclusions.
+- Unit: layered argv, env sanitization, ref/path validation, raw status parser, hunk parser, same-path/rename symbol matching, overload insertion and ordinal shift, old/new-side mapping, internal-only tier weights, exact hash inputs/exclusions. Stage 3 fixtures per ADR-030 §29 (merge-blocking).
 - Integration: fixture C golden change report; dirty-tree scenarios; virtual manifest equivalence; cross-Git-version report equality.
 - Security: ext-diff, textconv, hooks, pager, `core.fsmonitor`, unusual refs/filenames, Windows junctions/reparse points, path escape, timeout/output caps, SHA-256 rejection.
 - Adversarial: malformed hunks, ambiguous renames, ordinal collisions, worktree mutation during analysis, invalid UTF-8 paths.

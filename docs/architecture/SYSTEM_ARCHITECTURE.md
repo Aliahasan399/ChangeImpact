@@ -96,7 +96,7 @@ flowchart TB
 | `@changeimpact/core` | Domain types, branded IDs, evidence model, confidence taxonomy, graph interfaces, pure algorithms (path selection, traversal), config schema, errors, deterministic utilities | Read files, spawn processes, call network |
 | `@changeimpact/repo-intel` | Safe file discovery, canonical root/path checks, ignore rules, caps, language classification, test-file classification, scan manifest | Parse TypeScript, resolve modules, build symbol graphs |
 | `@changeimpact/analyzer-ts` | Consume a scan manifest; tsconfig/project loading, AST parsing, import/export extraction, symbol extraction, module resolution, graph construction for JS/TS | Enumerate the filesystem independently, bypass repo-intel caps, persist to DB, render UI, call AI |
-| `@changeimpact/git-intel` | Snapshot metadata, hardened Git invocation, diff parsing, rename detection, per-file history stats | Execute repo code, mutate the working tree |
+| `@changeimpact/git-intel` | Snapshot metadata, hardened Git invocation, diff parsing, rename detection, commit-to-commit patch retrieval over retained spans (ADR-030); Stage 5 worktree capture | Execute repo code, mutate the working tree |
 | `@changeimpact/engine` | Pipeline orchestration, changed-symbol mapping, reverse traversal, test mapping, risk, report assembly | Contain CLI/HTTP concerns |
 | `@changeimpact/report` | Versioned JSON schema, validators, Markdown/HTML renderers, deterministic serialization | Introduce findings not present in the model |
 | `@changeimpact/ai` | Provider abstraction, consent checks, redaction, prompt construction, response validation | Discover dependencies or alter scores |
@@ -188,7 +188,7 @@ Rules:
 - Adapters return plain data, never class instances with behavior, so results can be serialized and diffed.
 - All IDs are deterministic and stable for the same snapshot.
 - Every artifact carries `analyzerVersion` and `confidence`.
-- Phase 2 refines these conceptual contracts in `ANALYSIS_ENGINE.md` §7 and ADR-023–ADR-029; where a refined contract differs, the ADRs govern. Phase 1 contracts and `graph-summary@1.0` are unchanged.
+- Phase 2 refines these conceptual contracts in `ANALYSIS_ENGINE.md` §7 and ADR-023–ADR-030; where a refined contract differs, the ADRs govern. Phase 1 contracts and `graph-summary@1.0` are unchanged.
 
 ## 7. API architecture
 

@@ -69,13 +69,14 @@ Sandbox `HOME` and `XDG_CONFIG_HOME`.
 | Subcommand | Permitted options |
 | --- | --- |
 | `rev-parse` | `--verify`, `--end-of-options`, `--show-object-format` |
-| `cat-file` | explicit blob read; no diff flags |
+| `cat-file` | explicit blob read; no diff flags; Stage 3 preflight (ADR-030 §11): `--batch-check` with streamed 41-byte `<oid>` queries, `<40hex> <type> <size>` / `<40hex> missing` responses, stream cap `min(16 MiB, maxOutputBytes)` |
 | `ls-tree` | `-r -z --long <tree>` |
 | `diff` | `-c diff.renameLimit=1000`, `--raw -z`, `--no-color`, `--no-ext-diff`, `--no-textconv`, `--no-abbrev`, `--ignore-submodules=none`, `-M<n>%`, optional `-C<n>%`, full OIDs, `--`; no `--exit-code`, no `--find-copies-harder` |
+| `diff-pairs` | `-c core.quotePath=true`, `-c diff.external=`, `-z`, `--unified=0`, `--diff-algorithm=myers`, `--inter-hunk-context=0`, `--no-indent-heuristic`, `--no-color`, `--no-ext-diff`, `--no-textconv`, `--ignore-submodules=none` (Stage 3, ADR-030 §4; stdin-fed record spans, no revision arguments; `-c diff.external=` is part of the ADR-030 §4 hardened prefix for this invocation only) |
 | `status` | `--porcelain=v1 -z --untracked-files=all\|no`, legacy 4-arg shape for `readStatus()`; Stage 2 shape adds `--no-renames --ignore-submodules=none` |
 | `merge-base` | `--all <oid> <oid>` only; no single-base invocation is allowlisted |
 | `for-each-ref` | `--format=<safe>` |
-| `version` | none |
+| `version` | none; Stage 3 probe (ADR-030 §6): `--build-options` |
 
 `--no-ext-diff` and `--no-textconv` are authoritative for `diff` only; empty config overrides are defense in depth.
 
@@ -85,9 +86,12 @@ Sandbox `HOME` and `XDG_CONFIG_HOME`.
 - Allowlisted read-only subcommands only. Never `checkout`, `switch`, `reset`, `clean`, `stash`, `apply`, `am`, `rebase`, `pull`, `fetch`, `submodule update`, or `config` writes.
 - Refs validated before argv and resolved with `--end-of-options`; reject leading `-`, control characters, whitespace, `..`, `@{`, `:`, `\`, and glob metacharacters unless explicit OIDs.
 - Pathspecs only after `--`; use validated `RawPath` bytes (ADR-027).
-- Detect object format; SHA-256 repositories are rejected with `E_GIT_UNSUPPORTED`.
+- Detect object format; SHA-256 repositories are rejected with `E_GIT_UNSUPPORTED` (Stage 3 mechanism per ADR-030 §3: `rev-parse --show-object-format` at open, before any parsing; format is not hashed into identity).
 - Timeouts, stdout/stderr caps, cancellation with process termination, typed errors (`E_GIT_TIMEOUT`, `E_GIT`, `E_GIT_UNSUPPORTED`, `E_LIMIT_EXCEEDED`).
 - Exact argv assertions in tests prevent option leakage between subcommands.
+- Stage 3 executable/ABI validation (ADR-030 §6): the stored absolute `realpath` of the Git executable is probed once with `version --build-options` through the sanitized seam; exactly one canonical `sizeof-long:` and one `sizeof-size_t:` are required, platform floors are enforced per ADR-030 §2, and metadata failures fail with `E_GIT_UNSUPPORTED`. The same stored path is used for the probe and every spawn; the probe cache key is `(realpath, SHA-256(probe stdout))`.
+- Stage 3 bounded stdin (ADR-030 §7): patch spans are streamed as `AsyncIterable<Uint8Array>` in ≤64 KiB writes honoring backpressure, with exact byte accounting; stdin must finish with rc 0. Incomplete stdin, EPIPE, or early exit follow the existing settlement precedence (overflow over timeout preserved) as `E_GIT`. No production feed concatenation.
+- Stage 3 size preflight (ADR-030 §11): object sizes are parsed as `BigInt` under the canonical grammar `^(0|[1-9][0-9]{0,19})$` (≤2⁶⁴−1) and are never converted to `Number` before range validation; a missing or non-blob required object fails with `E_GIT_UNSUPPORTED`, malformed protocol with `E_GIT`.
 - Stage 2 adds exact allowlist shapes only; `runWithAllowedExits()` is restricted to `merge-base --all` with exit codes 0 and 1. Spawn `ENOENT`, timeouts, output-cap overflow and unexpected exits keep their distinct typed errors.
 - Raw path identity (`rawPathFromBytes()`) applies no filesystem/materialization checks; invalid-UTF-8 and Windows-invalid Git names remain records, never shell fragments or decoded identity strings. `readTree()` uses byte-preserving identity internally; filesystem eligibility remains in `validatePathspec()`/`encodeRawPath()`.
 - `validatePathspec()` rejects drive-relative prefixes (`C:relative`), absolute-looking paths, UNC/device prefixes, traversal, NUL, over-long inputs, and Windows device-name base names in every path segment.
@@ -95,8 +99,8 @@ Sandbox `HOME` and `XDG_CONFIG_HOME`.
 - Gitlink records (mode `160000`) never reach blob-read APIs and never cause entry into a nested repository. `--ignore-submodules=none` prevents config from hiding submodule changes.
 - For `WORKING_TREE`, hash files before and after Git commands; retry once, then fail `E_GIT_WORKTREE_CHANGED` to avoid mixed state.
 - Git commands read repository state only; no writes occur.
-- Diff patches are requested per file and pass `--exit-code`; the dedicated diff runner accepts only 0/1 with empty stderr and recognisable output. `maxPatchBytes` is an aggregate budget over combined stdout and stderr, consumed sequentially.
-- No minimum Git version is declared until oldest-version Linux and Windows CI passes.
+- Stage 3 commit-to-commit patches are retrieved with `diff-pairs` over retained Stage 2 record spans fed on stdin (ADR-030 §§4, 7, 21, 24, 28); fed records map bijectively to sections and every serializer/grammar mismatch fails closed with `E_GIT` and no partial changeset. Combined stdout+stderr is bounded by `min(maxPatchBytes, maxOutputBytes)`. Working-tree patch capture remains Stage 5 (ADR-030 §29).
+- Git platform floors are declared in ADR-030 §2: Windows Git ≥2.55.0 with `sizeof-size_t==8` and `sizeof-long∈{4,8}`; Linux Git ≥2.50.0 with both ==8; other platforms are unsupported for Stage 3 v1 and 32-bit builds are rejected via ABI fields. Oldest-version CI verification of this matrix is a Gate C duty (ADR-030 §29); the policy itself is in force by this ADR.
 
 ## 5. Filesystem and path safety
 
