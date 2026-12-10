@@ -4,6 +4,8 @@ Status: Phase 0 validation
 Environment inspected: 2026-12-02  
 Machine: Windows 11, Node.js 26.5.0, npm 11.17.0, pnpm 11.9.0, Git 2.53.0
 
+Stage 3 Git requirements are governed by ADR-030 §2 (platform-specific floors + ABI validation); the inventory line above is historical (2026-12-02) and does not satisfy the ADR-030 Windows floor.
+
 ## 1. Validation method
 
 Versions were read from the npm registry on 2026-12-02. A candidate is adopted only if it has:
@@ -35,7 +37,7 @@ Versions were read from the npm registry on 2026-12-02. A candidate is adopted o
 | CLI | commander | 15.1.0 | Small, mature subcommand/flag handling |
 | Ignore rules | ignore | 7.0.17 | `.gitignore` semantics for scanner exclusions |
 | Glob matching | picomatch | 4.0.7 | Config exclude patterns without a glob framework |
-| Git | simple-git | 4.1.0 | Typed wrapper over the Git CLI; supports hardened invocation |
+| Git | simple-git | 4.1.0 | Typed wrapper over the Git CLI; supports hardened invocation (external Git binary constraints: ADR-030 §2) |
 | AST/symbols | TypeScript compiler API | 6.0.3 | Only source of truth for TS symbol resolution |
 | AST ergonomics | ts-morph | 28.0.0 | Deferred for Phase 1: raw Compiler API plus manifest allowlist host (ADR-021); remains a later ergonomics option |
 | Testing | Vitest + coverage-v8 | 5.1.2 | Fast ESM-native runner, workspace support, V8 coverage |
@@ -114,7 +116,7 @@ Note: TypeScript 6 requires `ignoreDeprecations` only for legacy flags; new code
 | pnpm | 11.9.0 | 11.9.0 (corepack or npm i -g) | build only |
 | PostgreSQL | Docker 17 | service container | 17+ |
 | Redis | Docker 7+ (later) | service container | 7+ |
-| Git | 2.53.0 | latest stable | 2.40+ |
+| Git | 2.53.0 installed (below ADR-030 Windows floor — upgrade required before Gate C) | per ADR-030 §29 matrix: Ubuntu {2.50.0, current stable}, Windows {2.55.0, current stable} (Gate C) | Windows ≥2.55.0 / Linux ≥2.50.0 per ADR-030 §2 |
 | OS | Windows 11 | Ubuntu 24.04 + Windows | Linux containers |
 
 Windows-specific risks: path separators, case-insensitive FS, symlink/junction semantics, `realpath` differences. CI must run the engine tests on Windows and Linux.
@@ -144,7 +146,7 @@ Implications:
 | Node.js 26.5.0 | present |
 | npm 11.17.0 | present |
 | pnpm 11.9.0 | present |
-| Git 2.53.0 | present |
+| Git 2.53.0 | present (2026-12-02 inventory); below the ADR-030 §2 Windows floor (≥2.55.0) for Stage 3 |
 | corepack | **not present** — install pnpm explicitly in CI |
 | Docker | not verified on this machine — required for server mode, not for MVP |
 | PostgreSQL/Redis | not verified — server-mode prerequisites |
