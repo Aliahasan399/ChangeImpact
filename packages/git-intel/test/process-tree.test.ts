@@ -209,8 +209,10 @@ describe("process-tree termination", () => {
     // Wait past the grandchild's delayed marker (11000 ms after its start) before asserting.
     await sleep(4000);
     expect(existsSync(fixture.survivedFile), "grandchild must not act after cancellation").toBe(false);
-    expect(isAlive(parentPid() as number), "parent must be dead").toBe(false);
-    expect(isAlive(grandchildPid), "grandchild must be dead").toBe(false);
+    const parentDead = await waitFor(() => !isAlive(parentPid() as number), 5000);
+    expect(parentDead, "parent must be dead").toBe(true);
+    const grandchildDead = await waitFor(() => !isAlive(grandchildPid), 5000);
+    expect(grandchildDead, "grandchild must be dead").toBe(true);
   }, 20_000);
 
   it("kills the whole tree on output-limit cancellation", async () => {
@@ -218,10 +220,22 @@ describe("process-tree termination", () => {
     const { runner, parentPid } = makeRunner(fixture, "flood", { commandTimeoutMs: 8000 });
 
     const run = runner.run(["rev-parse", "--show-object-format"], 1024);
+    // Attach rejection handling immediately, before waiting for the startup
+    // marker: the marker-gated flood can trip the output limit before the
+    // waitFor poll observes the marker, and an unobserved early rejection
+    // would surface as an unhandled rejection.
+    const runOutcome = run.then(
+      (value) => ({ kind: "fulfilled" as const, value }),
+      (error: unknown) => ({ kind: "rejected" as const, error }),
+    );
     const started = await waitFor(() => existsSync(fixture.startedFile), 5000);
     expect(started, "grandchild must actually start").toBe(true);
 
-    await expect(run).rejects.toMatchObject({ code: "E_LIMIT_EXCEEDED" });
+    const outcome = await runOutcome;
+    if (outcome.kind !== "rejected") {
+      throw new Error("runner unexpectedly fulfilled instead of rejecting on output limit");
+    }
+    expect(outcome.error).toMatchObject({ code: "E_LIMIT_EXCEEDED" });
 
     const grandchildPid = Number(readFileSync(fixture.childPidFile, "utf8"));
     if (Number.isInteger(grandchildPid) && grandchildPid > 0) {
