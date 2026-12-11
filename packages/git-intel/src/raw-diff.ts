@@ -50,15 +50,34 @@ export type RawDiffRecord =
   | ({ readonly kind: "unmerged"; readonly status: "U"; readonly path: RawPath } & RawDiffRecordBase)
   | ({ readonly kind: "unknown"; readonly status: "X"; readonly path: RawPath } & RawDiffRecordBase);
 
+/**
+ * Exact byte range of one raw record in the original buffer (ADR-030 §8):
+ * `start` is inclusive (the record's leading `:`), `end` is exclusive (just
+ * after the terminal NUL). Rename/copy spans cover both pathname fields and
+ * their internal NUL separator.
+ */
+export interface RawDiffSpan {
+  readonly start: number;
+  readonly end: number;
+}
+
 export interface RawDiffParseResult {
   readonly records: readonly RawDiffRecord[];
   readonly gaps: readonly AnalysisGap[];
   readonly incomplete: boolean;
+  /**
+   * Present only when span retention was requested. Parallel to `records`
+   * (same order): each record was paired with its span before canonical
+   * sorting, so `spans[i]` always describes `records[i]`'s original bytes.
+   */
+  readonly spans?: readonly RawDiffSpan[];
 }
 
 export interface RawDiffParseOptions {
   readonly maxRecords: number;
   readonly maxPathBytes: number;
+  /** Opt-in span retention (ADR-030 §8); off by default, zero behavior change. */
+  readonly retainSpans?: boolean;
 }
 
 const MODE_SET = new Set(["000000", "100644", "100755", "120000", "160000"]);
@@ -237,8 +256,101 @@ function assertUnique(records: readonly RawDiffRecord[]): void {
 /**
  * Parse one NUL-framed raw diff byte stream. Empty input is a valid empty diff.
  */
+function sameSemanticRecord(a: RawDiffRecord, b: RawDiffRecord): boolean {
+  return a.kind === b.kind && compareRawDiffRecords(a, b) === 0;
+}
+
+/**
+ * Validate retained spans against the original buffer (ADR-030 §8): count
+ * equality, bounds, `:` start and terminal-NUL framing, internal-NUL counts
+ * (one per path field), exact contiguous tiling of the whole buffer, and
+ * per-span reparse equality against the paired record. Any deviation is a
+ * structural `E_GIT` failure. `records[i]` must be the record `spans[i]`
+ * was paired with before sorting.
+ */
+export function validateRawDiffSpans(
+  bytes: Uint8Array,
+  records: readonly RawDiffRecord[],
+  spans: readonly RawDiffSpan[],
+  options: { readonly maxPathBytes: number },
+): void {
+  const buffer = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes);
+  if (spans.length !== records.length) {
+    structural("Raw diff span/record count mismatch.", "span-count-mismatch");
+  }
+  if (spans.length === 0) {
+    if (buffer.length !== 0) {
+      structural("Non-empty raw diff buffer has no spans.", "span-gap");
+    }
+    return;
+  }
+  for (let index = 0; index < spans.length; index += 1) {
+    const span = spans[index] as RawDiffSpan;
+    const record = records[index] as RawDiffRecord;
+    if (
+      !Number.isInteger(span.start) ||
+      !Number.isInteger(span.end) ||
+      span.start < 0 ||
+      span.end <= span.start ||
+      span.end > buffer.length
+    ) {
+      structural("Raw diff span is out of bounds.", "span-out-of-bounds");
+    }
+    if (buffer[span.start] !== COLON || buffer[span.end - 1] !== NUL) {
+      structural("Raw diff span framing is invalid.", "span-framing");
+    }
+    let nulCount = 0;
+    for (let at = span.start; at < span.end; at += 1) {
+      if (buffer[at] === NUL) nulCount += 1;
+    }
+    // Status terminator plus one NUL per pathname field.
+    const expectedNuls = record.kind === "rename" || record.kind === "copy" ? 3 : 2;
+    if (nulCount !== expectedNuls) {
+      structural("Raw diff span NUL framing is invalid.", "span-framing");
+    }
+  }
+  const byStart = [...spans].sort((a, b) => a.start - b.start);
+  if ((byStart[0] as RawDiffSpan).start !== 0) {
+    structural("Raw diff spans do not cover the buffer start.", "span-gap");
+  }
+  for (let index = 1; index < byStart.length; index += 1) {
+    const prev = byStart[index - 1] as RawDiffSpan;
+    const curr = byStart[index] as RawDiffSpan;
+    if (curr.start < prev.end) {
+      structural("Raw diff spans overlap.", "span-overlap");
+    }
+    if (curr.start > prev.end) {
+      structural("Raw diff spans leave a gap.", "span-gap");
+    }
+  }
+  if ((byStart[byStart.length - 1] as RawDiffSpan).end !== buffer.length) {
+    structural("Raw diff spans do not cover the buffer end.", "span-gap");
+  }
+  for (let index = 0; index < spans.length; index += 1) {
+    const span = spans[index] as RawDiffSpan;
+    const record = records[index] as RawDiffRecord;
+    let reparsed: RawDiffParseResult;
+    try {
+      reparsed = parseRawDiff(buffer.subarray(span.start, span.end), {
+        maxRecords: 1,
+        maxPathBytes: options.maxPathBytes,
+      });
+    } catch {
+      structural("Raw diff span does not reparse.", "span-reparse-mismatch");
+    }
+    const reparsedRecord = reparsed.records[0] as RawDiffRecord | undefined;
+    if (
+      reparsedRecord === undefined ||
+      !sameSemanticRecord(reparsedRecord, record) ||
+      reparsed.gaps.length !== (record.kind === "unknown" ? 1 : 0)
+    ) {
+      structural("Raw diff span reparses to a different record.", "span-reparse-mismatch");
+    }
+  }
+}
+
 export function parseRawDiff(bytes: Uint8Array, options: RawDiffParseOptions): RawDiffParseResult {
-  const { maxRecords, maxPathBytes } = options;
+  const { maxRecords, maxPathBytes, retainSpans = false } = options;
   if (!Number.isInteger(maxRecords) || maxRecords < 1) {
     throw new ChangeImpactError("E_USAGE", "Invalid raw diff record limit.");
   }
@@ -247,14 +359,18 @@ export function parseRawDiff(bytes: Uint8Array, options: RawDiffParseOptions): R
   }
   const buffer = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes);
   if (buffer.length === 0) {
-    return { records: [], gaps: [], incomplete: false };
+    return retainSpans
+      ? { records: [], gaps: [], incomplete: false, spans: [] }
+      : { records: [], gaps: [], incomplete: false };
   }
 
   const records: RawDiffRecord[] = [];
+  const spans: RawDiffSpan[] = [];
   const gaps: AnalysisGap[] = [];
   let offset = 0;
 
   while (offset < buffer.length) {
+    const recordStart = offset;
     if (records.length >= maxRecords) {
       throw new ChangeImpactError(
         "E_LIMIT_EXCEEDED",
@@ -354,9 +470,25 @@ export function parseRawDiff(bytes: Uint8Array, options: RawDiffParseOptions): R
       default:
         structural("Unsupported raw diff status.", "invalid-status");
     }
+    if (retainSpans) {
+      spans.push({ start: recordStart, end: offset });
+    }
   }
 
   assertUnique(records);
-  records.sort(compareRawDiffRecords);
-  return { records, gaps, incomplete: gaps.length > 0 };
+  if (!retainSpans) {
+    records.sort(compareRawDiffRecords);
+    return { records, gaps, incomplete: gaps.length > 0 };
+  }
+  // Pair each record with its span BEFORE canonical sorting (ADR-030 §8);
+  // the parallel arrays below preserve that pairing in sorted order.
+  const paired = records.map((record, index) => ({
+    record,
+    span: spans[index] as RawDiffSpan,
+  }));
+  paired.sort((a, b) => compareRawDiffRecords(a.record, b.record));
+  const sortedRecords = paired.map((pair) => pair.record);
+  const sortedSpans = paired.map((pair) => pair.span);
+  validateRawDiffSpans(buffer, sortedRecords, sortedSpans, { maxPathBytes });
+  return { records: sortedRecords, gaps, incomplete: gaps.length > 0, spans: sortedSpans };
 }
