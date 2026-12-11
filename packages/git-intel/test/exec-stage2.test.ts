@@ -32,22 +32,22 @@ function fakeSpawn(stdoutText: string, code: number): {
   const calls: Array<readonly string[]> = [];
   const spawnImpl: SpawnImpl = (_command, args, _options) => {
     calls.push([...args]);
-    const process = new FakeProcess();
+    const fake = new FakeProcess();
     setImmediate(() => {
-      const isProbe = args.length === 1 && args[0] === "version";
+      const isProbe = args[0] === "version" && (args.length === 1 || args[1] === "--build-options");
       if (isProbe) {
-        process.stdout.write("git version 2.53.0\n");
-        process.stdout.end();
-        process.stderr.end();
-        process.emit("close", 0, null);
+        fake.stdout.write(`git version 2.55.0\nsizeof-long: ${process.platform === "linux" ? 8 : 4}\nsizeof-size_t: 8\n`);
+        fake.stdout.end();
+        fake.stderr.end();
+        fake.emit("close", 0, null);
         return;
       }
-      if (stdoutText !== "") process.stdout.write(stdoutText);
-      process.stdout.end();
-      process.stderr.end();
-      process.emit("close", code, null);
+      if (stdoutText !== "") fake.stdout.write(stdoutText);
+      fake.stdout.end();
+      fake.stderr.end();
+      fake.emit("close", code, null);
     });
-    return process as unknown as ChildProcess;
+    return fake as unknown as ChildProcess;
   };
   return { spawnImpl, calls };
 }

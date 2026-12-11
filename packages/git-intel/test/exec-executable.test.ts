@@ -58,7 +58,10 @@ function fakeSpawn(mode: FakeProcess["mode"]): { spawnImpl: SpawnImpl } {
 
 describe("assertGitExecutable", () => {
   it("accepts the real Git executable on this host", async () => {
-    await expect(assertGitExecutable(resolveGitExecutable())).resolves.toBeUndefined();
+    const info = await assertGitExecutable(resolveGitExecutable());
+    expect(info.major).toBe(2);
+    expect(info.sizeofSizeT).toBe(8);
+    expect(info.sizeofLong === 4 || info.sizeofLong === 8).toBe(true);
   });
 
   it("rejects a child that never closes with E_GIT_TIMEOUT", async () => {
@@ -71,7 +74,7 @@ describe("assertGitExecutable", () => {
   it("rejects a Git-looking version string written only to stderr", async () => {
     const { spawnImpl } = fakeSpawn("stderr-only-version");
     await expect(assertGitExecutable("git", spawnImpl, 1_000)).rejects.toMatchObject({
-      code: "E_GIT_NOT_FOUND",
+      code: "E_GIT_UNSUPPORTED",
     });
   });
 

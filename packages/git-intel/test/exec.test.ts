@@ -58,11 +58,14 @@ class FakeProcess extends EventEmitter {
   }
 }
 
+/** Compliant `--build-options` probe output for the host platform (ADR-030 §6). */
+const FAKE_BUILD_OPTIONS = `git version 2.55.0\nsizeof-long: ${process.platform === "linux" ? 8 : 4}\nsizeof-size_t: 8`;
+
 /**
  * Every spawned process first goes through `assertGitExecutable`, which runs
- * `["version"]`. A test double therefore has to answer `git version ...` for the
- * verification step, exactly as a real Git install must, before the injected
- * behaviour for the command under test applies.
+ * `["version", "--build-options"]`. A test double therefore has to answer the
+ * build-options probe, exactly as a real compliant Git install must, before
+ * the injected behaviour for the command under test applies.
  */
 function fakeSpawn(spec: FakeSpec = {}): {
   spawnImpl: SpawnImpl;
@@ -73,7 +76,7 @@ function fakeSpawn(spec: FakeSpec = {}): {
   const processes: FakeProcess[] = [];
   const spawnImpl: SpawnImpl = (command, args, options) => {
     const isExecutableProbe =
-      args.length === 1 && args[0] === "version" && !args.includes("--no-pager");
+      args[0] === "version" && (args.length === 1 || args[1] === "--build-options") && !args.includes("--no-pager");
     calls.push({ command, args: [...args], options });
     const process = new FakeProcess(spec.finishOnKill ?? true);
     processes.push(process);
@@ -83,7 +86,7 @@ function fakeSpawn(spec: FakeSpec = {}): {
         return;
       }
       if (isExecutableProbe) {
-        process.stdout.write(`${spec.gitVersionOutput ?? "git version 2.53.0"}\n`);
+        process.stdout.write(`${spec.gitVersionOutput ?? FAKE_BUILD_OPTIONS}\n`);
         process.stdout.end();
         process.stderr.end();
         process.emit("close", 0, null);
@@ -128,13 +131,16 @@ function runner(spawnImpl: SpawnImpl, config: Record<string, unknown> = {}): Git
 describe("hardened Git runner", () => {
   it("establishes that an executable really is Git, not by filename", async () => {
     const realGit = resolveGitExecutable();
-    // The genuine Git installation on this host must verify.
-    await expect(assertGitExecutable(realGit)).resolves.toBeUndefined();
+    // The genuine Git installation on this host must verify and report ABI facts.
+    const info = await assertGitExecutable(realGit);
+    expect(info.major).toBe(2);
+    expect(info.sizeofSizeT).toBe(8);
+    expect([4, 8]).toContain(info.sizeofLong);
 
     // A real, executable, non-Git program must be rejected even though it has
     // an absolute path and passes the executable-bit check.
     await expect(assertGitExecutable(process.execPath)).rejects.toMatchObject({
-      code: "E_GIT_NOT_FOUND",
+      code: "E_GIT_UNSUPPORTED",
     });
 
     // A spawn double reporting a non-Git version is rejected.
@@ -149,7 +155,7 @@ describe("hardened Git runner", () => {
       return process as unknown as ChildProcess;
     };
     await expect(assertGitExecutable("C:\\git.exe", notGit)).rejects.toMatchObject({
-      code: "E_GIT_NOT_FOUND",
+      code: "E_GIT_UNSUPPORTED",
     });
 
     // A spawn double reporting an error exit is rejected.
@@ -159,7 +165,7 @@ describe("hardened Git runner", () => {
       return process as unknown as ChildProcess;
     };
     await expect(assertGitExecutable("C:\\git.exe", failing)).rejects.toMatchObject({
-      code: "E_GIT_NOT_FOUND",
+      code: "E_GIT_UNSUPPORTED",
     });
   });
 
@@ -315,7 +321,7 @@ describe("hardened Git runner", () => {
     const call = calls[1] as SpawnCall;
 
     expect(probe.command).toBe(testRunner.executable);
-    expect(probe.args).toEqual(["version"]);
+    expect(probe.args).toEqual(["version", "--build-options"]);
     expect(probe.options.shell).toBe(false);
 
     expect(call.command).toBe(testRunner.executable);
@@ -467,7 +473,7 @@ describe("hardened Git runner", () => {
 
 describe("temporary sandbox isolation", () => {
   const isProbe = (args: readonly string[]): boolean =>
-    args.length === 1 && args[0] === "version" && !args.includes("--no-pager");
+    args[0] === "version" && (args.length === 1 || args[1] === "--build-options") && !args.includes("--no-pager");
 
   /**
    * Records the sandbox path handed to the command under test. Assertions check
@@ -490,7 +496,7 @@ describe("temporary sandbox isolation", () => {
           return;
         }
         if (isProbe(args)) {
-          process.stdout.write("git version 2.53.0\n");
+          process.stdout.write(`${FAKE_BUILD_OPTIONS}\n`);
         } else {
           for (const chunk of spec.stdout ?? []) {
             process.stdout.write(chunk);

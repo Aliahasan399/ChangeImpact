@@ -25,7 +25,7 @@ class FakeVersionProcess extends EventEmitter {
   constructor() {
     super();
     setImmediate(() => {
-      this.stdout.write("git version 2.53.0\n");
+      this.stdout.write(`git version 2.55.0\nsizeof-long: ${process.platform === "linux" ? 8 : 4}\nsizeof-size_t: 8\n`);
       this.stdout.end();
       this.stderr.end();
       this.emit("close", 0, null);
@@ -153,7 +153,7 @@ function makeRunner(
 ): { runner: GitRunner; parentPid: () => number | undefined } {
   let parentPid: number | undefined;
   const spawnImpl: SpawnImpl = (_command, args, options) => {
-    if (args.length === 1 && args[0] === "version") {
+    if (args[0] === "version" && (args.length === 1 || args[1] === "--build-options")) {
       return new FakeVersionProcess() as unknown as ReturnType<SpawnImpl>;
     }
     const child = spawn(

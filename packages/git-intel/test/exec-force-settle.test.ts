@@ -5,6 +5,9 @@ import { PassThrough } from "node:stream";
 import { describe, expect, it } from "vitest";
 import { GitRunner, type SpawnImpl } from "@changeimpact/git-intel";
 
+/** Compliant `--build-options` probe output for the host platform (ADR-030 §6). */
+const FAKE_BUILD_OPTIONS = `git version 2.55.0\nsizeof-long: ${process.platform === "linux" ? 8 : 4}\nsizeof-size_t: 8\n`;
+
 /**
  * Gate A regression coverage: after cancellation (timeout or output overflow),
  * the runner must settle its promise within a bounded grace period even if the
@@ -54,11 +57,11 @@ interface FakeSpawnResult {
 function fakeSpawn(mode: FakeProcess["mode"]): FakeSpawnResult {
   let child: FakeProcess | undefined;
   const spawnImpl: SpawnImpl = (_command, args) => {
-    if (args.length === 1 && args[0] === "version") {
+    if (args[0] === "version" && (args.length === 1 || args[1] === "--build-options")) {
       // executable verification probe: answer immediately and close cleanly.
       const probe = new FakeProcess("silent");
       setImmediate(() => {
-        probe.stdout.write("git version 2.53.0\n");
+        probe.stdout.write(FAKE_BUILD_OPTIONS);
         probe.stdout.end();
         probe.stderr.end();
         probe.emit("close", 0, null);
@@ -169,7 +172,7 @@ describe("GitRunner bounded settlement after cancellation", () => {
     const spawnImpl: SpawnImpl = (_command, args) => {
       const child = new FakeProcess("silent");
       setImmediate(() => {
-        child.stdout.write(args[0] === "version" ? "git version 2.53.0\n" : "payload\n");
+        child.stdout.write(args[0] === "version" ? FAKE_BUILD_OPTIONS : "payload\n");
         child.stdout.end();
         child.stderr.end();
         child.emit("close", 0, null);
@@ -184,10 +187,10 @@ describe("GitRunner bounded settlement after cancellation", () => {
 
   it("keeps spawn-failure behavior unchanged (E_GIT_NOT_FOUND)", async () => {
     const spawnImpl: SpawnImpl = (_command, args) => {
-      if (args.length === 1 && args[0] === "version") {
+      if (args[0] === "version" && (args.length === 1 || args[1] === "--build-options")) {
         const probe = new FakeProcess("silent");
         setImmediate(() => {
-          probe.stdout.write("git version 2.53.0\n");
+          probe.stdout.write(FAKE_BUILD_OPTIONS);
           probe.stdout.end();
           probe.stderr.end();
           probe.emit("close", 0, null);
