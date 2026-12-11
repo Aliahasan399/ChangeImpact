@@ -65,8 +65,13 @@ function seedRepo(): { dir: string; base: string } {
       "\n",
   );
   writeFileSync(path.join(dir, "added.txt"), "brand new\n");
+  // Stage everything from the filesystem first, then force the index mode:
+  // a later `git add -A` would restage mode.sh from its on-disk 0644 mode
+  // and erase the chmod on POSIX (Windows fileMode=false masks this).
+  git(dir, "add", "-A");
   git(dir, "update-index", "--chmod=+x", "mode.sh");
-  const head = commitAll(dir, "v2");
+  git(dir, "commit", "-qm", "v2");
+  const head = git(dir, "rev-parse", "HEAD");
   return { dir, base: head === base ? base : base };
 }
 
