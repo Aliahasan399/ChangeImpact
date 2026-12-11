@@ -80,6 +80,9 @@ importers:
       '@changeimpact/core':
         specifier: workspace:*
         version: link:../core
+      '@changeimpact/git-intel':
+        specifier: workspace:*
+        version: link:../git-intel
       '@changeimpact/repo-intel':
         specifier: workspace:*
         version: link:../repo-intel

@@ -8,6 +8,7 @@
   "include": ["src/**/*.ts"],
   "references": [
     { "path": "../core" },
+    { "path": "../git-intel" },
     { "path": "../repo-intel" },
     { "path": "../analyzer-ts" },
     { "path": "../report" }

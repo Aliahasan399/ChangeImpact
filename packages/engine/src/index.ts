@@ -11,6 +11,12 @@ import {
 } from "@changeimpact/report";
 import { scanRepository } from "@changeimpact/repo-intel";
 
+export {
+  runChangeAnalysis,
+  type RunChangeAnalysisOptions,
+  type RunChangeAnalysisResult,
+} from "./change-analysis.js";
+
 export interface RunScanOptions extends ScanConfigInput {
   root: string;
 }

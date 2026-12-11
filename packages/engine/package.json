@@ -19,6 +19,7 @@
   "dependencies": {
     "@changeimpact/analyzer-ts": "workspace:*",
     "@changeimpact/core": "workspace:*",
+    "@changeimpact/git-intel": "workspace:*",
     "@changeimpact/report": "workspace:*",
     "@changeimpact/repo-intel": "workspace:*"
   }
