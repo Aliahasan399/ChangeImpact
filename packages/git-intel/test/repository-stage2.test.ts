@@ -261,8 +261,8 @@ describe.skipIf(!available)("Stage 2 repository retrieval (Windows Git)", () => 
       const stderr = new PassThrough();
       Object.assign(child, { stdout, stderr, kill: () => true });
       setImmediate(() => {
-        if (args.length === 1 && args[0] === "version") {
-          stdout.write("git version 2.53.0\n");
+        if (args[0] === "version" && (args.length === 1 || args[1] === "--build-options")) {
+          stdout.write(`git version 2.55.0\nsizeof-long: ${process.platform === "linux" ? 8 : 4}\nsizeof-size_t: 8\n`);
         } else {
           stdout.write("not-an-oid\n");
         }

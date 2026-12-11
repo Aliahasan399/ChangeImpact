@@ -34,9 +34,9 @@ function fakeSpawn(stdoutText: string, code: number): {
     calls.push([...args]);
     const process = new FakeProcess();
     setImmediate(() => {
-      const isProbe = args.length === 1 && args[0] === "version";
+      const isProbe = args[0] === "version" && (args.length === 1 || args[1] === "--build-options");
       if (isProbe) {
-        process.stdout.write("git version 2.53.0\n");
+        process.stdout.write(`git version 2.55.0\nsizeof-long: ${process.platform === "linux" ? 8 : 4}\nsizeof-size_t: 8\n`);
         process.stdout.end();
         process.stderr.end();
         process.emit("close", 0, null);

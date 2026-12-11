@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
-import { accessSync, constants as fsConstants, promises as fs } from "node:fs";
+import { createHash } from "node:crypto";
+import { accessSync, constants as fsConstants, promises as fs, realpathSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
@@ -94,6 +95,23 @@ export function sanitizeGitEnv(sandbox: string): NodeJS.ProcessEnv {
   return env;
 }
 
+/**
+ * Canonical executable identity (ADR-030 §6): the stored path returned here
+ * is the realpath-canonicalized absolute path used for both probing and
+ * every subsequent spawn, so a symlinked or relative spelling can never
+ * substitute a different binary between probe and execution.
+ */
+function canonicalizeGitExecutable(candidate: string): string {
+  try {
+    return realpathSync(candidate);
+  } catch {
+    throw new ChangeImpactError(
+      "E_GIT_NOT_FOUND",
+      "Git executable could not be canonicalized.",
+    );
+  }
+}
+
 export function resolveGitExecutable(explicit?: string): string {
   if (explicit !== undefined) {
     if (!path.isAbsolute(explicit)) {
@@ -114,13 +132,13 @@ export function resolveGitExecutable(explicit?: string): string {
     }
     try {
       accessSync(absolute, fsConstants.X_OK);
-      return absolute;
     } catch {
       throw new ChangeImpactError(
         "E_GIT_NOT_FOUND",
         "Explicit Git executable is not executable.",
       );
     }
+    return canonicalizeGitExecutable(absolute);
   }
 
   const names = process.platform === "win32" ? ["git.exe"] : ["git"];
@@ -132,10 +150,10 @@ export function resolveGitExecutable(explicit?: string): string {
       const candidate = path.join(directory, name);
       try {
         accessSync(candidate, fsConstants.X_OK);
-        return candidate;
       } catch {
         continue;
       }
+      return canonicalizeGitExecutable(candidate);
     }
   }
   throw new ChangeImpactError("E_GIT_NOT_FOUND", "Git executable was not found.");
@@ -269,6 +287,11 @@ export function catFileSizeArgs(oid: string): string[] {
   return ["cat-file", "-s", validateOid(oid)];
 }
 
+/** Stage 3 object-size preflight transport (ADR-030 §11); client lands in T3. */
+export function catFileBatchCheckArgs(): string[] {
+  return ["cat-file", "--batch-check"];
+}
+
 export function statusArgs(includeUntracked: boolean): string[] {
   return [
     "status",
@@ -349,6 +372,35 @@ export function versionArgs(): string[] {
   return ["version"];
 }
 
+/** ADR-030 §6 executable probe shape. */
+export function versionBuildOptionsArgs(): string[] {
+  return ["version", "--build-options"];
+}
+
+/**
+ * ADR-030 §4 diff-pairs invocation (Stage 3 patch retrieval; the feed client
+ * lands in T5). The `-c core.quotePath=true` pair is subcommand-layer config,
+ * exactly as pinned in §4; global neutralization is prepended by the runner.
+ */
+const DIFF_PAIRS_ARGS = [
+  "-c",
+  "core.quotePath=true",
+  "diff-pairs",
+  "-z",
+  "--unified=0",
+  "--diff-algorithm=myers",
+  "--inter-hunk-context=0",
+  "--no-indent-heuristic",
+  "--no-color",
+  "--no-ext-diff",
+  "--no-textconv",
+  "--ignore-submodules=none",
+] as const;
+
+export function diffPairsArgs(): string[] {
+  return [...DIFF_PAIRS_ARGS];
+}
+
 const RAW_DIFF_PREFIX = [
   "-c",
   "diff.renameLimit=1000",
@@ -396,6 +448,9 @@ function assertAllowedArgs(args: readonly string[]): void {
     expected.length === args.length && expected.every((part, index) => args[index] === part);
 
   if (command === "version" && exact("version")) return;
+  if (command === "version" && exact("version", "--build-options")) return;
+  if (command === "cat-file" && exact("cat-file", "--batch-check")) return;
+  if (exact(...DIFF_PAIRS_ARGS)) return;
   if (command === "rev-parse") {
   if (exact("rev-parse", "--show-object-format")) return;
   if (
@@ -736,14 +791,143 @@ function terminateProcessTree(child: ChildProcess): void {
  * spawn seam used for every other process, with sanitized environment, so the
  * check is injectable in tests and cannot be bypassed by renaming a binary.
  */
+/** Parsed `git version --build-options` facts (ADR-030 §6). */
+export interface GitBuildInfo {
+  readonly version: string;
+  readonly major: number;
+  readonly minor: number;
+  readonly patch: number;
+  readonly sizeofLong: number;
+  readonly sizeofSizeT: number;
+}
+
+const GIT_VERSION_LINE = /^git version (\d+)\.(\d+)\.(\d+)(?:\..*)?$/u;
+const SIZEOF_LONG_LINE = /^sizeof-long: (\d+)$/u;
+const SIZEOF_SIZE_T_LINE = /^sizeof-size_t: (\d+)$/u;
+
+function compareVersionTuple(
+  actual: readonly [number, number, number],
+  minimum: readonly [number, number, number],
+): number {
+  for (let index = 0; index < 3; index += 1) {
+    const delta = (actual[index] as number) - (minimum[index] as number);
+    if (delta !== 0) return delta;
+  }
+  return 0;
+}
+
+/**
+ * Strictly parse `git version --build-options` stdout and enforce the
+ * ADR-030 §2 platform floors. Every deviation — missing, duplicate or
+ * malformed fields, unsupported ABI combination, below-floor version,
+ * unsupported platform — fails closed with `E_GIT_UNSUPPORTED`.
+ */
+export function parseGitBuildOptions(
+  stdout: string,
+  platform: NodeJS.Platform = process.platform,
+): GitBuildInfo {
+  const unsupported = (message: string): ChangeImpactError =>
+    new ChangeImpactError("E_GIT_UNSUPPORTED", message);
+  const lines = stdout.split(/\r?\n/u);
+  const versionMatch = GIT_VERSION_LINE.exec(lines[0] ?? "");
+  if (versionMatch === null) {
+    throw unsupported("Git probe output did not start with a Git version line.");
+  }
+  const parts = [versionMatch[1], versionMatch[2], versionMatch[3]].map((part) =>
+    Number(part),
+  );
+  if (parts.some((value) => !Number.isSafeInteger(value) || value < 0)) {
+    throw unsupported("Git probe version components are malformed.");
+  }
+  const [major, minor, patch] = parts as [number, number, number];
+
+  let sizeofLong: number | undefined;
+  let sizeofSizeT: number | undefined;
+  for (const line of lines.slice(1)) {
+    if (line.startsWith("sizeof-long:")) {
+      if (sizeofLong !== undefined) {
+        throw unsupported("Git probe contains duplicate sizeof-long fields.");
+      }
+      const match = SIZEOF_LONG_LINE.exec(line);
+      if (match === null) {
+        throw unsupported("Git probe sizeof-long field is malformed.");
+      }
+      sizeofLong = Number(match[1]);
+    } else if (line.startsWith("sizeof-size_t:")) {
+      if (sizeofSizeT !== undefined) {
+        throw unsupported("Git probe contains duplicate sizeof-size_t fields.");
+      }
+      const match = SIZEOF_SIZE_T_LINE.exec(line);
+      if (match === null) {
+        throw unsupported("Git probe sizeof-size_t field is malformed.");
+      }
+      sizeofSizeT = Number(match[1]);
+    }
+  }
+  if (sizeofLong === undefined || sizeofSizeT === undefined) {
+    throw unsupported("Git probe is missing required ABI fields.");
+  }
+  if (!Number.isSafeInteger(sizeofLong) || !Number.isSafeInteger(sizeofSizeT)) {
+    throw unsupported("Git probe ABI values are malformed.");
+  }
+
+  const version: readonly [number, number, number] = [major, minor, patch];
+  if (platform === "win32") {
+    if (compareVersionTuple(version, [2, 55, 0]) < 0) {
+      throw unsupported("Windows Git version is below the ADR-030 floor (2.55.0).");
+    }
+    if (sizeofSizeT !== 8 || (sizeofLong !== 4 && sizeofLong !== 8)) {
+      throw unsupported("Windows Git ABI is unsupported (requires sizeof-size_t 8 and sizeof-long 4 or 8).");
+    }
+  } else if (platform === "linux") {
+    if (compareVersionTuple(version, [2, 50, 0]) < 0) {
+      throw unsupported("Linux Git version is below the ADR-030 floor (2.50.0).");
+    }
+    if (sizeofSizeT !== 8 || sizeofLong !== 8) {
+      throw unsupported("Linux Git ABI is unsupported (requires sizeof-long 8 and sizeof-size_t 8).");
+    }
+  } else {
+    throw unsupported(`Platform ${platform} is unsupported for Stage 3.`);
+  }
+
+  return {
+    version: `${major}.${minor}.${patch}`,
+    major,
+    minor,
+    patch,
+    sizeofLong,
+    sizeofSizeT,
+  };
+}
+
+/**
+ * Probe-verdict cache (ADR-030 §6): keyed by canonical executable path and
+ * the SHA-256 of the exact probe stdout, so a changed binary or changed
+ * probe output can never inherit a stale compatibility verdict.
+ */
+const gitBuildInfoCache = new Map<string, GitBuildInfo>();
+
+function gitBuildInfoCacheKey(executable: string, rawStdout: Buffer): string {
+  let canonical = executable;
+  try {
+    canonical = realpathSync(executable);
+  } catch {
+    // Direct API callers may pass a non-canonical spelling (e.g. test
+    // doubles); the GitRunner path is canonicalized at resolution time.
+  }
+  const digest = createHash("sha256").update(rawStdout).digest("hex");
+  return `${canonical}\n${digest}`;
+}
+
 export async function assertGitExecutable(
   executable: string,
   spawnImpl: SpawnImpl = defaultSpawn,
   timeoutMs = 10_000,
-): Promise<void> {
+  platform: NodeJS.Platform = process.platform,
+): Promise<GitBuildInfo> {
   let child: ChildProcess;
   try {
-    child = spawnImpl(executable, ["version"], {
+    child = spawnImpl(executable, ["version", "--build-options"], {
       cwd: os.tmpdir(),
       env: sanitizeGitEnv(path.join(os.tmpdir(), "changeimpact-git-verify")),
       shell: false,
@@ -782,7 +966,12 @@ export async function assertGitExecutable(
     );
   }, timeoutMs);
 
-  const finish = (error: ChangeImpactError | undefined, resolve: () => void, reject: (error: ChangeImpactError) => void): void => {
+  const finish = (
+    error: ChangeImpactError | undefined,
+    resolve: (info: GitBuildInfo) => void,
+    reject: (error: ChangeImpactError) => void,
+    info?: GitBuildInfo,
+  ): void => {
     if (settled) return;
     settled = true;
     clearTimeout(timer);
@@ -796,7 +985,7 @@ export async function assertGitExecutable(
     if (error !== undefined) {
       reject(error);
     } else {
-      resolve();
+      resolve(info as GitBuildInfo);
     }
   };
 
@@ -836,7 +1025,7 @@ export async function assertGitExecutable(
   child.stdout?.on("data", append("stdout"));
   child.stderr?.on("data", append("stderr"));
 
-  return await new Promise<void>((resolve, reject) => {
+  return await new Promise<GitBuildInfo>((resolve, reject) => {
     finishRef = (error: ChangeImpactError): void => finish(error, resolve, reject);
     child.once("error", (error) => {
       const code = (error as NodeJS.ErrnoException).code;
@@ -859,15 +1048,32 @@ export async function assertGitExecutable(
         return;
       }
       if (code !== 0) {
-        finish(new ChangeImpactError("E_GIT_NOT_FOUND", "Executable did not report a Git version."), resolve, reject);
+        finish(new ChangeImpactError("E_GIT_UNSUPPORTED", "Executable did not report Git build options."), resolve, reject);
         return;
       }
-      const output = Buffer.concat(stdoutChunks).toString("utf8").trim();
-      if (!/^git version/i.test(output)) {
-        finish(new ChangeImpactError("E_GIT_NOT_FOUND", "Executable is not Git."), resolve, reject);
+      const rawStdout = Buffer.concat(stdoutChunks);
+      const cacheKey = gitBuildInfoCacheKey(executable, rawStdout);
+      const cached = gitBuildInfoCache.get(cacheKey);
+      if (cached !== undefined) {
+        finish(undefined, resolve, reject, cached);
         return;
       }
-      finish(undefined, resolve, reject);
+      let info: GitBuildInfo;
+      try {
+        info = parseGitBuildOptions(rawStdout.toString("utf8"), platform);
+      } catch (error) {
+        finish(
+          error instanceof ChangeImpactError
+            ? error
+            : new ChangeImpactError("E_GIT_UNSUPPORTED", "Git probe output was malformed."),
+          resolve,
+          reject,
+        );
+        return;
+      }
+      Object.freeze(info);
+      gitBuildInfoCache.set(cacheKey, info);
+      finish(undefined, resolve, reject, info);
     });
   });
 }
@@ -968,10 +1174,26 @@ export class GitRunner {
     return this.#runAllowed(args, capBytes, allowedExitCodes);
   }
 
+  /**
+   * Streaming entry point (ADR-030 §7): feeds `input` to the child's stdin
+   * in bounded chunks concurrently with stdout/stderr draining, reusing the
+   * same settlement core. Success requires finished stdin and an allowed
+   * exit code; incomplete input, EPIPE and iterator failures fail with
+   * `E_GIT` unless a higher-precedence overflow/timeout already fired.
+   */
+  async runWithStdin(
+    args: readonly string[],
+    input: AsyncIterable<Uint8Array>,
+    capBytes?: number,
+  ): Promise<GitRunResult> {
+    return this.#runAllowed(args, capBytes, [0], input);
+  }
+
   async #runAllowed(
     args: readonly string[],
     capBytes: number | undefined,
     allowedExitCodes: readonly number[],
+    input?: AsyncIterable<Uint8Array>,
   ): Promise<GitRunResult> {
     if (args.length === 0 || typeof args[0] !== "string") {
       throw new ChangeImpactError("E_USAGE", "Git argv must not be empty.");
@@ -1009,7 +1231,7 @@ export class GitRunner {
           "E_GIT",
           `Git command failed: ${sanitizeErrorText(errorMessage(error), this.root)}`,
         );
-      });
+      }, input);
     } finally {
       await this.#removeSandbox(sandbox);
     }
@@ -1022,6 +1244,7 @@ export class GitRunner {
     subcommand: string,
     allowedExitCodes: readonly number[],
     mapSpawnError: (error: unknown) => never,
+    input?: AsyncIterable<Uint8Array>,
   ): Promise<GitRunResult> {
     let child: ChildProcess;
     try {
@@ -1033,7 +1256,7 @@ export class GitRunner {
         // On POSIX this puts the child in its own process group so cancellation
         // can signal the whole tree. Windows uses taskkill /T instead.
         detached: process.platform !== "win32",
-        stdio: ["ignore", "pipe", "pipe"],
+        stdio: input === undefined ? ["ignore", "pipe", "pipe"] : ["pipe", "pipe", "pipe"],
       });
     } catch (error) {
       // A synchronous spawn failure still leaves the sandbox to be removed by
@@ -1049,6 +1272,14 @@ export class GitRunner {
     let finished = false;
     let cancelled = false;
     let forceSettleTimer: NodeJS.Timeout | undefined;
+    // Streaming state (ADR-030 §7): the writer races every async step
+    // against this signal so cancellation always releases it promptly.
+    let inputError: unknown;
+    let inputFinished = false;
+    let notifyInputCancel: () => void = () => undefined;
+    const inputCancelSignal = new Promise<void>((resolve) => {
+      notifyInputCancel = resolve;
+    });
 
     // Overflow wins over timeout when both are observed. Evaluated at the
     // moment of settlement so a later overflow still wins over an earlier timeout.
@@ -1081,6 +1312,12 @@ export class GitRunner {
         return;
       }
       cancelled = true;
+      notifyInputCancel();
+      try {
+        child.stdin?.destroy();
+      } catch {
+        // Already settled; stdin teardown must never mask the outcome.
+      }
       if (forceSettleTimer === undefined) {
         // Referenced on purpose: settlement must happen even if the child never
         // emits `close` because an escaped descendant holds the output pipes open.
@@ -1118,6 +1355,120 @@ export class GitRunner {
     child.stdout?.on("data", (chunk: Buffer | string) => consume(chunk, "stdout"));
     child.stderr?.on("data", (chunk: Buffer | string) => consume(chunk, "stderr"));
 
+    // Bounded stdin writer (ADR-030 §7): runs concurrently with output
+    // draining, subarray-slices oversized chunks to at most 64 KiB, awaits
+    // drain under backpressure, and races every step against cancellation
+    // so it can never hang or detach. It never rejects: failures land in
+    // `inputError` and are mapped at settlement by precedence below.
+    const writerDone =
+      input === undefined
+        ? undefined
+        : (async (): Promise<void> => {
+            const stdin = child.stdin;
+            if (stdin === null || stdin === undefined) {
+              inputError = new Error("child stdin is unavailable");
+              return;
+            }
+            stdin.on("error", (error: unknown) => {
+              inputError ??= error;
+            });
+            const iterator = input[Symbol.asyncIterator]();
+            const cancelledToken: unique symbol = Symbol("stdin-cancelled");
+            const writeChunk = (slice: Uint8Array): Promise<void> =>
+              new Promise<void>((resolveWrite, rejectWrite) => {
+                let settledWrite = false;
+                const cleanup = (): void => {
+                  stdin.off("drain", onDrain);
+                  stdin.off("error", onError);
+                  stdin.off("close", onClose);
+                };
+                const succeed = (): void => {
+                  if (settledWrite) return;
+                  settledWrite = true;
+                  cleanup();
+                  resolveWrite();
+                };
+                const fail = (error: unknown): void => {
+                  if (settledWrite) return;
+                  settledWrite = true;
+                  cleanup();
+                  rejectWrite(error);
+                };
+                const onDrain = (): void => succeed();
+                const onError = (error: unknown): void => fail(error);
+                const onClose = (): void =>
+                  fail(
+                    Object.assign(new Error("stdin closed before drain completed"), {
+                      code: "EPIPE",
+                    }),
+                  );
+                stdin.once("error", onError);
+                stdin.once("close", onClose);
+                let needsDrain = false;
+                try {
+                  needsDrain = !stdin.write(slice, (error) => {
+                    if (error) fail(error);
+                    else if (!needsDrain) succeed();
+                  });
+                } catch (error) {
+                  fail(error);
+                  return;
+                }
+                if (needsDrain) stdin.once("drain", onDrain);
+              });
+            try {
+              for (;;) {
+                if (cancelled || finished) break;
+                const nextPromise = iterator.next();
+                nextPromise.catch(() => undefined);
+                const step = await Promise.race([
+                  nextPromise,
+                  inputCancelSignal.then(() => cancelledToken),
+                ]);
+                if (step === cancelledToken || cancelled || finished) break;
+                const result = step as IteratorResult<Uint8Array>;
+                if (result.done) {
+                  inputFinished = true;
+                  break;
+                }
+                const chunk: unknown = result.value;
+                if (!(chunk instanceof Uint8Array)) {
+                  throw new TypeError("stdin chunks must be Uint8Array");
+                }
+                let offset = 0;
+                while (offset < chunk.length) {
+                  if (cancelled || finished) break;
+                  const slice = chunk.subarray(
+                    offset,
+                    Math.min(offset + 65536, chunk.length),
+                  );
+                  await writeChunk(slice);
+                  offset += slice.length;
+                }
+                if (cancelled || finished) break;
+              }
+              if (inputFinished && !cancelled && !finished) {
+                stdin.end();
+              }
+            } catch (error) {
+              inputError ??= error;
+            } finally {
+              if (inputError !== undefined || cancelled || finished) {
+                try {
+                  stdin.destroy();
+                } catch {
+                  // Outcome already decided; teardown must not mask it.
+                }
+              }
+              try {
+                const returned = iterator.return?.();
+                returned?.catch(() => undefined);
+              } catch {
+                // Iterator already settled.
+              }
+            }
+          })();
+
     try {
       const { code, signal } = await new Promise<{
         code: number | null;
@@ -1130,6 +1481,12 @@ export class GitRunner {
             return;
           }
           finished = true;
+          notifyInputCancel();
+          try {
+            child.stdin?.destroy();
+          } catch {
+            // Already settled; stdin teardown must never mask the outcome.
+          }
           clearTimeout(timer);
           clearForceSettle();
           child.stdout?.removeAllListeners();
@@ -1174,6 +1531,15 @@ export class GitRunner {
       clearTimeout(timer);
       clearForceSettle();
 
+      if (writerDone !== undefined) {
+        try {
+          child.stdin?.destroy();
+        } catch {
+          // Already settled; writer teardown must not mask the outcome.
+        }
+        await writerDone;
+      }
+
       if (exceeded) {
         throw new ChangeImpactError(
           "E_LIMIT_EXCEEDED",
@@ -1185,6 +1551,20 @@ export class GitRunner {
           "E_GIT_TIMEOUT",
           `Git command exceeded the ${this.config.commandTimeoutMs} ms timeout.`,
         );
+      }
+      if (input !== undefined) {
+        if (inputError !== undefined) {
+          throw new ChangeImpactError(
+            "E_GIT",
+            `Git stdin streaming failed: ${sanitizeErrorText(errorMessage(inputError), this.root)}`,
+          );
+        }
+        if (!inputFinished) {
+          throw new ChangeImpactError(
+            "E_GIT",
+            "Git stdin did not finish feeding the child process.",
+          );
+        }
       }
       if (code === null || !allowedExitCodes.includes(code)) {
         const detail = sanitizeErrorText(
@@ -1210,6 +1590,14 @@ export class GitRunner {
       finished = true;
       clearTimeout(timer);
       clearForceSettle();
+      if (writerDone !== undefined) {
+        try {
+          child.stdin?.destroy();
+        } catch {
+          // Already settled; writer teardown must not mask the outcome.
+        }
+        await writerDone;
+      }
       if (error instanceof ChangeImpactError) {
         throw error;
       }
