@@ -1,4 +1,5 @@
 export * from "./exec.js";
+export * from "./patch-feed.js";
 export * from "./preflight.js";
 export * from "./porcelain.js";
 export * from "./raw-diff.js";
