@@ -35,7 +35,7 @@ const FileChangeSchema = z.strictObject({
   newOid: z.string().regex(HEX40).optional(),
   oldMode: z.enum(GIT_MODES).optional(),
   newMode: z.enum(GIT_MODES).optional(),
-  modeChanged: z.boolean().optional(),
+  modeChanged: z.boolean(),
   similarity: z.number().min(0).max(100).optional(),
   copySource: RawPathSchema.optional(),
   binary: z.boolean(),

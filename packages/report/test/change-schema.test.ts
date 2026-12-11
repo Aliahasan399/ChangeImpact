@@ -105,6 +105,12 @@ describe("change-report@1.0", () => {
     expect(ChangeReportSchema.safeParse(report).success).toBe(false);
   });
 
+  it("requires modeChanged on every file change (ADR-030 §25)", () => {
+    const report = clone(validReport());
+    delete (report.files[0] as Record<string, unknown>).modeChanged;
+    expect(ChangeReportSchema.safeParse(report).success).toBe(false);
+  });
+
   it("validates RawPath fields", () => {
     const report = clone(validReport());
     report.files[0]!.newPath!.rawDigest = "not-a-digest";

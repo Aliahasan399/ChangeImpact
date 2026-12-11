@@ -291,7 +291,8 @@ export interface FileChange {
   newOid?: string;
   oldMode?: GitMode;
   newMode?: GitMode;
-  modeChanged?: boolean;
+  /** ADR-030 §25: always present on assembled changes. */
+  modeChanged: boolean;
   similarity?: number;
   copySource?: RawPath;
   binary: boolean;
@@ -305,6 +306,11 @@ export interface GitChangeSetStats {
   modified: number;
   renamed: number;
   copied: number;
+  typeChanged: number;
+  modeOnly: number;
+  unsupported: number;
+  /** Records actually fed to patch generation (binary ≤ fed). */
+  fed: number;
   binary: number;
   hunks: number;
   unmappedLineRanges: number;

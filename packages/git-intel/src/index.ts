@@ -1,4 +1,5 @@
 export * from "./exec.js";
+export * from "./assemble.js";
 export * from "./patch-feed.js";
 export * from "./patch.js";
 export * from "./preflight.js";
