@@ -92,14 +92,40 @@ jobs:
           node-version: 24
           cache: pnpm
 
-      - name: Verify Git version and ABI
+      - name: Verify Git version and ABI (Linux)
+        if: runner.os == 'Linux'
         shell: bash
+        env:
+          VERIFY_PLATFORM: ${{ matrix.verify-platform }}
+          VERIFY_MIN: ${{ matrix.verify-min }}
+          VERIFY_LONG: ${{ matrix.verify-long }}
+          VERIFY_SIZE_T: ${{ matrix.verify-size_t }}
+          VERIFY_EXACT: ${{ matrix.verify-exact }}
         run: |
           set -euo pipefail
-          which git || which git.exe || true
+          which git || true
           git --version
           git version --build-options
-          node scripts/ci/verify-git.mjs "${{ matrix.verify-platform }}" "${{ matrix.verify-min }}" "${{ matrix.verify-long }}" "${{ matrix.verify-size_t }}" "${{ matrix.verify-exact }}"
+          node scripts/ci/verify-git.mjs "$VERIFY_PLATFORM" "$VERIFY_MIN" "$VERIFY_LONG" "$VERIFY_SIZE_T" "${VERIFY_EXACT:-}"
+
+      # Windows must verify through the default PowerShell PATH: Git Bash
+      # rewrites its internal PATH (/ucrt64/bin) ahead of the Windows PATH
+      # prepend, which would resolve the runner's preinstalled Git instead
+      # of the pinned MinGit.
+      - name: Verify Git version and ABI (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          VERIFY_PLATFORM: ${{ matrix.verify-platform }}
+          VERIFY_MIN: ${{ matrix.verify-min }}
+          VERIFY_LONG: ${{ matrix.verify-long }}
+          VERIFY_SIZE_T: ${{ matrix.verify-size_t }}
+          VERIFY_EXACT: ${{ matrix.verify-exact }}
+        run: |
+          where.exe git
+          git --version
+          git version --build-options
+          node scripts/ci/verify-git.mjs $env:VERIFY_PLATFORM $env:VERIFY_MIN $env:VERIFY_LONG $env:VERIFY_SIZE_T $env:VERIFY_EXACT
 
       - name: Install
         run: pnpm install --frozen-lockfile
