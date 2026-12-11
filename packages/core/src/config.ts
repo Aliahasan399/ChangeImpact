@@ -45,6 +45,10 @@ export const GitConfigSchema = z.strictObject({
   maxHunks: z.number().int().min(1).max(500_000).default(50_000),
   maxHunkLines: z.number().int().min(1).max(1_000_000).default(100_000),
   maxBlobBytes: z.number().int().min(1).max(1024 * MiB).default(2 * MiB),
+  // ADR-030 §12 aggregate hard-failure budget (512 MiB default, 4 GiB hard
+  // maximum). Excluded from EffectiveLimits/analysisId (ADR-025): exceeding
+  // it fails the run, it never changes a successful report's contents.
+  maxTotalBlobBytes: z.number().int().min(1).max(4 * 1024 * MiB).default(512 * MiB),
   maxSymbolMatchesPerHunk: z.number().int().min(1).max(256).default(16),
   maxRenameCandidates: z.number().int().min(1).max(64).default(8),
   renameThreshold: z.number().int().min(1).max(100).default(50),
