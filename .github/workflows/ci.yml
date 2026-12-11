@@ -77,7 +77,9 @@ jobs:
           if ($actual -ne $env:MINGIT_SHA256) { throw "MinGit SHA-256 mismatch: $actual" }
           $dest = Join-Path $env:RUNNER_TEMP 'mingit-2.55.0'
           Expand-Archive -Path $zip -DestinationPath $dest -Force
-          (Join-Path $dest 'cmd') | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding ascii
+          # Prepend explicitly: GITHUB_PATH appends do not outrank the runner's
+          # preinstalled Git directory on Windows.
+          "PATH=$(Join-Path $dest 'cmd');$env:PATH" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4

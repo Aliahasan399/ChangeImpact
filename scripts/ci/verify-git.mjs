@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+/* global process, console */
 /**
  * CI Git environment gate (ADR-030 §2/§29): verify the `git` resolved from
  * PATH satisfies the platform version floor and ABI expectations.
@@ -51,7 +52,7 @@ const compare = (a, b) => {
 if (compare(actual, minimum) < 0) {
   fail(`Git ${actual.join(".")} is below required floor ${minVersion}`);
 }
-if (exactVersion !== undefined) {
+if (exactVersion) {
   const exact = exactVersion.split(".").map(Number);
   if (compare(actual, exact) !== 0) {
     fail(`Git ${actual.join(".")} does not equal required exact version ${exactVersion}`);
