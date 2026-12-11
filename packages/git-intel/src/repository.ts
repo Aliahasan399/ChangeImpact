@@ -38,7 +38,11 @@ import {
   type GitRunnerOptions,
 } from "./exec.js";
 import { parsePorcelainStatus, type PorcelainParseResult } from "./porcelain.js";
-import { parseRawDiff, type RawDiffParseResult } from "./raw-diff.js";
+import {
+  parseRawDiff,
+  type RawDiffParseResult,
+  type RawDiffSpan,
+} from "./raw-diff.js";
 import { rawPathFromBytes } from "./raw-path.js";
 
 // The OID validator lives in exec.ts; this alias keeps call sites readable.
@@ -143,6 +147,10 @@ export interface RawDiffRetrieval {
   readonly baseOid: string;
   readonly headOid: string;
   readonly comparison: "direct";
+  /** Original raw-diff bytes; present only when spans were retained. */
+  readonly bytes?: Buffer;
+  /** Byte spans parallel to `records`; present only when spans were retained. */
+  readonly spans?: readonly RawDiffSpan[];
 }
 
 export interface WorktreeDiffRetrieval {
@@ -482,13 +490,16 @@ static async open(root: string, options: GitRunnerOptions = {}): Promise<GitRepo
     baseOid: string,
     headOid: string,
     config: GitConfig,
+    options?: { readonly retainSpans?: boolean },
   ): Promise<RawDiffRetrieval> {
     const base = checkedOid(baseOid);
     const head = checkedOid(headOid);
     const result = await this.runner.run(rawDiffCommitArgs(base, head, config));
+    const retainSpans = options?.retainSpans === true;
     const parsed = parseRawDiff(result.stdout, {
       maxRecords: config.maxChangedFiles,
       maxPathBytes: config.rawPathBytes,
+      ...(retainSpans ? { retainSpans: true } : {}),
     });
     const unmerged = parsed.records.find((record) => record.kind === "unmerged");
     if (unmerged !== undefined) {
@@ -503,6 +514,9 @@ static async open(root: string, options: GitRunnerOptions = {}): Promise<GitRepo
       baseOid: base,
       headOid: head,
       comparison: "direct",
+      ...(retainSpans
+        ? { bytes: result.stdout, spans: parsed.spans as readonly RawDiffSpan[] }
+        : {}),
     };
   }
 

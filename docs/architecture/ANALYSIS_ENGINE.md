@@ -184,6 +184,8 @@ These are labeled in `certainty` and, where applicable, `gaps`.
 
 ## 7. Change analysis (Phase 2 design; see ADR-023–ADR-030)
 
+**Implementation status (Stage 3 + Stage 4):** the commit-to-commit path is implemented end-to-end. `@changeimpact/engine` exposes `runChangeAnalysis({ root, base, head, comparison?, gitConfig?, scanConfig?, gitExecutable? })`, which validates config (Git + scan schemas, incl. `maxTotalBlobBytes`), opens the repository through git-intel, resolves the effective base (direct or three-dot merge-base via `selectEffectiveBase`), builds base/head commit snapshots (ADR-025 `snapshotId`), obtains span-retaining raw diff (T1), classifies and preflights (T5/T3), enforces per-side and aggregate blob budgets (T4/T5), streams the bounded `diff-pairs` patch feed through the shared settlement core (T0/T5), parses and bijectively validates patch sections (T6), assembles the canonical `GitChangeSet` (T7/§25–§27), and composes `analysisId` from exactly the ADR-025 inputs (git-config hash over comparison/thresholds/copies/exclude; effective-limits hash over the five content-affecting limits; analyzer/git-intel versions; recorded Git version; report schema `1.0`). Any stage failure propagates its typed error with no partial result; expected incompleteness is represented as gaps. Changed-symbol mapping (§7.5), worktree capture (Stage 5), and virtual scanning (Stage 6) remain future milestones and are not performed by this entry point.
+
 ### 7.1 Git invocation
 
 Git access belongs solely to `@changeimpact/git-intel`. The runner builds argv in three explicit layers (ADR-024):
