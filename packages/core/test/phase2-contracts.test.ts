@@ -42,6 +42,7 @@ describe("Phase 2 Git configuration", () => {
     expect(config.maxHunks).toBe(50_000);
     expect(config.maxHunkLines).toBe(100_000);
     expect(config.maxBlobBytes).toBe(2 * 1024 * 1024);
+    expect(config.maxTotalBlobBytes).toBe(512 * 1024 * 1024);
     expect(config.maxSymbolMatchesPerHunk).toBe(16);
     expect(config.maxRenameCandidates).toBe(8);
     expect(config.renameThreshold).toBe(50);
@@ -55,6 +56,9 @@ describe("Phase 2 Git configuration", () => {
     expect(() => GitConfigSchema.parse({ commandTimeoutMs: 300_001 })).toThrow();
     expect(() => GitConfigSchema.parse({ renameThreshold: 101 })).toThrow();
     expect(() => GitConfigSchema.parse({ rawPathBytes: 8_193 })).toThrow();
+    expect(() => GitConfigSchema.parse({ maxTotalBlobBytes: 4 * 1024 * 1024 * 1024 + 1 })).toThrow();
+    expect(() => GitConfigSchema.parse({ maxTotalBlobBytes: 0 })).toThrow();
+    expect(() => GitConfigSchema.parse({ maxTotalBlobBytes: 1.5 })).toThrow();
     expect(() => GitConfigSchema.parse({ unexpected: true })).toThrow();
   });
 
@@ -69,6 +73,46 @@ describe("Phase 2 Git configuration", () => {
     expect(config.includeUntracked).toBe(true);
     expect(config.detectCopies).toBe(true);
     expect(config.renameThreshold).toBe(25);
+  });
+
+  it("accepts maxTotalBlobBytes boundary values and normalizes overrides", () => {
+    expect(resolveGitConfig({ maxTotalBlobBytes: 1 }).maxTotalBlobBytes).toBe(1);
+    expect(resolveGitConfig({ maxTotalBlobBytes: 4 * 1024 * 1024 * 1024 }).maxTotalBlobBytes).toBe(
+      4 * 1024 * 1024 * 1024,
+    );
+    expect(resolveGitConfig({ maxTotalBlobBytes: 123 }).maxTotalBlobBytes).toBe(123);
+    // Existing configurations without the field keep working via the default.
+    expect(resolveGitConfig({}).maxTotalBlobBytes).toBe(512 * 1024 * 1024);
+  });
+
+  it("excludes maxTotalBlobBytes from effective-limits and analysis identity (ADR-025/030)", () => {
+    const effectiveOf = (config: ReturnType<typeof resolveGitConfig>) =>
+      effectiveLimitsHash({
+        maxFileBytes: 2 * 1024 * 1024,
+        maxBlobBytes: config.maxBlobBytes,
+        maxGaps: 500,
+        maxSymbolMatchesPerHunk: config.maxSymbolMatchesPerHunk,
+        maxRenameCandidates: config.maxRenameCandidates,
+      });
+    const small = resolveGitConfig({ maxTotalBlobBytes: 1024 });
+    const large = resolveGitConfig({ maxTotalBlobBytes: 4 * 1024 * 1024 * 1024 });
+    expect(effectiveOf(small)).toBe(effectiveOf(large));
+    const base = {
+      baseSnapshotId: "b".repeat(64),
+      headSnapshotId: "h".repeat(64),
+      gitConfigHash: gitConfigHash({ comparison: "merge-base" }),
+      analyzerVersion: "0.1.0",
+      gitIntelVersion: "0.1.0",
+      gitVersion: "git version 2.55.0",
+      reportSchemaVersion: "1.0",
+    };
+    expect(analysisId({ ...base, effectiveLimitsHash: effectiveOf(small) })).toBe(
+      analysisId({ ...base, effectiveLimitsHash: effectiveOf(large) }),
+    );
+    // Sanity: a content-affecting limit change DOES move identity.
+    expect(
+      effectiveLimitsHash({ maxBlobBytes: small.maxBlobBytes }),
+    ).not.toBe(effectiveLimitsHash({ maxBlobBytes: large.maxBlobBytes + 1 }));
   });
 });
 
