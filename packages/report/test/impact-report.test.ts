@@ -153,6 +153,20 @@ describe("buildImpactReport", () => {
     );
   });
 
+  it("rejects report paths that escape the repository", () => {
+    const escaping = impactResult();
+    escaping.findings[0] = { ...escaping.findings[0]!, targetPath: "../outside.ts" };
+    expect(() => buildImpactReport(input({ impact: escaping }))).toThrow(
+      expect.objectContaining({ code: "E_PATH_ESCAPE" }),
+    );
+
+    const absolute = impactResult();
+    absolute.evidence[0] = { ...absolute.evidence[0]!, filePath: "/etc/passwd" };
+    expect(() => buildImpactReport(input({ impact: absolute }))).toThrow(
+      expect.objectContaining({ code: "E_PATH_ESCAPE" }),
+    );
+  });
+
   it("rejects mismatched repository or snapshot identities", () => {
     const good = input();
     expect(() =>

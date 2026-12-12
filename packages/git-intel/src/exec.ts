@@ -304,6 +304,15 @@ export function catFileBatchCheckArgs(): string[] {
   return ["cat-file", "--batch-check"];
 }
 
+/**
+ * Batched blob-content transport (M3-4 performance): one `cat-file --batch`
+ * process streams many blob contents for the stdin-fed OID list, replacing
+ * per-blob process spawns during virtual snapshot materialization.
+ */
+export function catFileBatchArgs(): string[] {
+  return ["cat-file", "--batch"];
+}
+
 export function statusArgs(includeUntracked: boolean): string[] {
   return [
     "status",
@@ -462,6 +471,7 @@ function assertAllowedArgs(args: readonly string[]): void {
   if (command === "version" && exact("version")) return;
   if (command === "version" && exact("version", "--build-options")) return;
   if (command === "cat-file" && exact("cat-file", "--batch-check")) return;
+  if (command === "cat-file" && exact("cat-file", "--batch")) return;
   if (command === "hash-object" && args.length === 3 && args[1] === "--") {
     // Pathspec validation happens here (fail-closed): unsafe paths are
     // simply not an allowed shape, matching the allowlist's E_USAGE contract.

@@ -13,7 +13,7 @@ ChangeImpact is a local-first, evidence-based change impact analysis tool for Ja
 **Phase 0 — Research and architecture: complete.**  
 **Phase 1 — Repository intelligence: implemented as a local CLI, with deterministic graph-summary JSON.**  
 **Phase 2 — Git intelligence: implemented.** Hardened Git execution (ADR-030 floors/ABI), snapshots and ADR-025 identity, span-retaining diff/patch pipeline, working-tree capture with consistency retries, virtual scanning of snapshot blobs, deterministic changed-symbol mapping, strict `change-report@1.0`, and the `changes` CLI (`changeimpact changes <path> --base <ref> [--head <ref>|--worktree] --format json|text`) with Fixture Repo C golden coverage.**\
-**Phase 3 in progress:** deterministic reverse impact traversal (M3-1/M3-2) plus strict `impact-report@1.0` and the `analyze` CLI (`changeimpact analyze <path> --base <ref> [--head <ref>|--worktree] --format json|text`) are implemented (M3-3); Fixture Repo D benchmark/golden closure follows in M3-4.**\
+**Phase 3 — Dependency and impact engine: implemented.** Deterministic reverse impact traversal, strict `impact-report@1.0`, and the `analyze` CLI (`changeimpact analyze <path> --base <ref> [--head <ref>|--worktree] --format json|text`), with Fixture Repo D golden coverage and tracked benchmarks (`docs/PERFORMANCE.md`: 1k files in ~8s local).**\
 Test recommendations, risk scoring, AI, API, database, queue, and dashboard are not implemented (Phase 4+).
 
 ## Phase 1 usage

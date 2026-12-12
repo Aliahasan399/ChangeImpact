@@ -17,7 +17,8 @@
     "pretest:integration": "pnpm build",
     "test:integration": "vitest run test/integration",
     "test:coverage": "vitest run --coverage",
-    "scan": "node apps/cli/dist/index.js scan"
+    "scan": "node apps/cli/dist/index.js scan",
+    "bench:impact": "node scripts/bench/impact-bench.mjs"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

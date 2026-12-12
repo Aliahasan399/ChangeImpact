@@ -221,6 +221,9 @@ describe.skipIf(!available)("Git repository and snapshot resolution", () => {
     expect(entries.map((entry) => entry.path.display)).toEqual(["a.txt", "dir/b.ts"]);
     expect(entries.every((entry) => entry.mode === "file")).toBe(true);
 
+    // `ls-tree --long` pads the size column; entry sizes must be real.
+    expect(entries.map((entry) => entry.size)).toEqual([6, 20]);
+
     const blobOid = (entries[0]?.blobOid) as string;
     expect(blobOid).toMatch(/^[a-f0-9]{40}$/u);
     expect(await repository.readBlobMetadata(blobOid)).toEqual({ type: "blob", size: 6 });
@@ -228,6 +231,49 @@ describe.skipIf(!available)("Git repository and snapshot resolution", () => {
 
     await expect(
       repository.readBlob(blobOid, resolveGitConfig({ maxBlobBytes: 2 })),
+    ).rejects.toMatchObject({ code: "E_LIMIT_EXCEEDED" });
+  });
+
+  it("reads many blobs through one batched transport with verification", async () => {
+    const root = await fixture({
+      files: {
+        "a.txt": "hello\n",
+        "empty.txt": "",
+        "dir/b.ts": "export const x = 1;\n",
+        "dir/c.ts": "export const x = 1;\n",
+      },
+    });
+    const repository = await GitRepository.open(root);
+    const config = resolveGitConfig();
+    const commit = await repository.resolveCommit("HEAD");
+    const entries = await repository.readTree(await repository.resolveTree(commit), config);
+    const byDisplay = new Map(entries.map((e) => [e.path.display, e]));
+    const requests = entries.map((e) => ({
+      oid: e.blobOid as string,
+      size: e.size,
+    }));
+
+    const contents = await repository.readBlobContents(requests, config);
+    expect(contents.get(byDisplay.get("a.txt")!.blobOid as string)?.toString("utf8")).toBe("hello\n");
+    expect(contents.get(byDisplay.get("empty.txt")!.blobOid as string)?.length).toBe(0);
+    // Identical contents share one OID and one map entry.
+    expect(contents.get(byDisplay.get("dir/b.ts")!.blobOid as string)).toEqual(
+      contents.get(byDisplay.get("dir/c.ts")!.blobOid as string),
+    );
+    expect(contents.size).toBe(3);
+
+    await expect(repository.readBlobContents([], config)).resolves.toEqual(new Map());
+    await expect(
+      repository.readBlobContents([{ oid: "0".repeat(40), size: 3 }], config),
+    ).rejects.toMatchObject({ code: "E_GIT_UNSUPPORTED" });
+    await expect(
+      repository.readBlobContents(
+        [{ oid: byDisplay.get("a.txt")!.blobOid as string, size: 999 }],
+        config,
+      ),
+    ).rejects.toMatchObject({ code: "E_GIT" });
+    await expect(
+      repository.readBlobContents(requests, resolveGitConfig({ maxBlobBytes: 2 })),
     ).rejects.toMatchObject({ code: "E_LIMIT_EXCEEDED" });
   });
 

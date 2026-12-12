@@ -19,6 +19,7 @@ import {
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import {
+  catFileBatchArgs,
   catFileBlobArgs,
   catFileSizeArgs,
   catFileTypeArgs,
@@ -417,7 +418,10 @@ static async open(root: string, options: GitRunnerOptions = {}): Promise<GitRepo
       }
       const header = record.slice(0, tab);
       const rawPath = Buffer.from(record.slice(tab + 1), "latin1");
-      const fields = header.split(" ");
+      // `ls-tree --long` right-aligns the size column with spaces, so
+      // fields must split on whitespace runs (a bare " " split yields
+      // empty fields and silently zeroes every blob size).
+      const fields = header.trim().split(/\s+/u);
       if (fields.length < 3) {
         throw new ChangeImpactError("E_REPO_INVALID", "Malformed ls-tree header.");
       }
@@ -482,6 +486,110 @@ static async open(root: string, options: GitRunnerOptions = {}): Promise<GitRepo
       );
     }
     return result.stdout;
+  }
+
+  /**
+   * Batched blob contents (M3-4): one streamed `cat-file --batch` process
+   * per chunk replaces per-blob spawns. Requests are deduped by OID
+   * (first-appearance order); every expected size must be a safe integer
+   * ≤ `maxBlobBytes` (callers sentinel-filter oversize entries first).
+   * Responses are identity-matched by OID, exact byte size, and the LF
+   * terminator; chunking keeps each response under the runner output cap.
+   */
+  async readBlobContents(
+    requests: readonly { readonly oid: string; readonly size: number }[],
+    config: GitConfig,
+  ): Promise<Map<string, Buffer>> {
+    const distinct = new Map<string, number>();
+    for (const request of requests) {
+      const oid = checkedOid(request.oid);
+      if (!Number.isSafeInteger(request.size) || request.size < 0) {
+        throw new ChangeImpactError("E_USAGE", "Invalid expected blob size for batch read.");
+      }
+      if (request.size > config.maxBlobBytes) {
+        throw new ChangeImpactError(
+          "E_LIMIT_EXCEEDED",
+          `Blob ${oid} size ${request.size} exceeds the configured cap of ${String(config.maxBlobBytes)} bytes.`,
+        );
+      }
+      const existing = distinct.get(oid);
+      if (existing !== undefined && existing !== request.size) {
+        throw new ChangeImpactError("E_GIT", `Conflicting expected sizes for blob ${oid}.`);
+      }
+      distinct.set(oid, request.size);
+    }
+    const contents = new Map<string, Buffer>();
+    if (distinct.size === 0) return contents;
+
+    const maxBatch = 256;
+    const budget = Math.min(
+      32 * 1024 * 1024,
+      config.maxOutputBytes - maxBatch * 128 - 4096,
+    );
+    let batch: [string, number][] = [];
+    let batchBytes = 0;
+    const flush = async (): Promise<void> => {
+      if (batch.length === 0) return;
+      await this.readBlobBatch(batch, contents);
+      batch = [];
+      batchBytes = 0;
+    };
+    for (const entry of distinct) {
+      if (batch.length > 0 && (batch.length >= maxBatch || batchBytes + entry[1] > budget)) {
+        await flush();
+      }
+      batch.push(entry);
+      batchBytes += entry[1];
+    }
+    await flush();
+    return contents;
+  }
+
+  private async readBlobBatch(
+    batch: readonly [string, number][],
+    out: Map<string, Buffer>,
+  ): Promise<void> {
+    async function* queries(): AsyncIterable<Uint8Array> {
+      for (const [oid] of batch) {
+        yield Buffer.from(`${oid}\n`, "ascii");
+      }
+    }
+    const totalBytes = batch.reduce((sum, [, size]) => sum + size, 0);
+    const cap = totalBytes + batch.length * 128 + 4096;
+    const result = await this.runner.runWithStdin(catFileBatchArgs(), queries(), cap);
+    const buf = result.stdout;
+    let offset = 0;
+    for (const [oid, expectedSize] of batch) {
+      const newline = buf.indexOf(0x0a, offset);
+      if (newline < 0) {
+        throw new ChangeImpactError("E_GIT", "Truncated cat-file --batch response.");
+      }
+      const header = buf.subarray(offset, newline).toString("ascii");
+      offset = newline + 1;
+      if (header === `${oid} missing`) {
+        throw new ChangeImpactError("E_GIT_UNSUPPORTED", `Object is missing: ${oid}`, { oid });
+      }
+      const match = /^([0-9a-f]{40}) blob (0|[1-9][0-9]*)$/u.exec(header);
+      if (match === null || match[1] !== oid) {
+        throw new ChangeImpactError("E_GIT", "Malformed or mis-identified cat-file --batch response.");
+      }
+      const sizeToken = match[2] as string;
+      if (sizeToken.length > 16 || Number(sizeToken) !== expectedSize) {
+        throw new ChangeImpactError("E_GIT", `cat-file --batch size mismatch for blob ${oid}.`);
+      }
+      if (offset + expectedSize > buf.length) {
+        throw new ChangeImpactError("E_GIT", "Truncated cat-file --batch blob content.");
+      }
+      out.set(oid, Buffer.from(buf.subarray(offset, offset + expectedSize)));
+      offset += expectedSize;
+      if (buf[offset] !== 0x0a) {
+        throw new ChangeImpactError("E_GIT", "Missing LF terminator in cat-file --batch response.");
+      }
+      offset += 1;
+    }
+    if (offset !== buf.length) {
+      throw new ChangeImpactError("E_GIT", "Extra bytes in cat-file --batch response.");
+    }
   }
 
   /** Git blob OID of a worktree file, computed without writing objects. */
