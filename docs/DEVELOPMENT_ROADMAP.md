@@ -273,7 +273,7 @@ Produce the first real blast-radius report: direct/transitive findings, evidence
 ### Objectives
 Turn findings into actionable priorities: which tests to run, what is untested, and why a finding is risky. Risk scoring is introduced here and remains provisional.
 
-**Status: in progress (P4-0 design merged under ADR-031).** Test discovery/mapping, coverage ingestion (Istanbul/V8, aggregate-honest Tier 3), per-finding `risk-model/0.1` with decided §11.4 calibration (validation in P4-5), Markdown report + `--fail-on` CLI, and Fixture Repo E closure follow in P4-1…P4-5.
+**Status: in progress.** P4-0 design (ADR-031) and P4-1 test discovery/mapping (Tiers 1/2/4, recommendations, test gaps; bounded git-intel history) are implemented. Coverage ingestion (P4-2), per-finding `risk-model/0.1` (P4-3), Markdown/CLI (P4-4), and Fixture Repo E closure (P4-5) remain.
 
 ### Deliverables
 1. Test discovery hardening and test-to-code mapping tiers.

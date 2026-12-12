@@ -313,6 +313,31 @@ export function catFileBatchArgs(): string[] {
   return ["cat-file", "--batch"];
 }
 
+/** Is-shallow probe for bounded history (ADR-031 R7). */
+export function revParseShallowArgs(): string[] {
+  return ["rev-parse", "--is-shallow-repository"];
+}
+
+/**
+ * Bounded commit-history transport (ADR-031 R7): record-separator-framed
+ * `%H` headers plus `-z` raw records, newest-first topo order, validated
+ * `-n` bound, pinned head OID, trailing `--`.
+ */
+export function logHistoryArgs(maxCommits: number, headOid: string): string[] {
+  return [
+    "log",
+    "--format=%x1e%H",
+    "--raw",
+    "-z",
+    "--no-abbrev",
+    "--topo-order",
+    "-n",
+    String(maxCommits),
+    validateOid(headOid),
+    "--",
+  ];
+}
+
 export function statusArgs(includeUntracked: boolean): string[] {
   return [
     "status",
@@ -472,6 +497,22 @@ function assertAllowedArgs(args: readonly string[]): void {
   if (command === "version" && exact("version", "--build-options")) return;
   if (command === "cat-file" && exact("cat-file", "--batch-check")) return;
   if (command === "cat-file" && exact("cat-file", "--batch")) return;
+  if (command === "rev-parse" && exact("rev-parse", "--is-shallow-repository")) return;
+  if (
+    command === "log" &&
+    args.length === 10 &&
+    args[1] === "--format=%x1e%H" &&
+    args[2] === "--raw" &&
+    args[3] === "-z" &&
+    args[4] === "--no-abbrev" &&
+    args[5] === "--topo-order" &&
+    args[6] === "-n" &&
+    /^[0-9]{1,4}$/u.test(args[7] as string) &&
+    /^[0-9a-f]{40}$/u.test(args[8] as string) &&
+    args[9] === "--"
+  ) {
+    return;
+  }
   if (command === "hash-object" && args.length === 3 && args[1] === "--") {
     // Pathspec validation happens here (fail-closed): unsafe paths are
     // simply not an allowed shape, matching the allowlist's E_USAGE contract.

@@ -7,6 +7,8 @@ import {
   toPosixPath,
   treeDigest,
   type AnalysisGap,
+  type CommitHistory,
+  type CommitHistoryEntry,
   type ComparisonMode,
   type ErrorCode,
   type GitConfig,
@@ -21,6 +23,8 @@ import path from "node:path";
 import {
   catFileBatchArgs,
   catFileBlobArgs,
+  logHistoryArgs,
+  revParseShallowArgs,
   catFileSizeArgs,
   catFileTypeArgs,
   hashObjectArgs,
@@ -56,6 +60,66 @@ function checkedOid(value: string): string {
 
 function compareBase64Bytes(left: string, right: string): number {
   return Buffer.compare(Buffer.from(left, "base64"), Buffer.from(right, "base64"));
+}
+
+const HISTORY_RS = 0x1e;
+const OID_HEADER = /^[0-9a-f]{40}$/u;
+
+/**
+ * Parse `--format=%x1e%H --raw -z` output: RS-separated segments of
+ * `<oid>\0\n<raw records>`. Records are parsed count-based by the raw-diff
+ * parser; rename/copy contribute both paths. Any framing mismatch is
+ * `E_GIT` (no partial history).
+ */
+function parseCommitHistory(stdout: Buffer, maxPathBytes: number): CommitHistoryEntry[] {
+  if (stdout.length === 0 || stdout[0] !== HISTORY_RS) {
+    throw new ChangeImpactError("E_GIT", "Malformed commit history framing.");
+  }
+  const segments: Buffer[] = [];
+  let start = 1;
+  for (let i = 1; i < stdout.length; i += 1) {
+    if (stdout[i] === HISTORY_RS) {
+      segments.push(stdout.subarray(start, i));
+      start = i + 1;
+    }
+  }
+  segments.push(stdout.subarray(start));
+
+  const commits: CommitHistoryEntry[] = [];
+  for (const segment of segments) {
+    const nul = segment.indexOf(0);
+    if (nul !== 40) {
+      throw new ChangeImpactError("E_GIT", "Malformed commit history header.");
+    }
+    const oid = segment.subarray(0, nul).toString("ascii");
+    if (!OID_HEADER.test(oid)) {
+      throw new ChangeImpactError("E_GIT", "Malformed commit history OID.");
+    }
+    let rest = segment.subarray(nul + 1);
+    if (rest.length > 0 && rest[0] === 0x0a) {
+      rest = rest.subarray(1);
+    }
+    const parsed = parseRawDiff(rest, { maxRecords: 250_000, maxPathBytes });
+    if (parsed.incomplete) {
+      throw new ChangeImpactError("E_GIT", "Incomplete raw records in commit history.");
+    }
+    const paths: RawPath[] = [];
+    const seenPaths = new Set<string>();
+    for (const record of parsed.records) {
+      const sides =
+        record.kind === "rename" || record.kind === "copy"
+          ? [record.oldPath, record.newPath]
+          : [record.path];
+      for (const side of sides) {
+        if (!seenPaths.has(side.rawBase64)) {
+          seenPaths.add(side.rawBase64);
+          paths.push(side);
+        }
+      }
+    }
+    commits.push({ oid, paths });
+  }
+  return commits;
 }
 
 export function normalizeGitVersion(raw: string): string {
@@ -590,6 +654,39 @@ static async open(root: string, options: GitRunnerOptions = {}): Promise<GitRepo
     if (offset !== buf.length) {
       throw new ChangeImpactError("E_GIT", "Extra bytes in cat-file --batch response.");
     }
+  }
+
+  /**
+   * Bounded commit history (ADR-031 R7): newest-first (topo order) commit
+   * path lists from the explicitly pinned head OID. Framing is
+   * RS-separated `%H` headers with count-based `-z` raw records parsed by
+   * the raw-diff parser into RawPath values — never line-split names.
+   * Residual: a filename containing the 0x1e separator byte would break
+   * segment framing and fail typed `E_GIT` (documented limitation).
+   * Merge commits contribute no paths under default log diff reporting.
+   */
+  async readCommitHistory(
+    headOid: string,
+    config: GitConfig,
+    maxCommits = 200,
+  ): Promise<CommitHistory> {
+    const head = checkedOid(headOid);
+    if (!Number.isSafeInteger(maxCommits) || maxCommits < 1 || maxCommits > 1000) {
+      throw new ChangeImpactError("E_USAGE", "Invalid maxCommits bound for commit history.");
+    }
+    const shallowText = (await this.runner.run(revParseShallowArgs())).text.trim();
+    if (shallowText !== "true" && shallowText !== "false") {
+      throw new ChangeImpactError("E_GIT", "Malformed --is-shallow-repository response.");
+    }
+    const result = await this.runner.run(logHistoryArgs(maxCommits, head));
+    const commits = parseCommitHistory(result.stdout, config.rawPathBytes);
+    if (commits.length === 0) {
+      throw new ChangeImpactError("E_GIT", "Empty commit history for a pinned head OID.");
+    }
+    if (commits.length > maxCommits) {
+      throw new ChangeImpactError("E_GIT", "Commit history exceeded the requested window.");
+    }
+    return { commits, shallow: shallowText === "true" };
   }
 
   /** Git blob OID of a worktree file, computed without writing objects. */

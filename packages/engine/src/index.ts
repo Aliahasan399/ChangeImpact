@@ -29,6 +29,13 @@ export {
   traverseImpact,
   type ImpactOptions,
 } from "./impact.js";
+export {
+  computePathChurn,
+  computeTestIntelligence,
+  discoverTests,
+  tier2CandidatePaths,
+  type TestIntelligenceOptions,
+} from "./test-intelligence.js";
 
 export interface RunScanOptions extends ScanConfigInput {
   root: string;

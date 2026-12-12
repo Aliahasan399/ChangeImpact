@@ -277,6 +277,53 @@ describe.skipIf(!available)("Git repository and snapshot resolution", () => {
     ).rejects.toMatchObject({ code: "E_LIMIT_EXCEEDED" });
   });
 
+  it("reads bounded commit history with RawPath framing and shallow state", async () => {
+    const root = await fixture({
+      files: { "a.ts": "export const a = 1;\n", "b test.ts": "export const b = 1;\n" },
+    });
+    const config = resolveGitConfig();
+    const repository = await GitRepository.open(root);
+    const commit1 = await repository.resolveCommit("HEAD");
+
+    await writeFile(path.join(root, "a.ts"), "export const a = 2;\n", "utf8");
+    await git(root, ["add", "-A"]);
+    await git(root, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "-qm", "two"]);
+    const commit2 = await repository.resolveCommit("HEAD");
+    await writeFile(path.join(root, "c.ts"), "export const c = 1;\n", "utf8");
+    await git(root, ["add", "-A"]);
+    await git(root, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "-qm", "three"]);
+    const commit3 = await repository.resolveCommit("HEAD");
+
+    const history = await repository.readCommitHistory(commit3, config, 2);
+    expect(history.shallow).toBe(false);
+    expect(history.commits.map((c) => c.oid)).toEqual([commit3, commit2]);
+    expect(history.commits[0]?.paths.map((p) => p.display)).toEqual(["c.ts"]);
+    expect(history.commits[1]?.paths.map((p) => p.display)).toEqual(["a.ts"]);
+
+    const full = await repository.readCommitHistory(commit3, config);
+    expect(full.commits.map((c) => c.oid)).toEqual([commit3, commit2, commit1]);
+    expect(full.commits[2]?.paths.map((p) => p.display)).toEqual(["a.ts", "b test.ts"]);
+
+    await expect(repository.readCommitHistory(commit3, config, 0)).rejects.toMatchObject({
+      code: "E_USAGE",
+    });
+    await expect(repository.readCommitHistory(commit3, config, 1001)).rejects.toMatchObject({
+      code: "E_USAGE",
+    });
+
+    // Shallow clone of the same history reports shallow=true with a window.
+    const shallowDir = await fixture({ commit: false });
+    await git(shallowDir, ["clone", "-q", "--depth", "1", `file://${root}`, "clone"]);
+    const cloneRoot = path.join(shallowDir, "clone");
+    fixtures.push(cloneRoot);
+    const cloneRepo = await GitRepository.open(cloneRoot);
+    const cloneHead = await cloneRepo.resolveCommit("HEAD");
+    expect(cloneHead).toBe(commit3);
+    const shallowHistory = await cloneRepo.readCommitHistory(cloneHead, config, 200);
+    expect(shallowHistory.shallow).toBe(true);
+    expect(shallowHistory.commits.map((c) => c.oid)).toEqual([commit3]);
+  });
+
   it("exposes submodule and unsupported tree modes without leaking content", async () => {
     const root = await fixture({ files: { "a.txt": "hello\n" } });
     const repository = await GitRepository.open(root);

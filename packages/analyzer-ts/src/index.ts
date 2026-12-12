@@ -3,3 +3,4 @@ export {
   analyzeManifest,
   type AnalyzerOptions,
 } from "./analyze.js";
+export { detectTestFiles } from "./test-discovery.js";

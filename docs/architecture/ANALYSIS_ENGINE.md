@@ -372,6 +372,8 @@ A file is a test if any of:
 
 Framework detection informs reporting; execution is out of scope.
 
+**Implementation status (P4-1):** test discovery (`detectTestFiles` in analyzer-ts: path conventions + framework import/declaration-call evidence, never bare identifiers) and engine mapping (`computeTestIntelligence`: Tier 1 symbol/file edges, Tier 2 conventions, Tier 4 bounded co-change via the git-intel history API) are implemented and exposed as `runChangeAnalysis().testIntelligence` (test files, ranked/deduped recommendations, test-gap rows). Tier 3 coverage arrives in P4-2; report surfacing in P4-4.
+
 ### 10.2 Test-to-code mapping
 
 | Tier | Method | Confidence |
