@@ -89,6 +89,8 @@ export const GAP_CODES = [
   "staged-add-deleted-in-worktree",
   "path-collision",
   "unmapped-line-range",
+  "traversal-truncated",
+  "unknown-edge",
 ] as const;
 export type GapCode = (typeof GAP_CODES)[number];
 
@@ -355,4 +357,84 @@ export interface EffectiveLimits {
   maxGaps: number;
   maxSymbolMatchesPerHunk: number;
   maxRenameCandidates: number;
+}
+
+// --- Phase 3 contracts (ADR-008, ANALYSIS_ENGINE §8) ---
+
+export const IMPACT_CLASSIFICATIONS = [
+  "direct",
+  "transitive",
+  "public-surface",
+  "test-only",
+  "unknown",
+] as const;
+export type ImpactClassification = (typeof IMPACT_CLASSIFICATIONS)[number];
+
+export const IMPACT_TARGET_TYPES = ["file", "symbol"] as const;
+export type ImpactTargetType = (typeof IMPACT_TARGET_TYPES)[number];
+
+export const EVIDENCE_KINDS = [
+  "import-specifier",
+  "export-declaration",
+  "symbol-reference",
+  "type-reference",
+  "call-expression",
+  "git-hunk",
+  "package-dependency",
+] as const;
+export type EvidenceKind = (typeof EVIDENCE_KINDS)[number];
+
+/**
+ * One evidence hop: the analyzer edge that proves a traversal step.
+ * Spans are head-snapshot file offsets (no source content is stored).
+ */
+export interface Evidence {
+  id: string;
+  kind: EvidenceKind;
+  filePath: string;
+  edgeId: string;
+  certainty: Certainty;
+  confidence: number;
+  spanStart?: number;
+  spanEnd?: number;
+  specifier?: string;
+}
+
+/**
+ * A reached dependent of a changed seed node. `confidence` is the
+ * bottleneck (minimum edge confidence) along the selected primary
+ * evidence path; `unknown` findings are listed but never scored
+ * (confidence 0). Alternative equal-best paths are not persisted (§8.2.1).
+ */
+export interface ImpactFinding {
+  id: string;
+  targetType: ImpactTargetType;
+  targetId: string;
+  targetPath: string;
+  classification: ImpactClassification;
+  depth: number;
+  certainty: Certainty;
+  confidence: number;
+  /** Seed node id the selected primary path starts from. */
+  seedId: string;
+  /** Primary evidence path: edge ids ordered seed → target. */
+  evidencePath: string[];
+  /** Evidence ids aligned with `evidencePath` positions. */
+  evidenceRefs: string[];
+}
+
+export interface ImpactStats {
+  seedCount: number;
+  /** Nodes finalized by traversal across all passes (seeds counted once). */
+  visitedNodes: number;
+  findingCount: number;
+  /** True when a depth/node limit truncated traversal (partial results). */
+  partial: boolean;
+}
+
+export interface ImpactResult {
+  findings: ImpactFinding[];
+  evidence: Evidence[];
+  gaps: AnalysisGap[];
+  stats: ImpactStats;
 }

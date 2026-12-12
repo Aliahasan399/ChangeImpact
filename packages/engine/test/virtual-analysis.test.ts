@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -79,7 +79,8 @@ describe("virtual base/head analysis (M2-6)", () => {
     expect(result.baseArtifacts.symbols.some((s) => s.name === "add")).toBe(true);
     expect(result.headArtifacts.symbols.some((s) => s.name === "add")).toBe(true);
     expect(result.headManifest.files.map((f) => f.path)).toContain("math.ts");
-    expect(result.baseManifest.root).toBe("/");
+    // Virtual manifests are re-anchored at the repository root for analysis.
+    expect(result.baseManifest.root).toBe(realpathSync(dir));
   });
 
   it("reports a body change and a comment-only change distinctly", async () => {

@@ -220,6 +220,8 @@ Milestone 2.3 is gated. Stage 0 records the approved decisions in the ADRs and a
 ### Objectives
 Produce the first real blast-radius report: direct/transitive findings, evidence paths, confidence, and gaps.
 
+**Status: in progress.** M3-1/M3-2 (reverse indexes, deterministic BFS with shortest→bottleneck→edge-ID selection, scored/inferred/unknown passes, classifications, truncation gaps) are implemented in the engine and exposed via `runChangeAnalysis().impact` with unit + real-Git integration tests. M3-3 (`impact-report@1.0` + `analyze` CLI) and M3-4 (Fixture Repo D, benchmarks, closure gates) remain.
+
 ### Deliverables
 1. Reverse graph indexes and deterministic level-by-level BFS traversal.
 2. Impact findings with `direct`/`transitive`/`public-surface`/`test-only`/`unknown`.

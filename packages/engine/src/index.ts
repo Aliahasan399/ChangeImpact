@@ -21,6 +21,14 @@ export {
   type SymbolMappingOptions,
   type SymbolMappingResult,
 } from "./symbol-mapping.js";
+export {
+  buildReverseIndex,
+  collectEntryPointPaths,
+  computeImpact,
+  selectImpactSeeds,
+  traverseImpact,
+  type ImpactOptions,
+} from "./impact.js";
 
 export interface RunScanOptions extends ScanConfigInput {
   root: string;
