@@ -7,12 +7,22 @@ import {
   isChangeImpactError,
   type ScanConfigInput,
 } from "@changeimpact/core";
-import { runScan } from "@changeimpact/engine";
+import { runChangeAnalysis, runScan } from "@changeimpact/engine";
+import {
+  buildChangeReport,
+  stringifyChangeReport,
+  type ChangeReport,
+} from "@changeimpact/report";
 import { Command, CommanderError } from "commander";
-import { formatSummary } from "./format.js";
+import { formatChangeSummary, formatSummary } from "./format.js";
 
 export { runScan } from "@changeimpact/engine";
 export type { RunScanOptions, RunScanResult } from "@changeimpact/engine";
+export {
+  runChangeAnalysis,
+  type RunChangeAnalysisOptions,
+  type RunChangeAnalysisResult,
+} from "@changeimpact/engine";
 
 export const CLI_VERSION = "0.1.0";
 
@@ -93,6 +103,91 @@ export async function executeScan(
   return 0;
 }
 
+export interface ChangesCommandOptions {
+  base?: string;
+  head?: string;
+  comparison?: string;
+  format?: string;
+  out?: string;
+  /** Shorthand for `--head WORKING_TREE`. */
+  worktree?: boolean;
+  includeUntracked?: boolean;
+}
+
+export interface ChangesExecutionResult {
+  readonly report: ChangeReport;
+  readonly json: string;
+}
+
+/** Thin surface (ADR-023): parse options, run engine, build report, format. */
+export async function executeChanges(
+  root: string,
+  options: ChangesCommandOptions = {},
+): Promise<ChangesExecutionResult> {
+  const format = options.format ?? "text";
+  if (format !== "text" && format !== "json") {
+    throw new ChangeImpactError(
+      "E_USAGE",
+      `Unsupported format "${format}". Use "text" or "json".`,
+    );
+  }
+  if (options.base === undefined || options.base.length === 0) {
+    throw new ChangeImpactError(
+      "E_USAGE",
+      "The --base <ref> option is required for the changes command.",
+    );
+  }
+  if (options.worktree === true && options.head !== undefined) {
+    throw new ChangeImpactError(
+      "E_USAGE",
+      "Use either --worktree or --head, not both.",
+    );
+  }
+  const comparison = options.comparison ?? "merge-base";
+  if (comparison !== "merge-base" && comparison !== "direct") {
+    throw new ChangeImpactError(
+      "E_USAGE",
+      `Unsupported comparison "${comparison}". Use "merge-base" or "direct".`,
+    );
+  }
+  const head = options.worktree === true ? "WORKING_TREE" : (options.head ?? "HEAD");
+
+  const result = await runChangeAnalysis({
+    root,
+    base: options.base,
+    head,
+    comparison,
+    ...(options.includeUntracked === true
+      ? { gitConfig: { includeUntracked: true } }
+      : {}),
+  });
+
+  const report = buildChangeReport({
+    analysisId: result.analysisId,
+    baseSnapshot: result.baseSnapshot,
+    headSnapshot: result.headSnapshot,
+    effectiveBaseOid: result.effectiveBaseOid,
+    headOid: result.headOid,
+    gitVersion: result.gitVersion,
+    comparison: result.comparison,
+    effectiveLimits: result.effectiveLimits,
+    changeSet: result.changeSet,
+    symbolChanges: result.symbolChanges,
+    symbolMappingGaps: result.symbolMappingGaps,
+  });
+  const json = stringifyChangeReport(report);
+
+  const output =
+    format === "json" ? `${json}\n` : `${formatChangeSummary(report, options.out)}\n`;
+  if (options.out !== undefined) {
+    await fs.writeFile(path.resolve(options.out), output, "utf8");
+    process.stderr.write(`Wrote ${options.out}\n`);
+  } else {
+    process.stdout.write(output);
+  }
+  return { report, json };
+}
+
 function exitCodeFor(error: unknown): number {
   if (isChangeImpactError(error)) {
     if (
@@ -146,6 +241,24 @@ export async function main(
     .option("--max-depth <depth>", "maximum directory depth", parsePositiveInteger)
     .action(async (root: string, options: ScanCommandOptions) => {
       await executeScan(root, options);
+    });
+
+  program
+    .command("changes <path>")
+    .description("Compare two revisions (or the working tree) and produce a change report")
+    .requiredOption("--base <ref>", "base revision to compare from")
+    .option("--head <ref>", "head revision (default: HEAD)")
+    .option("--worktree", "analyze the working tree as head (WORKING_TREE)")
+    .option(
+      "--comparison <mode>",
+      "comparison mode: merge-base or direct",
+      "merge-base",
+    )
+    .option("--format <format>", "output format: text or json", "text")
+    .option("--out <file>", "write the report to a file")
+    .option("--include-untracked", "include untracked files for worktree head")
+    .action(async (root: string, options: ChangesCommandOptions) => {
+      await executeChanges(root, options);
     });
 
   try {

@@ -20,5 +20,10 @@ export {
   type ChangeReportHunk,
   type ChangeReportSymbolChange,
 } from "./change-schema.js";
+export {
+  buildChangeReport,
+  stringifyChangeReport,
+  type ChangeReportBuildInput,
+} from "./change-build.js";
 export { GapSchema } from "./schema.js";
 export { stableStringify } from "./stable-json.js";

@@ -1,7 +1,15 @@
+import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { executeScan, runScan } from "@changeimpact/cli";
-import { formatSummary } from "../src/format.js";
+import { executeChanges, executeScan, runScan } from "@changeimpact/cli";
+import { parseChangeReport } from "@changeimpact/report";
+import { formatChangeSummary, formatSummary } from "../src/format.js";
 import { fixturePath } from "../../../test/helpers/repo.js";
+import {
+  createFixtureCRepo,
+  removeFixtureCRepo,
+} from "../../../test/helpers/fixture-c.js";
 
 describe("CLI formatting and usage", () => {
   it("renders a useful human summary", async () => {
@@ -37,6 +45,107 @@ describe("CLI formatting and usage", () => {
   it("rejects an unsupported format before scanning", async () => {
     await expect(
       executeScan(fixturePath("basic"), { format: "yaml" }),
+    ).rejects.toMatchObject({ code: "E_USAGE" });
+  });
+});
+
+describe("changes command (M2-7)", () => {
+  it("builds a valid change report for fixture C (json)", { timeout: 120_000 }, async () => {
+    const repo = createFixtureCRepo();
+    try {
+      const { report, json } = await executeChanges(repo.dir, {
+        base: repo.base,
+        head: repo.head,
+        comparison: "direct",
+        format: "json",
+      });
+      expect(parseChangeReport(JSON.parse(json) as unknown)).toEqual(report);
+      expect(report.scan.fileChangeCount).toBe(7);
+      expect(report.scan.symbolChangeCount).toBe(10);
+      expect(report.files.map((f) => f.kind)).toContain("renamed");
+      // No host paths or source content in the serialized report.
+      expect(json).not.toContain(repo.dir);
+      expect(json).not.toContain("return a + b");
+    } finally {
+      removeFixtureCRepo(repo.dir);
+    }
+  });
+
+  it("renders a text summary and writes --out", { timeout: 120_000 }, async () => {
+    const repo = createFixtureCRepo();
+    try {
+      const out = `${repo.dir}/change-report.json`;
+      const { report } = await executeChanges(repo.dir, {
+        base: repo.base,
+        head: repo.head,
+        comparison: "direct",
+        format: "json",
+        out,
+      });
+      const written = parseChangeReport(
+        JSON.parse(readFileSync(out, "utf8")) as unknown,
+      );
+      expect(written).toEqual(report);
+
+      const text = formatChangeSummary(report, "out.json");
+      expect(text).toContain("Files changed: 7");
+      expect(text).toContain("renamed src/old-name.ts -> src/new-name.ts");
+      expect(text).toContain("Symbol changes:");
+      expect(text).toContain("mode-only-change (1) src/run.ts");
+    } finally {
+      removeFixtureCRepo(repo.dir);
+    }
+  });
+
+  it("runs end-to-end through the built CLI binary", { timeout: 120_000 }, async () => {
+    const repo = createFixtureCRepo();
+    try {
+      const cliPath = path.resolve(process.cwd(), "apps/cli/dist/index.js");
+      const run = spawnSync(
+        process.execPath,
+        [
+          cliPath,
+          "changes",
+          repo.dir,
+          "--base",
+          repo.base,
+          "--head",
+          repo.head,
+          "--comparison",
+          "direct",
+          "--format",
+          "json",
+        ],
+        { shell: false, encoding: "utf8" },
+      );
+      expect(run.status).toBe(0);
+      const report = parseChangeReport(JSON.parse(run.stdout) as unknown);
+      expect(report.scan.fileChangeCount).toBe(7);
+      expect(report.schemaVersion).toBe("1.0");
+    } finally {
+      removeFixtureCRepo(repo.dir);
+    }
+  });
+
+  it("validates options before running analysis", async () => {
+    await expect(executeChanges(fixturePath("basic"), {})).rejects.toMatchObject({
+      code: "E_USAGE",
+    });
+    await expect(
+      executeChanges(fixturePath("basic"), { base: "HEAD", format: "yaml" }),
+    ).rejects.toMatchObject({ code: "E_USAGE" });
+    await expect(
+      executeChanges(fixturePath("basic"), {
+        base: "HEAD",
+        comparison: "sideways",
+      }),
+    ).rejects.toMatchObject({ code: "E_USAGE" });
+    await expect(
+      executeChanges(fixturePath("basic"), {
+        base: "HEAD",
+        head: "HEAD",
+        worktree: true,
+      }),
     ).rejects.toMatchObject({ code: "E_USAGE" });
   });
 });
