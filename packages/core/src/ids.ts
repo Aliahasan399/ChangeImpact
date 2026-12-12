@@ -243,6 +243,26 @@ export function symbolChangeId(
   ]) as SymbolChangeId;
 }
 
+export function impactFindingId(
+  targetType: string,
+  targetId: string,
+  classification: string,
+  depth: number,
+  evidencePath: readonly string[],
+): string {
+  return canonicalHash("changeimpact.impact-finding.v1", [
+    targetType,
+    targetId,
+    classification,
+    depth,
+    evidencePath.join("\u0001"),
+  ]);
+}
+
+export function evidenceId(edgeId: string): string {
+  return canonicalHash("changeimpact.evidence.v1", [edgeId]);
+}
+
 // Backward-compatible aliases for Phase 1 call sites.
 export function gitConfigHash(
   value: Readonly<Record<string, HashPart>>,

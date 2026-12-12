@@ -49,6 +49,7 @@ import {
   type GitChangeSet,
   type GitConfig,
   type GitConfigInput,
+  type ImpactResult,
   type RawPath,
   type ScanConfig,
   type ScanConfigInput,
@@ -78,6 +79,11 @@ import {
   type VirtualFileInput,
 } from "@changeimpact/repo-intel";
 import { mapChangedSymbols } from "./symbol-mapping.js";
+import {
+  collectEntryPointPaths,
+  computeImpact,
+  type ImpactOptions,
+} from "./impact.js";
 import { TOOL_VERSION } from "@changeimpact/report";
 
 export interface RunChangeAnalysisOptions {
@@ -103,6 +109,8 @@ export interface RunChangeAnalysisOptions {
   readonly onWorktreeCaptureAttempt?: (
     attempt: number,
   ) => void | Promise<void>;
+  /** Phase 3 impact traversal bounds (entry points are derived from the head manifest). */
+  readonly impactOptions?: ImpactOptions;
 }
 
 export interface RunChangeAnalysisResult {
@@ -128,6 +136,8 @@ export interface RunChangeAnalysisResult {
   readonly symbolMappingGaps: AnalysisGap[];
   /** Content-affecting effective limits hashed into `analysisId` (ADR-025/028). */
   readonly effectiveLimits: EffectiveLimits;
+  /** Phase 3 reverse-impact traversal over the head graph from changed seeds. */
+  readonly impact: ImpactResult;
 }
 
 /** `change-report@1.0` schema version (ADR-028), hashed into analysisId. */
@@ -199,7 +209,19 @@ async function virtualManifestForCommitSnapshot(
     }
     inputs.push({ rawPath: entry.path, content });
   }
-  return scanVirtualFiles(inputs, scanConfig);
+  const manifest = scanVirtualFiles(inputs, scanConfig);
+  // Re-anchor at the repository root before analysis: with the synthetic
+  // "/" root, TypeScript `paths`-alias candidates normalize against a
+  // different root than the manifest file keys and fail to resolve
+  // (filesystem scans of the same tree resolve them). The analyzer host
+  // is manifest-allowlisted regardless of the anchor, so no live
+  // filesystem reads are introduced.
+  return {
+    root: repo.root,
+    files: manifest.files,
+    gaps: manifest.gaps,
+    scannerVersion: manifest.scannerVersion,
+  };
 }
 
 function contentsByPath(manifest: ScanManifest): Map<string, string> {
@@ -526,6 +548,18 @@ export async function runChangeAnalysis(
     );
   }
 
+  // Phase 3 impact traversal over the head graph (M3-1/M3-2): seeds are the
+  // changed head symbols/files; package entry points come from the head
+  // manifest. Traversal truncation is reported as gaps, never a failure.
+  const entryPointPaths = collectEntryPointPaths(headManifest);
+  const impact = computeImpact(headArtifacts, changeSet, mapping.symbolChanges, {
+    ...options.impactOptions,
+    entryPointPaths: new Set([
+      ...entryPointPaths,
+      ...(options.impactOptions?.entryPointPaths ?? []),
+    ]),
+  });
+
   const effectiveLimits: EffectiveLimits = {
     maxFileBytes: scanConfig.maxFileBytes,
     maxBlobBytes: gitConfig.maxBlobBytes,
@@ -568,5 +602,6 @@ export async function runChangeAnalysis(
     symbolChanges: mapping.symbolChanges,
     symbolMappingGaps: mapping.gaps,
     effectiveLimits,
+    impact,
   };
 }

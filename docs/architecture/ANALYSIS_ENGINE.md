@@ -263,6 +263,8 @@ Defaults and hard maxima are defined in ADR-029, plus the Stage 3 additions in A
 
 ## 8. Impact traversal
 
+**Implementation status (M3-1/M3-2):** implemented in `@changeimpact/engine` (`traverseImpact`/`computeImpact`) and exposed on every `runChangeAnalysis` result as `impact` (findings, evidence, gaps, stats). Seeds are changed head symbols plus changed head files (mode-only excluded); package entry points for `public-surface` come from head-manifest `package.json` fields (`collectEntryPointPaths`). The `impact-report@1.0` schema/builder and `analyze` CLI follow in M3-3; Fixture Repo D benchmark/golden closure is M3-4. One M2-6 follow-up landed with this milestone: virtual manifests are re-anchored at the repository root before analysis so TypeScript `paths` aliases resolve exactly as in filesystem scans (the synthetic `/` root broke alias candidate normalization).
+
 ### 8.1 Graph direction
 
 Store forward edges (dependent → dependency). Impact uses the **reverse** adjacency (dependency → dependents). Build reverse indexes once per graph.
