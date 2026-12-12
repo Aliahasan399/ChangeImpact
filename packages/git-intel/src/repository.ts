@@ -12,6 +12,7 @@ import {
   type GitConfig,
   type GitMode,
   type GitTreeEntry,
+  type RawPath,
   type RepositoryIdentity,
   type Snapshot,
 } from "@changeimpact/core";
@@ -21,6 +22,7 @@ import {
   catFileBlobArgs,
   catFileSizeArgs,
   catFileTypeArgs,
+  hashObjectArgs,
   forEachRefNameArgs,
   GitRunner,
   lsTreeArgs,
@@ -38,6 +40,7 @@ import {
   type GitRunnerOptions,
 } from "./exec.js";
 import { parsePorcelainStatus, type PorcelainParseResult } from "./porcelain.js";
+import { decodeRawPathDisplay } from "./raw-path.js";
 import {
   parseRawDiff,
   type RawDiffParseResult,
@@ -481,6 +484,12 @@ static async open(root: string, options: GitRunnerOptions = {}): Promise<GitRepo
     return result.stdout;
   }
 
+  /** Git blob OID of a worktree file, computed without writing objects. */
+  async hashWorktreeFile(displayPath: string, config: GitConfig): Promise<string> {
+    const result = await this.runner.run(hashObjectArgs(displayPath, config.rawPathBytes));
+    return checkedOid(result.text.trim());
+  }
+
   /**
    * Stage 2: direct commit-to-commit raw diff. The caller supplies the already
    * resolved effective base OID; this method never resolves refs, never reads
@@ -758,6 +767,78 @@ static async open(root: string, options: GitRunnerOptions = {}): Promise<GitRepo
       commitSha: validated,
       dirty: false,
       includeUntracked: false,
+      treeDigest: digest,
+      tree,
+      gaps: [],
+    };
+  }
+
+  /**
+   * ADR-025 working-tree snapshot over captured manifest files: entries are
+   * the captured files (objectRef = content hash), with RawPath identity from
+   * the pinned tree or caller-supplied record paths, decoded from display
+   * only as a last resort. Modes come from the pinned tree, caller hints,
+   * or the `file` default. The capture is a consistency-checked observation,
+   * never claimed as an atomic filesystem snapshot.
+   */
+  async buildWorktreeSnapshot(
+    pinnedOid: string,
+    config: GitConfig,
+    files: readonly {
+      readonly path: string;
+      readonly contentHash: string;
+      readonly size: number;
+    }[],
+    options: {
+      readonly includeUntracked: boolean;
+      readonly knownPaths?: ReadonlyMap<string, RawPath>;
+      readonly modesByDisplay?: ReadonlyMap<string, GitMode>;
+    },
+  ): Promise<Snapshot> {
+    const validated = checkedOid(pinnedOid);
+    const pinnedTree = await this.readTree(await this.resolveTree(validated), config);
+    const pinnedByDisplay = new Map(pinnedTree.map((entry) => [entry.path.display, entry] as const));
+    const tree: GitTreeEntry[] = files.map((file) => {
+      const pinned = pinnedByDisplay.get(file.path);
+      const rawPath: RawPath =
+        pinned?.path ??
+        options.knownPaths?.get(file.path) ??
+        rawPathFromBytes(decodeRawPathDisplay(file.path), config.rawPathBytes);
+      return {
+        path: rawPath,
+        objectRef: file.contentHash,
+        mode: options.modesByDisplay?.get(file.path) ?? pinned?.mode ?? "file",
+        size: file.size,
+      };
+    });
+    tree.sort((a, b) =>
+      Buffer.compare(
+        Buffer.from(a.path.rawBase64, "base64"),
+        Buffer.from(b.path.rawBase64, "base64"),
+      ),
+    );
+    const digest = treeDigest(
+      tree.map((entry) => ({
+        rawPathBase64: entry.path.rawBase64,
+        rawDigest: entry.path.rawDigest,
+        mode: entry.mode,
+        objectRef: entry.objectRef,
+        size: entry.size,
+      })),
+    );
+    return {
+      id: snapshotId({
+        kind: "working-tree",
+        commitSha: validated,
+        dirty: true,
+        includeUntracked: options.includeUntracked,
+        treeDigest: digest,
+      }),
+      repositoryId: this.identity.id,
+      kind: "working-tree",
+      commitSha: validated,
+      dirty: true,
+      includeUntracked: options.includeUntracked,
       treeDigest: digest,
       tree,
       gaps: [],
