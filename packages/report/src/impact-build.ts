@@ -45,6 +45,20 @@ function compareCodeUnits(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
+/** Report paths are manifest-relative display paths; never absolute/escaping. */
+function assertSafeReportPath(reportPath: string): void {
+  if (
+    reportPath.startsWith("/") ||
+    /^[A-Za-z]:/u.test(reportPath) ||
+    reportPath.split("/").includes("..")
+  ) {
+    throw new ChangeImpactError(
+      "E_PATH_ESCAPE",
+      `Impact report path escapes the repository: ${reportPath}`,
+    );
+  }
+}
+
 export function buildImpactReport(input: ImpactReportBuildInput): ImpactReport {
   if (input.baseSnapshot.repositoryId !== input.headSnapshot.repositoryId) {
     throw new ChangeImpactError(
@@ -61,6 +75,9 @@ export function buildImpactReport(input: ImpactReportBuildInput): ImpactReport {
       "Change set snapshot IDs do not match the supplied snapshots.",
     );
   }
+
+  for (const finding of input.impact.findings) assertSafeReportPath(finding.targetPath);
+  for (const item of input.impact.evidence) assertSafeReportPath(item.filePath);
 
   const findings = [...input.impact.findings]
     .sort(

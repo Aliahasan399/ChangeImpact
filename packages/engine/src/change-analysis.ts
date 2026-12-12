@@ -179,6 +179,7 @@ async function virtualManifestForCommitSnapshot(
   scanConfig: ScanConfig,
 ): Promise<ScanManifest> {
   const inputs: VirtualFileInput[] = [];
+  const readable: { readonly oid: string; readonly size: number; readonly pathIndex: number }[] = [];
   for (const entry of snapshot.tree) {
     if (entry.mode !== "file" && entry.mode !== "executable") {
       continue;
@@ -188,26 +189,28 @@ async function virtualManifestForCommitSnapshot(
       inputs.push({ rawPath: entry.path, content: EMPTY_CONTENT, declaredSize: sentinelSize });
       continue;
     }
-    const oid = entry.blobOid ?? entry.objectRef;
-    let content: Buffer;
-    try {
-      content = await repo.readBlob(oid, gitConfig);
-    } catch (error) {
-      if ((error as { code?: string }).code === "E_LIMIT_EXCEEDED") {
-        inputs.push({ rawPath: entry.path, content: EMPTY_CONTENT, declaredSize: sentinelSize });
-        continue;
+    readable.push({
+      oid: entry.blobOid ?? entry.objectRef,
+      size: entry.size,
+      pathIndex: inputs.length,
+    });
+    inputs.push({ rawPath: entry.path, content: EMPTY_CONTENT });
+  }
+  // Batched content retrieval (M3-4): one streamed `cat-file --batch`
+  // process per chunk instead of a Git spawn per blob. Sizes were
+  // pre-checked against both caps above; the batch verifies exact sizes.
+  if (readable.length > 0) {
+    const contents = await repo.readBlobContents(
+      readable.map(({ oid, size }) => ({ oid, size })),
+      gitConfig,
+    );
+    for (const { oid, pathIndex } of readable) {
+      const content = contents.get(oid);
+      if (content === undefined) {
+        throw new Error(`internal error: batch read missing blob ${oid}`);
       }
-      throw error;
+      inputs[pathIndex] = { rawPath: (inputs[pathIndex] as VirtualFileInput).rawPath, content };
     }
-    if (content.length > scanConfig.maxFileBytes || content.length > gitConfig.maxBlobBytes) {
-      inputs.push({
-        rawPath: entry.path,
-        content: EMPTY_CONTENT,
-        declaredSize: Math.max(content.length, scanConfig.maxFileBytes + 1),
-      });
-      continue;
-    }
-    inputs.push({ rawPath: entry.path, content });
   }
   const manifest = scanVirtualFiles(inputs, scanConfig);
   // Re-anchor at the repository root before analysis: with the synthetic

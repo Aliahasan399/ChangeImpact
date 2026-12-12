@@ -441,8 +441,15 @@ describe("new allowlist shapes through the streaming runner", () => {
     await expect(
       runner.runWithStdin(["cat-file", "--batch-check", "extra"], gen([])),
     ).rejects.toMatchObject({ code: "E_USAGE" });
+    // `--batch` became an exact legitimate shape in M3-4 (batched blob
+    // contents); near-miss variants stay rejected.
     await expect(
-      runner.runWithStdin(["cat-file", "--batch"], gen([])),
+      runner.runWithStdin(["cat-file", "--batch", "extra"], gen([])),
     ).rejects.toMatchObject({ code: "E_USAGE" });
+    const batchResult = await runner.runWithStdin(
+      ["cat-file", "--batch"],
+      gen([Buffer.from("x\n")]),
+    );
+    expect(batchResult.exitCode).toBe(0);
   });
 });

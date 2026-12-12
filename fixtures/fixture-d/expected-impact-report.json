@@ -1,0 +1,408 @@
+{
+  "evidence": [
+    {
+      "certainty": "confirmed",
+      "confidence": 0.95,
+      "edgeId": "edge:file:src/lib/barrel.ts->file:src/lib/util.ts:re-export:21",
+      "filePath": "src/lib/barrel.ts",
+      "id": "1726adc788986a72bd6c903ee29c91939717064b6b857fec0b3ace018ae7c2c3",
+      "kind": "export-declaration",
+      "spanEnd": 32,
+      "spanStart": 21,
+      "specifier": "./util.js"
+    },
+    {
+      "certainty": "confirmed",
+      "confidence": 0.95,
+      "edgeId": "edge:file:src/lib/cycle-b.ts->file:src/lib/cycle-a.ts:import:23",
+      "filePath": "src/lib/cycle-b.ts",
+      "id": "2fa23111885021c62ba2d1f0588123f42785ee8a784f045ebf00a37dd87a7a54",
+      "kind": "import-specifier",
+      "spanEnd": 37,
+      "spanStart": 23,
+      "specifier": "./cycle-a.js"
+    },
+    {
+      "certainty": "confirmed",
+      "confidence": 0.95,
+      "edgeId": "edge:file:src/lib/util.test.ts->file:src/lib/util.ts:import:21",
+      "filePath": "src/lib/util.test.ts",
+      "id": "339d9251e79d52d65422ed83e74658a01f10ddf31670c67ddfe729c5f5847c9f",
+      "kind": "import-specifier",
+      "spanEnd": 32,
+      "spanStart": 21,
+      "specifier": "./util.js"
+    },
+    {
+      "certainty": "probable",
+      "confidence": 0.85,
+      "edgeId": "edge:file:src/dynamic.ts->file:src/lazy.ts:dynamic-import:69",
+      "filePath": "src/dynamic.ts",
+      "id": "6b3e4cc7baa8b1bc7e50c3d9472439a461f882987829566ed3a1579fa0cbc09c",
+      "kind": "import-specifier",
+      "spanEnd": 80,
+      "spanStart": 69,
+      "specifier": "./lazy.js"
+    },
+    {
+      "certainty": "confirmed",
+      "confidence": 0.95,
+      "edgeId": "edge:symbol:src/feature.ts#feature@35:function->symbol:src/lib/util.ts#util@0:function:call:80",
+      "filePath": "src/feature.ts",
+      "id": "6df9fab5bb31bc7a3c402cbc2d915a2e4d378a59504a96358435a38aadcf7afe",
+      "kind": "call-expression",
+      "spanEnd": 84,
+      "spanStart": 80,
+      "specifier": "util"
+    },
+    {
+      "certainty": "confirmed",
+      "confidence": 0.95,
+      "edgeId": "edge:file:src/feature.ts->file:src/lib/util.ts:import:21",
+      "filePath": "src/feature.ts",
+      "id": "8703307c0f06b5393ff9b881db089281a34326486fc8e1783941b8a79d68047f",
+      "kind": "import-specifier",
+      "spanEnd": 32,
+      "spanStart": 21,
+      "specifier": "@lib/util"
+    },
+    {
+      "certainty": "confirmed",
+      "confidence": 0.95,
+      "edgeId": "edge:symbol:src/lib/cycle-a.ts#cycleA@74:function->symbol:src/lib/util.ts#util@0:function:call:118",
+      "filePath": "src/lib/cycle-a.ts",
+      "id": "895d1338a8db66aa793b5451e8d6c03cb5f610315edcad070aba4deab2a8167a",
+      "kind": "call-expression",
+      "spanEnd": 122,
+      "spanStart": 118,
+      "specifier": "util"
+    },
+    {
+      "certainty": "confirmed",
+      "confidence": 0.95,
+      "edgeId": "edge:file:src/lib/cycle-a.ts->file:src/lib/util.ts:import:21",
+      "filePath": "src/lib/cycle-a.ts",
+      "id": "a8953233ff8f64c26934678a9a1c4c6d90ad0603de5452cadbb76e482c28d235",
+      "kind": "import-specifier",
+      "spanEnd": 32,
+      "spanStart": 21,
+      "specifier": "./util.js"
+    },
+    {
+      "certainty": "confirmed",
+      "confidence": 0.95,
+      "edgeId": "edge:symbol:src/app.ts#value@90:variable->symbol:src/lib/util.ts#util@0:function:call:98",
+      "filePath": "src/app.ts",
+      "id": "b83bfcb5d14aefd4d9fb73d5b0fee9693dcc0d384202f55a347f1bb5a349da0d",
+      "kind": "call-expression",
+      "spanEnd": 102,
+      "spanStart": 98,
+      "specifier": "util"
+    },
+    {
+      "certainty": "confirmed",
+      "confidence": 0.95,
+      "edgeId": "edge:symbol:src/lib/util.test.ts#testValue@48:variable->symbol:src/lib/util.ts#util@0:function:call:60",
+      "filePath": "src/lib/util.test.ts",
+      "id": "b95bcdfc514dad0d358ca55046972df62f0c08211e5e3dd296c6803bdbdb0d34",
+      "kind": "call-expression",
+      "spanEnd": 64,
+      "spanStart": 60,
+      "specifier": "util"
+    },
+    {
+      "certainty": "confirmed",
+      "confidence": 0.95,
+      "edgeId": "edge:symbol:src/lib/cycle-b.ts#cycleB@40:function->symbol:src/lib/cycle-a.ts#cycleA@74:function:call:84",
+      "filePath": "src/lib/cycle-b.ts",
+      "id": "d115098ef08b6feb1c9708e021ace50435b7a8c0fd15dde6be043528d61ff65b",
+      "kind": "call-expression",
+      "spanEnd": 90,
+      "spanStart": 84,
+      "specifier": "cycleA"
+    },
+    {
+      "certainty": "confirmed",
+      "confidence": 0.95,
+      "edgeId": "edge:file:src/app.ts->file:src/feature.ts:import:60",
+      "filePath": "src/app.ts",
+      "id": "e08ef7642d3c34358ad760ffdde7e1b18c515a7ad2b1af033f62b05c4672c584",
+      "kind": "import-specifier",
+      "spanEnd": 74,
+      "spanStart": 60,
+      "specifier": "./feature.js"
+    },
+    {
+      "certainty": "confirmed",
+      "confidence": 0.95,
+      "edgeId": "edge:file:src/index.ts->file:src/lib/util.ts:re-export:21",
+      "filePath": "src/index.ts",
+      "id": "f650ffb2e869faa72642425740aee6e2b5f915518d84488999f0bfbddedebfb0",
+      "kind": "export-declaration",
+      "spanEnd": 36,
+      "spanStart": 21,
+      "specifier": "./lib/util.js"
+    }
+  ],
+  "findings": [
+    {
+      "certainty": "confirmed",
+      "classification": "transitive",
+      "confidence": 0.95,
+      "depth": 2,
+      "evidencePath": [
+        "edge:file:src/feature.ts->file:src/lib/util.ts:import:21",
+        "edge:file:src/app.ts->file:src/feature.ts:import:60"
+      ],
+      "evidenceRefs": [
+        "8703307c0f06b5393ff9b881db089281a34326486fc8e1783941b8a79d68047f",
+        "e08ef7642d3c34358ad760ffdde7e1b18c515a7ad2b1af033f62b05c4672c584"
+      ],
+      "id": "595267ec5cbe010a57e22c3ec8a5661da4e4776dfff86ab0eba67285c9b9d314",
+      "seedId": "file:src/lib/util.ts",
+      "targetId": "file:src/app.ts",
+      "targetPath": "src/app.ts",
+      "targetType": "file"
+    },
+    {
+      "certainty": "confirmed",
+      "classification": "direct",
+      "confidence": 0.95,
+      "depth": 1,
+      "evidencePath": [
+        "edge:symbol:src/app.ts#value@90:variable->symbol:src/lib/util.ts#util@0:function:call:98"
+      ],
+      "evidenceRefs": [
+        "b83bfcb5d14aefd4d9fb73d5b0fee9693dcc0d384202f55a347f1bb5a349da0d"
+      ],
+      "id": "449f351d3bc58967df5dc7b8bdac77b4342672bdbb701dc31a122f6a8410e188",
+      "seedId": "symbol:src/lib/util.ts#util@0:function",
+      "targetId": "symbol:src/app.ts#value@90:variable",
+      "targetPath": "src/app.ts",
+      "targetType": "symbol"
+    },
+    {
+      "certainty": "probable",
+      "classification": "direct",
+      "confidence": 0.85,
+      "depth": 1,
+      "evidencePath": [
+        "edge:file:src/dynamic.ts->file:src/lazy.ts:dynamic-import:69"
+      ],
+      "evidenceRefs": [
+        "6b3e4cc7baa8b1bc7e50c3d9472439a461f882987829566ed3a1579fa0cbc09c"
+      ],
+      "id": "a320ec3b5310178a611849925cf9f4d5544c12c8610f4c2a37e2b1e075ffc54a",
+      "seedId": "file:src/lazy.ts",
+      "targetId": "file:src/dynamic.ts",
+      "targetPath": "src/dynamic.ts",
+      "targetType": "file"
+    },
+    {
+      "certainty": "confirmed",
+      "classification": "direct",
+      "confidence": 0.95,
+      "depth": 1,
+      "evidencePath": [
+        "edge:file:src/feature.ts->file:src/lib/util.ts:import:21"
+      ],
+      "evidenceRefs": [
+        "8703307c0f06b5393ff9b881db089281a34326486fc8e1783941b8a79d68047f"
+      ],
+      "id": "3747732caab5636a3bd99de0c8030a8b9de6c33c8d31fd6e16982ef580ba583a",
+      "seedId": "file:src/lib/util.ts",
+      "targetId": "file:src/feature.ts",
+      "targetPath": "src/feature.ts",
+      "targetType": "file"
+    },
+    {
+      "certainty": "confirmed",
+      "classification": "direct",
+      "confidence": 0.95,
+      "depth": 1,
+      "evidencePath": [
+        "edge:symbol:src/feature.ts#feature@35:function->symbol:src/lib/util.ts#util@0:function:call:80"
+      ],
+      "evidenceRefs": [
+        "6df9fab5bb31bc7a3c402cbc2d915a2e4d378a59504a96358435a38aadcf7afe"
+      ],
+      "id": "14560a5417ea2b339118f14faa7fe12f47ec26832886c498d12266e3bc65a3e6",
+      "seedId": "symbol:src/lib/util.ts#util@0:function",
+      "targetId": "symbol:src/feature.ts#feature@35:function",
+      "targetPath": "src/feature.ts",
+      "targetType": "symbol"
+    },
+    {
+      "certainty": "confirmed",
+      "classification": "public-surface",
+      "confidence": 0.95,
+      "depth": 1,
+      "evidencePath": [
+        "edge:file:src/index.ts->file:src/lib/util.ts:re-export:21"
+      ],
+      "evidenceRefs": [
+        "f650ffb2e869faa72642425740aee6e2b5f915518d84488999f0bfbddedebfb0"
+      ],
+      "id": "763bf11e8d313453e72da5d9a6cfd04f64e18a4c38792ed5d6c17c621c360a0f",
+      "seedId": "file:src/lib/util.ts",
+      "targetId": "file:src/index.ts",
+      "targetPath": "src/index.ts",
+      "targetType": "file"
+    },
+    {
+      "certainty": "confirmed",
+      "classification": "direct",
+      "confidence": 0.95,
+      "depth": 1,
+      "evidencePath": [
+        "edge:file:src/lib/barrel.ts->file:src/lib/util.ts:re-export:21"
+      ],
+      "evidenceRefs": [
+        "1726adc788986a72bd6c903ee29c91939717064b6b857fec0b3ace018ae7c2c3"
+      ],
+      "id": "daadbe73b9f71a0a488b78f7db890c543922cea0c9dc5d1bb61829446c8e6bdf",
+      "seedId": "file:src/lib/util.ts",
+      "targetId": "file:src/lib/barrel.ts",
+      "targetPath": "src/lib/barrel.ts",
+      "targetType": "file"
+    },
+    {
+      "certainty": "confirmed",
+      "classification": "direct",
+      "confidence": 0.95,
+      "depth": 1,
+      "evidencePath": [
+        "edge:file:src/lib/cycle-a.ts->file:src/lib/util.ts:import:21"
+      ],
+      "evidenceRefs": [
+        "a8953233ff8f64c26934678a9a1c4c6d90ad0603de5452cadbb76e482c28d235"
+      ],
+      "id": "04fdc01c3bf86daa4192a5c0509f1e3a874e237c155119e4d360a6e8c39c738a",
+      "seedId": "file:src/lib/util.ts",
+      "targetId": "file:src/lib/cycle-a.ts",
+      "targetPath": "src/lib/cycle-a.ts",
+      "targetType": "file"
+    },
+    {
+      "certainty": "confirmed",
+      "classification": "direct",
+      "confidence": 0.95,
+      "depth": 1,
+      "evidencePath": [
+        "edge:symbol:src/lib/cycle-a.ts#cycleA@74:function->symbol:src/lib/util.ts#util@0:function:call:118"
+      ],
+      "evidenceRefs": [
+        "895d1338a8db66aa793b5451e8d6c03cb5f610315edcad070aba4deab2a8167a"
+      ],
+      "id": "50c2f8293d16bfe7745ddb0f2b584672c6824483817418ad9a9644266573b15d",
+      "seedId": "symbol:src/lib/util.ts#util@0:function",
+      "targetId": "symbol:src/lib/cycle-a.ts#cycleA@74:function",
+      "targetPath": "src/lib/cycle-a.ts",
+      "targetType": "symbol"
+    },
+    {
+      "certainty": "confirmed",
+      "classification": "transitive",
+      "confidence": 0.95,
+      "depth": 2,
+      "evidencePath": [
+        "edge:file:src/lib/cycle-a.ts->file:src/lib/util.ts:import:21",
+        "edge:file:src/lib/cycle-b.ts->file:src/lib/cycle-a.ts:import:23"
+      ],
+      "evidenceRefs": [
+        "a8953233ff8f64c26934678a9a1c4c6d90ad0603de5452cadbb76e482c28d235",
+        "2fa23111885021c62ba2d1f0588123f42785ee8a784f045ebf00a37dd87a7a54"
+      ],
+      "id": "554fd3aef124812a1ad1dbb09671f8f2a920b912b3086d8ebe24279f14348357",
+      "seedId": "file:src/lib/util.ts",
+      "targetId": "file:src/lib/cycle-b.ts",
+      "targetPath": "src/lib/cycle-b.ts",
+      "targetType": "file"
+    },
+    {
+      "certainty": "confirmed",
+      "classification": "transitive",
+      "confidence": 0.95,
+      "depth": 2,
+      "evidencePath": [
+        "edge:symbol:src/lib/cycle-a.ts#cycleA@74:function->symbol:src/lib/util.ts#util@0:function:call:118",
+        "edge:symbol:src/lib/cycle-b.ts#cycleB@40:function->symbol:src/lib/cycle-a.ts#cycleA@74:function:call:84"
+      ],
+      "evidenceRefs": [
+        "895d1338a8db66aa793b5451e8d6c03cb5f610315edcad070aba4deab2a8167a",
+        "d115098ef08b6feb1c9708e021ace50435b7a8c0fd15dde6be043528d61ff65b"
+      ],
+      "id": "9dcf44e17fdee8f8355e27c1e84b068bd049cfc5aa5583a1c840551f124abafc",
+      "seedId": "symbol:src/lib/util.ts#util@0:function",
+      "targetId": "symbol:src/lib/cycle-b.ts#cycleB@40:function",
+      "targetPath": "src/lib/cycle-b.ts",
+      "targetType": "symbol"
+    },
+    {
+      "certainty": "confirmed",
+      "classification": "test-only",
+      "confidence": 0.95,
+      "depth": 1,
+      "evidencePath": [
+        "edge:file:src/lib/util.test.ts->file:src/lib/util.ts:import:21"
+      ],
+      "evidenceRefs": [
+        "339d9251e79d52d65422ed83e74658a01f10ddf31670c67ddfe729c5f5847c9f"
+      ],
+      "id": "aa501fba2d42afb483680a0e632cdebd63f362bb47fd6f365408a388c75265c5",
+      "seedId": "file:src/lib/util.ts",
+      "targetId": "file:src/lib/util.test.ts",
+      "targetPath": "src/lib/util.test.ts",
+      "targetType": "file"
+    },
+    {
+      "certainty": "confirmed",
+      "classification": "test-only",
+      "confidence": 0.95,
+      "depth": 1,
+      "evidencePath": [
+        "edge:symbol:src/lib/util.test.ts#testValue@48:variable->symbol:src/lib/util.ts#util@0:function:call:60"
+      ],
+      "evidenceRefs": [
+        "b95bcdfc514dad0d358ca55046972df62f0c08211e5e3dd296c6803bdbdb0d34"
+      ],
+      "id": "cc46761903385f197501ff651bbbca59ec1f3942444cbe40d965e8109dee1062",
+      "seedId": "symbol:src/lib/util.ts#util@0:function",
+      "targetId": "symbol:src/lib/util.test.ts#testValue@48:variable",
+      "targetPath": "src/lib/util.test.ts",
+      "targetType": "symbol"
+    }
+  ],
+  "gaps": [],
+  "scan": {
+    "analysisId": "ANALYSIS_ID",
+    "baseOid": "4790d5b14fa2fef8559f250f108b59f0196d21f9",
+    "baseSnapshotId": "f6f727439dff0c52ba15183a2ab3c528a2c8d036ecd98eeb8063322f14a45d07",
+    "comparison": "direct",
+    "effectiveLimits": {
+      "maxBlobBytes": 2097152,
+      "maxFileBytes": 2097152,
+      "maxGaps": 500,
+      "maxRenameCandidates": 8,
+      "maxSymbolMatchesPerHunk": 16
+    },
+    "evidenceCount": 13,
+    "fileChangeCount": 2,
+    "findingCount": 13,
+    "gapCount": 0,
+    "gitVersion": "GIT_VERSION",
+    "headOid": "a52f684d31a90aae966e6837e82a77a28d4c224c",
+    "headSnapshotId": "d581984306b136560a0d46073caa3cf5e662cce6ebfc4eeb93d94476b6f94b89",
+    "partial": false,
+    "repositoryId": "REPOSITORY_ID",
+    "seedCount": 4,
+    "symbolChangeCount": 2,
+    "visitedNodes": 17
+  },
+  "schemaVersion": "1.0",
+  "tool": {
+    "name": "changeimpact",
+    "phase": "impact-analysis",
+    "version": "0.1.0"
+  }
+}

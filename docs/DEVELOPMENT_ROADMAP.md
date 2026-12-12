@@ -220,7 +220,7 @@ Milestone 2.3 is gated. Stage 0 records the approved decisions in the ADRs and a
 ### Objectives
 Produce the first real blast-radius report: direct/transitive findings, evidence paths, confidence, and gaps.
 
-**Status: in progress.** M3-1/M3-2 (reverse indexes, deterministic BFS with shortest→bottleneck→edge-ID selection, scored/inferred/unknown passes, classifications, truncation gaps) are implemented in the engine and exposed via `runChangeAnalysis().impact`, and M3-3 adds strict `impact-report@1.0` (schema + builder/serializer in `@changeimpact/report`) and the thin `analyze` CLI with unit/builder/CLI-binary tests. M3-4 (Fixture Repo D golden, benchmarks, security/closure gates) remains.
+**Status: implemented.** M3-1/M3-2 deterministic reverse traversal in the engine (`runChangeAnalysis().impact`), M3-3 strict `impact-report@1.0` + `analyze` CLI, and M3-4 Fixture Repo D golden, property/security tests, and tracked benchmarks (`docs/PERFORMANCE.md`: 1k files ~8s, 5k ~21s local — targets met) are merged. M3-4 also fixed two correctness/performance issues found by the benchmark: `ls-tree --long` size-column parsing (blob sizes were silently 0) and per-blob process spawns (replaced with verified `cat-file --batch` streaming).
 
 ### Deliverables
 1. Reverse graph indexes and deterministic level-by-level BFS traversal.
