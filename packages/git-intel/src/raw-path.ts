@@ -107,6 +107,53 @@ export function rawPathDisplay(bytes: Buffer): string {
   return display;
 }
 
+/**
+ * Exact inverse of `rawPathDisplay` (ADR-027): decodes `\\`, `\n`, `\r`,
+ * `\t`, `\u00XX` and `\xNN` escapes back to the original path bytes;
+ * unescaped characters contribute their UTF-8 bytes. Malformed escapes
+ * fail with `E_PATH_ESCAPE`.
+ */
+export function decodeRawPathDisplay(display: string): Buffer {
+  const bytes: number[] = [];
+  const chars = [...display];
+  for (let index = 0; index < chars.length; index += 1) {
+    const ch = chars[index] as string;
+    if (ch !== "\\") {
+      for (const byte of Buffer.from(ch, "utf8")) bytes.push(byte);
+      continue;
+    }
+    const next = chars[index + 1];
+    if (next === undefined) {
+      throw new ChangeImpactError("E_PATH_ESCAPE", "Truncated escape in raw path display.");
+    }
+    if (next === "\\") bytes.push(0x5c);
+    else if (next === "n") bytes.push(0x0a);
+    else if (next === "r") bytes.push(0x0d);
+    else if (next === "t") bytes.push(0x09);
+    else if (next === "x") {
+      const hex = (chars[index + 2] ?? "") + (chars[index + 3] ?? "");
+      if (!/^[0-9a-f]{2}$/u.test(hex)) {
+        throw new ChangeImpactError("E_PATH_ESCAPE", "Malformed \\x escape in raw path display.");
+      }
+      bytes.push(Number.parseInt(hex, 16));
+      index += 3;
+      continue;
+    } else if (next === "u") {
+      const hex4 = chars.slice(index + 2, index + 6).join("");
+      if (!/^00[0-9a-f]{2}$/u.test(hex4)) {
+        throw new ChangeImpactError("E_PATH_ESCAPE", "Malformed \\u escape in raw path display.");
+      }
+      bytes.push(Number.parseInt(hex4, 16));
+      index += 5;
+      continue;
+    } else {
+      throw new ChangeImpactError("E_PATH_ESCAPE", "Unknown escape in raw path display.");
+    }
+    index += 1;
+  }
+  return Buffer.from(bytes);
+}
+
 export function encodeRawPath(
   raw: Uint8Array | Buffer,
   maxBytes: number = DEFAULT_RAW_PATH_BYTES,
