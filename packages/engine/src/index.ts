@@ -16,6 +16,11 @@ export {
   type RunChangeAnalysisOptions,
   type RunChangeAnalysisResult,
 } from "./change-analysis.js";
+export {
+  mapChangedSymbols,
+  type SymbolMappingOptions,
+  type SymbolMappingResult,
+} from "./symbol-mapping.js";
 
 export interface RunScanOptions extends ScanConfigInput {
   root: string;

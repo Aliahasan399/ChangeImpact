@@ -88,6 +88,7 @@ export const GAP_CODES = [
   "unstable-symbol-match",
   "staged-add-deleted-in-worktree",
   "path-collision",
+  "unmapped-line-range",
 ] as const;
 export type GapCode = (typeof GAP_CODES)[number];
 
