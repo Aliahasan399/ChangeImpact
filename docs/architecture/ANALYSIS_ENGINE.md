@@ -1,6 +1,6 @@
 # Analysis Engine — ChangeImpact
 
-Status: Phase 0 design  
+Status: living architecture record — Phases 1–3 implemented; Phase 4 in progress (ADR-031)  
 Scope: JavaScript/TypeScript, static analysis only  
 Related: [DATA_MODEL.md](DATA_MODEL.md), [SECURITY.md](SECURITY.md)
 
@@ -374,12 +374,12 @@ Framework detection informs reporting; execution is out of scope.
 
 | Tier | Method | Confidence |
 | --- | --- | --- |
-| 1 | Test file statically imports the affected file/symbol | 0.95 |
-| 2 | Test path convention maps to source path | 0.7 |
-| 3 | Coverage report (external input) maps line hits to tests | 0.85–0.95 |
+| 1 | Test statically references the affected symbol (symbol edge), or imports the affected file (file edge) | Edge certainty; 0.95 confirmed / 0.85 probable nominal |
+| 2 | Test path convention maps to source path | 0.7 nominal, certainty `inferred` |
+| 3 | Coverage report (external input) maps line hits to symbols — runtime-observed observations only | n/a (no per-test attribution in Istanbul/V8) |
+| 4 | Historical co-change between test and source | 0.4, certainty `inferred` |
 
-> **ADR-031 adjustment:** Istanbul/V8 artifacts are aggregate (no per-test attribution), so Tier 3 in v1 produces runtime-observed symbol coverage observations and test-gap evidence — it never names an individual test. See ADR-031.
-| 4 | Historical co-change between test and source | 0.4 |
+> **ADR-031 adjustment:** Istanbul/V8 artifacts are aggregate (no per-test attribution), so Tier 3 in v1 produces runtime-observed symbol coverage observations and test-gap evidence — it never names an individual test. See ADR-031 decisions 2–4 and amendment R6/R9.
 
 Recommendation rank: tier, then graph distance, then test path. Emit `test-gap` findings for affected nodes with no tier 1–2 mapping.
 

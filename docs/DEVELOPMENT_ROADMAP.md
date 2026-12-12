@@ -50,7 +50,7 @@ Phases 5 and 6 can run in parallel after Phase 4. Phase 7 depends on Phase 4 and
 
 ## Phase 1 — Repository intelligence
 
-**Status: implemented.** Local Windows checks pass; Linux CI is configured and must be confirmed by the CI run.
+**Status: implemented and CI-verified (Windows + Linux matrix).** The line below is retained from the original Phase 1 record: local Windows checks pass; Linux CI is configured and must be confirmed by the CI run.
 
 ### Scope
 
@@ -313,7 +313,7 @@ Turn findings into actionable priorities: which tests to run, what is untested, 
 ### Required tests
 - Unit: tier mapping, coverage mapping, each risk factor, band thresholds, reduced model.
 - Integration: fixture E golden JSON + Markdown snapshot.
-- Contract: report schema 1.0 stays backward compatible.
+- Contract: report schema 1.0 stays backward compatible (Phase 4 emits `impact-report@1.1` per ADR-031; the 1.1 parser still accepts 1.0 documents).
 - Security: Markdown injection from file names is escaped.
 
 ### Risks
