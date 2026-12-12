@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -123,7 +123,13 @@ describe("WORKING_TREE analysis (ADR-025)", () => {
 
   it("detects staged mode-only changes", async () => {
     const { dir, base } = initRepo();
-    git(dir, "update-index", "--chmod=+x", "mode.sh");
+    // POSIX: the worktree diff reads the on-disk mode, so chmod the file.
+    // Windows (core.fileMode=false): force the index mode instead.
+    if (process.platform === "win32") {
+      git(dir, "update-index", "--chmod=+x", "mode.sh");
+    } else {
+      chmodSync(path.join(dir, "mode.sh"), 0o755);
+    }
     const result = await wt(dir, base);
     const modeOnly = result.changeSet.files.find((f) => f.kind === "mode-only");
     expect(modeOnly).toBeDefined();
