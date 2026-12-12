@@ -8,6 +8,7 @@ import {
   toPosixPath,
   type AnalysisGap,
   type GapCode,
+  type RawPath,
   type ScanConfigInput,
   type ScanManifest,
   type ScannedFile,
@@ -424,6 +425,16 @@ export async function scanRepository(
 
   await walk(root, 0);
 
+  return finishManifest(root, files, unsupported, gaps);
+}
+
+/** Shared manifest finishing for filesystem and virtual scans (M2-6). */
+function finishManifest(
+  root: string,
+  files: ScannedFile[],
+  unsupported: ReadonlyMap<string, number>,
+  gaps: GapCollector,
+): ScanManifest {
   for (const [extension, count] of [...unsupported.entries()].sort((a, b) =>
     compareCodeUnits(a[0], b[0]),
   )) {
@@ -453,4 +464,298 @@ export async function scanRepository(
     gaps: collectedGaps,
     scannerVersion: REPO_INTEL_VERSION,
   };
+}
+
+export interface VirtualFileInput {
+  /** Canonical ADR-027 identity (constructed via git-intel rawPathFromBytes upstream). */
+  readonly rawPath: RawPath;
+  readonly content: Uint8Array;
+  /**
+   * Optional declared byte size for oversize sentinels (M2-6 engine
+   * integration): callers that must not materialize an oversize blob pass
+   * short/empty `content` with `declaredSize` above the scan cap; the
+   * scanner then reports `file-too-large` without ever holding the bytes.
+   * A declared size that differs from `content.length` while staying at or
+   * below the cap is rejected (`E_USAGE`) as ambiguous.
+   */
+  readonly declaredSize?: number;
+}
+
+function decodedPathForFiltering(rawPath: RawPath): string {
+  // ADR-027/§7.4.1: filtering derives from raw bytes via Node UTF-8 decoding
+  // (replacement decoding for invalid sequences), never from display.
+  return Buffer.from(rawPath.rawBase64, "base64").toString("utf8");
+}
+
+/**
+ * Scan validated in-memory Git blob contents under the identical policy as
+ * `scanRepository` (ADR-017/023/027, M2-6): same classification, caps,
+ * ignore/exclusion semantics and gap generation, with no filesystem access
+ * and no temporary materialization. RawPath identity is re-validated
+ * (digest over decoded bytes); display collisions fail `E_PATH_ESCAPE`.
+ * The manifest root is the synthetic `"/"` anchor (never a host path).
+ */
+export function scanVirtualFiles(
+  inputs: readonly VirtualFileInput[],
+  configInput: ScanConfigInput = {},
+): ScanManifest {
+  const config = resolveScanConfig(configInput);
+  const gaps = new GapCollector(config.maxGaps);
+  const unsupported = new Map<string, number>();
+  const files: ScannedFile[] = [];
+
+  interface Entry {
+    readonly rawPath: RawPath;
+    readonly display: string;
+    readonly decoded: string;
+    readonly content: Buffer;
+    /** Effective size for cap accounting (`declaredSize` for sentinels). */
+    readonly effectiveSize: number;
+  }
+  const entries: Entry[] = [];
+  const byRawBase64 = new Map<string, string>();
+  const byDisplay = new Map<string, string>();
+  for (const input of inputs) {
+    const bytes = Buffer.from(input.rawPath.rawBase64, "base64");
+    if (bytes.toString("base64") !== input.rawPath.rawBase64) {
+      throw new ChangeImpactError(
+        "E_PATH_ESCAPE",
+        "Virtual file rawBase64 is not canonical base64.",
+      );
+    }
+    if (hashBuffer(bytes) !== input.rawPath.rawDigest) {
+      throw new ChangeImpactError(
+        "E_PATH_ESCAPE",
+        "Virtual file rawDigest does not match raw path bytes.",
+      );
+    }
+    if (bytes.length === 0 || bytes.includes(0)) {
+      throw new ChangeImpactError(
+        "E_PATH_ESCAPE",
+        "Virtual file raw path is empty or contains NUL.",
+      );
+    }
+    const previousDisplay = byRawBase64.get(input.rawPath.rawBase64);
+    if (previousDisplay !== undefined) {
+      gaps.add("scan-error", "Duplicate virtual path skipped.", input.rawPath.display);
+      continue;
+    }
+    const previousRaw = byDisplay.get(input.rawPath.display);
+    if (previousRaw !== undefined && previousRaw !== input.rawPath.rawBase64) {
+      throw new ChangeImpactError(
+        "E_PATH_ESCAPE",
+        "Virtual file display path collides across distinct raw paths.",
+        { path: input.rawPath.display },
+      );
+    }
+    const declared = input.declaredSize;
+    if (declared !== undefined) {
+      if (!Number.isSafeInteger(declared) || declared < 0) {
+        throw new ChangeImpactError(
+          "E_USAGE",
+          "Virtual file declaredSize must be a non-negative safe integer.",
+        );
+      }
+      if (declared < input.content.length) {
+        throw new ChangeImpactError(
+          "E_USAGE",
+          "Virtual file declaredSize is smaller than its content.",
+        );
+      }
+      if (declared !== input.content.length && declared <= config.maxFileBytes) {
+        throw new ChangeImpactError(
+          "E_USAGE",
+          "Virtual file declaredSize sentinel must exceed the scan file-size cap.",
+        );
+      }
+    }
+    byRawBase64.set(input.rawPath.rawBase64, input.rawPath.display);
+    byDisplay.set(input.rawPath.display, input.rawPath.rawBase64);
+    entries.push({
+      rawPath: input.rawPath,
+      display: input.rawPath.display,
+      decoded: decodedPathForFiltering(input.rawPath),
+      content: Buffer.from(input.content),
+      effectiveSize: declared ?? input.content.length,
+    });
+  }
+  entries.sort((a, b) => compareCodeUnits(a.display, b.display));
+
+  // Entry/dir caps mirror the filesystem walker's accounting. Counting is
+  // conservative: entries under hard-ignored directories still count here
+  // (the walker never descends into them), so a snapshot committing a huge
+  // tree under e.g. `node_modules/` can hit `maxEntries` where a filesystem
+  // scan of the same tree would not. Caps are hard failures either way.
+  const directorySet = new Set<string>();
+  for (const entry of entries) {
+    const segments = entry.decoded.split("/");
+    for (let depth = 1; depth < segments.length; depth += 1) {
+      directorySet.add(segments.slice(0, depth).join("/"));
+    }
+  }
+  if (1 + directorySet.size > config.maxDirectories) {
+    throw new ChangeImpactError(
+      "E_LIMIT_EXCEEDED",
+      `Directory count exceeds the configured maximum of ${config.maxDirectories}.`,
+      { maxDirectories: config.maxDirectories },
+    );
+  }
+  if (entries.length + directorySet.size > config.maxEntries) {
+    throw new ChangeImpactError(
+      "E_LIMIT_EXCEEDED",
+      `Visited entry count exceeds the configured maximum of ${config.maxEntries}.`,
+      { maxEntries: config.maxEntries },
+    );
+  }
+
+  const ignoreTexts: string[] = [];
+  for (const name of [".gitignore", ".changeimpactignore"]) {
+    const ignoreEntry = entries.find((e) => e.display === name);
+    if (ignoreEntry === undefined) continue;
+    const cap = Math.min(config.maxFileBytes, 1024 * 1024);
+    if (ignoreEntry.effectiveSize > cap) {
+      gaps.add(
+        "file-too-large",
+        `Ignore file exceeds the ${cap}-byte read cap and was not applied.`,
+        name,
+      );
+      continue;
+    }
+    ignoreTexts.push(ignoreEntry.content.toString("utf8"));
+  }
+  let ignoreRules: Ignore;
+  try {
+    ignoreRules = ignore().add(ignoreTexts.join("\n"));
+  } catch {
+    gaps.add(
+      "scan-error",
+      "Ignore rules could not be parsed; continuing with built-in ignores only.",
+    );
+    ignoreRules = ignore();
+  }
+  const excludeMatcher =
+    config.exclude.length === 0 ? () => false : picomatch(config.exclude, { dot: true });
+
+  const tooDeepDirectories = new Set<string>();
+  let totalBytes = 0;
+
+  // The `ignore` matcher throws on paths outside its relative-path contract;
+  // unsafe decoded paths (absolute, empty/dot/dot-dot segments) are gapped
+  // here instead, mirroring manifest eligibility (ADR-027 identity layer
+  // still preserves the raw bytes upstream).
+  const safeIgnores = (patternPath: string): boolean => {
+    try {
+      return ignoreRules.ignores(patternPath);
+    } catch {
+      return false;
+    }
+  };
+
+  for (const entry of entries) {
+    const segments = entry.decoded.split("/");
+    if (
+      entry.decoded.startsWith("/") ||
+      segments.some((s) => s === "" || s === "." || s === "..")
+    ) {
+      gaps.add(
+        "path-escape",
+        "Virtual path is not a safe relative POSIX path.",
+        entry.display,
+      );
+      continue;
+    }
+    const basename = segments[segments.length - 1] as string;
+    const ancestorDirs: string[] = [];
+    const ancestorDisplays: string[] = [];
+    const displaySegments = entry.display.split("/");
+    for (let depth = 1; depth < segments.length; depth += 1) {
+      ancestorDirs.push(segments.slice(0, depth).join("/"));
+      // Display segments align 1:1 with decoded segments (escaped sequences
+      // never contain `/`); gaps always report the display form (ADR-027).
+      ancestorDisplays.push(displaySegments.slice(0, depth).join("/"));
+    }
+    if (ancestorDirs.some((dir) => isHardIgnoredDirectory(dir.split("/").at(-1) as string))) {
+      continue;
+    }
+    if (isHardIgnoredFile(basename)) {
+      continue;
+    }
+    if (ancestorDirs.some((dir) => safeIgnores(`${dir}/`))) {
+      continue;
+    }
+    if (safeIgnores(entry.decoded)) {
+      continue;
+    }
+    if (
+      ancestorDirs.some((dir) => isExcluded(excludeMatcher, dir)) ||
+      isExcluded(excludeMatcher, entry.decoded)
+    ) {
+      continue;
+    }
+    const tooDeepIndex = ancestorDirs.findIndex(
+      (dir) => dir.split("/").length > config.maxDepth,
+    );
+    if (tooDeepIndex >= 0) {
+      const tooDeepAncestor = ancestorDirs[tooDeepIndex] as string;
+      if (!tooDeepDirectories.has(tooDeepAncestor)) {
+        tooDeepDirectories.add(tooDeepAncestor);
+        gaps.add(
+          "scan-depth-limit",
+          `Directory depth exceeded the configured maximum of ${config.maxDepth}.`,
+          ancestorDisplays[tooDeepIndex] as string,
+        );
+      }
+      continue;
+    }
+
+    const classification = classifyPath(entry.decoded);
+    if (classification === undefined) {
+      const dot = entry.decoded.lastIndexOf(".");
+      const extension = dot >= 0 ? entry.decoded.slice(dot) : "(none)";
+      unsupported.set(extension, (unsupported.get(extension) ?? 0) + 1);
+      continue;
+    }
+    if (entry.effectiveSize > config.maxFileBytes) {
+      gaps.add(
+        "file-too-large",
+        `File exceeds the configured maximum of ${config.maxFileBytes} bytes.`,
+        entry.display,
+      );
+      continue;
+    }
+    totalBytes += entry.effectiveSize;
+    if (totalBytes > config.maxTotalBytes) {
+      throw new ChangeImpactError(
+        "E_LIMIT_EXCEEDED",
+        `Total scan size exceeds the configured maximum of ${config.maxTotalBytes} bytes.`,
+        { maxTotalBytes: config.maxTotalBytes, path: entry.display },
+      );
+    }
+    if (looksBinary(entry.content)) {
+      gaps.add(
+        "binary-file",
+        "Binary content detected; file was not parsed.",
+        entry.display,
+      );
+      continue;
+    }
+    files.push({
+      path: entry.display,
+      language: classification.language,
+      role: classification.role,
+      isTest: classification.isTest,
+      size: entry.effectiveSize,
+      contentHash: hashBuffer(entry.content),
+      content: entry.content.toString("utf8"),
+    });
+    if (files.length > config.maxFiles) {
+      throw new ChangeImpactError(
+        "E_LIMIT_EXCEEDED",
+        `File count exceeds the configured maximum of ${config.maxFiles}.`,
+        { maxFiles: config.maxFiles, path: entry.display },
+      );
+    }
+  }
+
+  return finishManifest("/", files, unsupported, gaps);
 }
