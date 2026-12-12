@@ -1,0 +1,473 @@
+{
+  "files": [
+    {
+      "binary": true,
+      "gaps": [
+        {
+          "code": "binary-diff",
+          "count": 1,
+          "detail": "binary-marker",
+          "filePath": "assets/blob.dat"
+        }
+      ],
+      "hunks": [],
+      "id": "51a8e157a80755a91e88de6b4d07150dff063b72d591de77bc010859b242fdf2",
+      "kind": "modified",
+      "modeChanged": false,
+      "newMode": "file",
+      "newOid": "6a300eba556e96fbf5ef183033b05a200d461d08",
+      "newPath": {
+        "display": "assets/blob.dat",
+        "rawBase64": "YXNzZXRzL2Jsb2IuZGF0",
+        "rawDigest": "f4209a2f560c1346e674abbb7fc18b7b0b7d6619a2675244b02fb07dbbb5f178"
+      },
+      "oldMode": "file",
+      "oldOid": "baf0c8a606fafa943de310b5bc165d73abe36881",
+      "oldPath": {
+        "display": "assets/blob.dat",
+        "rawBase64": "YXNzZXRzL2Jsb2IuZGF0",
+        "rawDigest": "f4209a2f560c1346e674abbb7fc18b7b0b7d6619a2675244b02fb07dbbb5f178"
+      }
+    },
+    {
+      "binary": false,
+      "gaps": [],
+      "hunks": [
+        {
+          "id": "76181f2d824c5508b8ae7d5d9e22fe6303450821d8883fb4c3e614d05398a171",
+          "newLines": 1,
+          "newStart": 1,
+          "oldLines": 0,
+          "oldStart": 0
+        }
+      ],
+      "id": "55457e3f1cd06f834cc0e8df0170f7265b7c770550e3c88116ec785913eb6b96",
+      "kind": "added",
+      "modeChanged": false,
+      "newMode": "file",
+      "newOid": "f5dbf03c67e0f10e226eb6b0a72937c2326da503",
+      "newPath": {
+        "display": "src/added.ts",
+        "rawBase64": "c3JjL2FkZGVkLnRz",
+        "rawDigest": "9f3504afdffb49d8af916ea3cfad94b748ad5314e9e02a60daed2fe3e5426b6f"
+      }
+    },
+    {
+      "binary": false,
+      "gaps": [],
+      "hunks": [
+        {
+          "id": "56091aa443f2469c634cd69d08ef91b5ddb135662b20f8503d0e8f1638c03adc",
+          "newLines": 0,
+          "newStart": 0,
+          "oldLines": 1,
+          "oldStart": 1
+        }
+      ],
+      "id": "cdeeab8c560f84aa7c75742c0cb5ffe42b54f202a45bf3e147027de9fef5a894",
+      "kind": "deleted",
+      "modeChanged": false,
+      "oldMode": "file",
+      "oldOid": "58cf730a8d7f97f23104cfaa71485607ceebe2fc",
+      "oldPath": {
+        "display": "src/deleted.ts",
+        "rawBase64": "c3JjL2RlbGV0ZWQudHM=",
+        "rawDigest": "ddc224fea35127c6ec91b73a3aaf838cefc9726220342dab92d78b0af34c18f3"
+      }
+    },
+    {
+      "binary": false,
+      "gaps": [],
+      "hunks": [
+        {
+          "id": "44315896ffd277eb48e1be89890f19ab9b6665036d7c6543338ccfd7dd12a248",
+          "newLines": 1,
+          "newStart": 1,
+          "oldLines": 1,
+          "oldStart": 1
+        },
+        {
+          "id": "d9f4fbe565f3509e381483ad8df51c325558be8bd230fc609f9758fda3e04e98",
+          "newLines": 1,
+          "newStart": 6,
+          "oldLines": 1,
+          "oldStart": 6
+        },
+        {
+          "id": "5a86d0322b310f706172979033f688dce447e3b9ed617d12ee83e57678db875c",
+          "newLines": 0,
+          "newStart": 12,
+          "oldLines": 4,
+          "oldStart": 13
+        },
+        {
+          "id": "f3b02dcf0a5babe0e08d34194157d08e9b1173c633591bff4e3b2e4bba31a105",
+          "newLines": 1,
+          "newStart": 17,
+          "oldLines": 1,
+          "oldStart": 21
+        },
+        {
+          "id": "886ae85b92d4b386fba3f3827ff49e0379c02320b5a2dcc0bd4bf62234ae5eba",
+          "newLines": 1,
+          "newStart": 22,
+          "oldLines": 0,
+          "oldStart": 25
+        },
+        {
+          "id": "5f3a791564fbbdab62c2db860d5f299b19bbc7554aa7dd9151c49aa4ada926c7",
+          "newLines": 4,
+          "newStart": 25,
+          "oldLines": 0,
+          "oldStart": 27
+        }
+      ],
+      "id": "315f250186cab339bbc3a8011c106f1e5c05712a1822cc4e69937591943e768c",
+      "kind": "modified",
+      "modeChanged": false,
+      "newMode": "file",
+      "newOid": "39c1320a0f0d90544576163963f08f3c549ccc93",
+      "newPath": {
+        "display": "src/math.ts",
+        "rawBase64": "c3JjL21hdGgudHM=",
+        "rawDigest": "9c6e445a719b33e276684bdf95c69e617f0303638d44cf90d61295f2720ecc63"
+      },
+      "oldMode": "file",
+      "oldOid": "339bb8c29937faa03ec8e2ec7c3b1f086becb140",
+      "oldPath": {
+        "display": "src/math.ts",
+        "rawBase64": "c3JjL21hdGgudHM=",
+        "rawDigest": "9c6e445a719b33e276684bdf95c69e617f0303638d44cf90d61295f2720ecc63"
+      }
+    },
+    {
+      "binary": false,
+      "gaps": [],
+      "hunks": [
+        {
+          "id": "a8ae4737bc82813d73c21b1befe883576ea6e577933990c6fced3ca0d867ea48",
+          "newLines": 1,
+          "newStart": 2,
+          "oldLines": 1,
+          "oldStart": 2
+        }
+      ],
+      "id": "15d6ec22a7b0abed3fe2282a3356c7de038129f04dc8b8dd51bb6761ad0616dd",
+      "kind": "renamed",
+      "modeChanged": false,
+      "newMode": "file",
+      "newOid": "d8b21450271a289ff1eb15e40fe16a0f70f33a32",
+      "newPath": {
+        "display": "src/new-name.ts",
+        "rawBase64": "c3JjL25ldy1uYW1lLnRz",
+        "rawDigest": "06f7567b8f794a22b9ec46ec5711c0bc1c29c824b3a2761fda4bf93a39479744"
+      },
+      "oldMode": "file",
+      "oldOid": "c4070f82463e97e59ba30b6daa78b465e98db3e4",
+      "oldPath": {
+        "display": "src/old-name.ts",
+        "rawBase64": "c3JjL29sZC1uYW1lLnRz",
+        "rawDigest": "f37bc1accef4e830f88980c53e3c8db1df0e554943c16bec937dbe1f76c5150c"
+      },
+      "similarity": 70
+    },
+    {
+      "binary": false,
+      "gaps": [
+        {
+          "code": "mode-only-change",
+          "count": 1,
+          "detail": "same-oid-mode-change",
+          "filePath": "src/run.ts"
+        }
+      ],
+      "hunks": [],
+      "id": "c6599c8348872404a117c0dd6f925a973bbcc8ef76a95714fd99bf3f7c920142",
+      "kind": "mode-only",
+      "modeChanged": true,
+      "newMode": "executable",
+      "newOid": "d64cf70fd345039fdf2b2f9762de93c516336d14",
+      "newPath": {
+        "display": "src/run.ts",
+        "rawBase64": "c3JjL3J1bi50cw==",
+        "rawDigest": "69c9100f2a3041c22e8fddf77d13fd7eb1aa42a8a200aa35a81ea589c135e66a"
+      },
+      "oldMode": "file",
+      "oldOid": "d64cf70fd345039fdf2b2f9762de93c516336d14",
+      "oldPath": {
+        "display": "src/run.ts",
+        "rawBase64": "c3JjL3J1bi50cw==",
+        "rawDigest": "69c9100f2a3041c22e8fddf77d13fd7eb1aa42a8a200aa35a81ea589c135e66a"
+      }
+    },
+    {
+      "binary": false,
+      "gaps": [],
+      "hunks": [
+        {
+          "id": "f053d71f9af53b81a4926318081a252f2441cd64cf3bda31140ade122beb006c",
+          "newLines": 1,
+          "newStart": 2,
+          "oldLines": 1,
+          "oldStart": 2
+        }
+      ],
+      "id": "707b29cda1fe2ac1d58a86fa091e2a9503172313108806cbaa76ce1a255edbc5",
+      "kind": "modified",
+      "modeChanged": false,
+      "newMode": "file",
+      "newOid": "3470fe87bbba9215e30c43e7e3e43bbdddc3b29a",
+      "newPath": {
+        "display": "src/with space.ts",
+        "rawBase64": "c3JjL3dpdGggc3BhY2UudHM=",
+        "rawDigest": "e10ce55d1c649c34cb38296642f1201564a1a26b9cbeab704bcb2f99885c6ab4"
+      },
+      "oldMode": "file",
+      "oldOid": "65697a1f8c9085adf61f416eca9a8ea2ebd90b1e",
+      "oldPath": {
+        "display": "src/with space.ts",
+        "rawBase64": "c3JjL3dpdGggc3BhY2UudHM=",
+        "rawDigest": "e10ce55d1c649c34cb38296642f1201564a1a26b9cbeab704bcb2f99885c6ab4"
+      }
+    }
+  ],
+  "gaps": [
+    {
+      "code": "binary-diff",
+      "count": 1,
+      "detail": "binary-marker",
+      "filePath": "assets/blob.dat"
+    },
+    {
+      "code": "mode-only-change",
+      "count": 1,
+      "detail": "same-oid-mode-change",
+      "filePath": "src/run.ts"
+    }
+  ],
+  "scan": {
+    "analysisId": "ANALYSIS_ID",
+    "baseOid": "1d2089a3cf743b71226b284fa3950aafcb9213de",
+    "baseSnapshotId": "c50889f733023e7b310e6d6f2d309ce57dda1035febe1a6e26cbe1810cf56d4e",
+    "comparison": "direct",
+    "effectiveLimits": {
+      "maxBlobBytes": 2097152,
+      "maxFileBytes": 2097152,
+      "maxGaps": 500,
+      "maxRenameCandidates": 8,
+      "maxSymbolMatchesPerHunk": 16
+    },
+    "fileChangeCount": 7,
+    "gapCount": 2,
+    "gitVersion": "GIT_VERSION",
+    "headOid": "3bc588bd0b74b9c477f5b7fbc8d0916669989109",
+    "headSnapshotId": "6ef0816e73bc887a03aaea26523585e2b1446987993f0f5f9581e5f3617ff362",
+    "hunkCount": 10,
+    "repositoryId": "REPOSITORY_ID",
+    "symbolChangeCount": 10
+  },
+  "schemaVersion": "1.0",
+  "symbolChanges": [
+    {
+      "certainty": "confirmed",
+      "changeId": "55457e3f1cd06f834cc0e8df0170f7265b7c770550e3c88116ec785913eb6b96",
+      "confidenceBasis": "added-lines",
+      "hunkId": "76181f2d824c5508b8ae7d5d9e22fe6303450821d8883fb4c3e614d05398a171",
+      "id": "4ad9c9480d241c435321120ef0fa785af9eae73fb3e3ad25b55d71064da0b8b4",
+      "kind": "symbol-added",
+      "lineRange": {
+        "end": 1,
+        "start": 1
+      },
+      "newSymbolId": "symbol:src/added.ts#addedValue@13:variable",
+      "symbolId": "symbol:src/added.ts#addedValue@13:variable",
+      "targetPath": {
+        "display": "src/added.ts",
+        "rawBase64": "c3JjL2FkZGVkLnRz",
+        "rawDigest": "9f3504afdffb49d8af916ea3cfad94b748ad5314e9e02a60daed2fe3e5426b6f"
+      }
+    },
+    {
+      "certainty": "confirmed",
+      "changeId": "cdeeab8c560f84aa7c75742c0cb5ffe42b54f202a45bf3e147027de9fef5a894",
+      "confidenceBasis": "deleted-lines",
+      "hunkId": "56091aa443f2469c634cd69d08ef91b5ddb135662b20f8503d0e8f1638c03adc",
+      "id": "a12edf3226215499dbd9ad4ca379393f33afd397ded52fd6c0690906054f5934",
+      "kind": "symbol-deleted",
+      "lineRange": {
+        "end": 1,
+        "start": 1
+      },
+      "oldSymbolId": "symbol:src/deleted.ts#deletedValue@13:variable",
+      "symbolId": "symbol:src/deleted.ts#deletedValue@13:variable",
+      "targetPath": {
+        "display": "src/deleted.ts",
+        "rawBase64": "c3JjL2RlbGV0ZWQudHM=",
+        "rawDigest": "ddc224fea35127c6ec91b73a3aaf838cefc9726220342dab92d78b0af34c18f3"
+      }
+    },
+    {
+      "certainty": "confirmed",
+      "changeId": "315f250186cab339bbc3a8011c106f1e5c05712a1822cc4e69937591943e768c",
+      "confidenceBasis": "signature-hash",
+      "hunkId": "d9f4fbe565f3509e381483ad8df51c325558be8bd230fc609f9758fda3e04e98",
+      "id": "08cf3b31574b8fcf71f69df689a73cf32ef10c22fe0fa59f92c4675ac2b5ac4a",
+      "kind": "body-changed",
+      "lineRange": {
+        "end": 7,
+        "start": 5
+      },
+      "newSymbolId": "symbol:src/math.ts#mul@82:function",
+      "oldSymbolId": "symbol:src/math.ts#mul@71:function",
+      "symbolId": "symbol:src/math.ts#mul@82:function",
+      "targetPath": {
+        "display": "src/math.ts",
+        "rawBase64": "c3JjL21hdGgudHM=",
+        "rawDigest": "9c6e445a719b33e276684bdf95c69e617f0303638d44cf90d61295f2720ecc63"
+      }
+    },
+    {
+      "certainty": "confirmed",
+      "changeId": "315f250186cab339bbc3a8011c106f1e5c05712a1822cc4e69937591943e768c",
+      "confidenceBasis": "signature-and-body-hash",
+      "hunkId": "886ae85b92d4b386fba3f3827ff49e0379c02320b5a2dcc0bd4bf62234ae5eba",
+      "id": "a356bd395180b0868101d9368e3e70367cacbd2bab4612cc2e59c4df048b9753",
+      "kind": "comment-only",
+      "lineRange": {
+        "end": 24,
+        "start": 21
+      },
+      "newSymbolId": "symbol:src/math.ts#commented@306:function",
+      "oldSymbolId": "symbol:src/math.ts#commented@355:function",
+      "symbolId": "symbol:src/math.ts#commented@306:function",
+      "targetPath": {
+        "display": "src/math.ts",
+        "rawBase64": "c3JjL21hdGgudHM=",
+        "rawDigest": "9c6e445a719b33e276684bdf95c69e617f0303638d44cf90d61295f2720ecc63"
+      }
+    },
+    {
+      "certainty": "confirmed",
+      "changeId": "315f250186cab339bbc3a8011c106f1e5c05712a1822cc4e69937591943e768c",
+      "confidenceBasis": "body-hash",
+      "hunkId": "f3b02dcf0a5babe0e08d34194157d08e9b1173c633591bff4e3b2e4bba31a105",
+      "id": "435484a02fbd429b5ebfd88ba018dbf51c598a570bcdfa3835ffc4b25b1ad06d",
+      "kind": "export-changed",
+      "lineRange": {
+        "end": 19,
+        "start": 17
+      },
+      "newSymbolId": "symbol:src/math.ts#keepExport@259:function",
+      "oldSymbolId": "symbol:src/math.ts#keepExport@301:function",
+      "symbolId": "symbol:src/math.ts#keepExport@259:function",
+      "targetPath": {
+        "display": "src/math.ts",
+        "rawBase64": "c3JjL21hdGgudHM=",
+        "rawDigest": "9c6e445a719b33e276684bdf95c69e617f0303638d44cf90d61295f2720ecc63"
+      }
+    },
+    {
+      "certainty": "confirmed",
+      "changeId": "315f250186cab339bbc3a8011c106f1e5c05712a1822cc4e69937591943e768c",
+      "confidenceBasis": "body-hash",
+      "hunkId": "44315896ffd277eb48e1be89890f19ab9b6665036d7c6543338ccfd7dd12a248",
+      "id": "0e0c9cd968adc1c41edb20e13f024d0e054e76bd69e2843ea9b7d63a1d4d602f",
+      "kind": "signature-changed",
+      "lineRange": {
+        "end": 3,
+        "start": 1
+      },
+      "newSymbolId": "symbol:src/math.ts#add@0:function",
+      "oldSymbolId": "symbol:src/math.ts#add@0:function",
+      "symbolId": "symbol:src/math.ts#add@0:function",
+      "targetPath": {
+        "display": "src/math.ts",
+        "rawBase64": "c3JjL21hdGgudHM=",
+        "rawDigest": "9c6e445a719b33e276684bdf95c69e617f0303638d44cf90d61295f2720ecc63"
+      }
+    },
+    {
+      "certainty": "confirmed",
+      "changeId": "315f250186cab339bbc3a8011c106f1e5c05712a1822cc4e69937591943e768c",
+      "confidenceBasis": "added-lines",
+      "hunkId": "5f3a791564fbbdab62c2db860d5f299b19bbc7554aa7dd9151c49aa4ada926c7",
+      "id": "8eadc7102cb747a4252ffe8712731d554be6636e63f650f2b51773d6e5f70863",
+      "kind": "symbol-added",
+      "lineRange": {
+        "end": 28,
+        "start": 26
+      },
+      "newSymbolId": "symbol:src/math.ts#added@376:function",
+      "symbolId": "symbol:src/math.ts#added@376:function",
+      "targetPath": {
+        "display": "src/math.ts",
+        "rawBase64": "c3JjL21hdGgudHM=",
+        "rawDigest": "9c6e445a719b33e276684bdf95c69e617f0303638d44cf90d61295f2720ecc63"
+      }
+    },
+    {
+      "certainty": "confirmed",
+      "changeId": "315f250186cab339bbc3a8011c106f1e5c05712a1822cc4e69937591943e768c",
+      "confidenceBasis": "deleted-lines",
+      "hunkId": "5a86d0322b310f706172979033f688dce447e3b9ed617d12ee83e57678db875c",
+      "id": "82de0b70d281e04d6357edbcaab44ce39971580b35fa1e84f070dd06134387e5",
+      "kind": "symbol-deleted",
+      "lineRange": {
+        "end": 15,
+        "start": 13
+      },
+      "oldSymbolId": "symbol:src/math.ts#gone@193:function",
+      "symbolId": "symbol:src/math.ts#gone@193:function",
+      "targetPath": {
+        "display": "src/math.ts",
+        "rawBase64": "c3JjL21hdGgudHM=",
+        "rawDigest": "9c6e445a719b33e276684bdf95c69e617f0303638d44cf90d61295f2720ecc63"
+      }
+    },
+    {
+      "certainty": "probable",
+      "changeId": "15d6ec22a7b0abed3fe2282a3356c7de038129f04dc8b8dd51bb6761ad0616dd",
+      "confidenceBasis": "rename-signature-hash",
+      "hunkId": "a8ae4737bc82813d73c21b1befe883576ea6e577933990c6fced3ca0d867ea48",
+      "id": "ec23d1c5624712cf6244803eab2f29b60aeee8d849199c23ba9d55a8f05d6d54",
+      "kind": "body-changed",
+      "lineRange": {
+        "end": 3,
+        "start": 1
+      },
+      "newSymbolId": "symbol:src/new-name.ts#oldName@0:function",
+      "oldSymbolId": "symbol:src/old-name.ts#oldName@0:function",
+      "symbolId": "symbol:src/new-name.ts#oldName@0:function",
+      "targetPath": {
+        "display": "src/new-name.ts",
+        "rawBase64": "c3JjL25ldy1uYW1lLnRz",
+        "rawDigest": "06f7567b8f794a22b9ec46ec5711c0bc1c29c824b3a2761fda4bf93a39479744"
+      }
+    },
+    {
+      "certainty": "confirmed",
+      "changeId": "707b29cda1fe2ac1d58a86fa091e2a9503172313108806cbaa76ce1a255edbc5",
+      "confidenceBasis": "signature-hash",
+      "hunkId": "f053d71f9af53b81a4926318081a252f2441cd64cf3bda31140ade122beb006c",
+      "id": "dc87e18d133c8245202054a7f656338f70778a4040c5f909a083e8086de18562",
+      "kind": "body-changed",
+      "lineRange": {
+        "end": 3,
+        "start": 1
+      },
+      "newSymbolId": "symbol:src/with space.ts#spaced@0:function",
+      "oldSymbolId": "symbol:src/with space.ts#spaced@0:function",
+      "symbolId": "symbol:src/with space.ts#spaced@0:function",
+      "targetPath": {
+        "display": "src/with space.ts",
+        "rawBase64": "c3JjL3dpdGggc3BhY2UudHM=",
+        "rawDigest": "e10ce55d1c649c34cb38296642f1201564a1a26b9cbeab704bcb2f99885c6ab4"
+      }
+    }
+  ],
+  "tool": {
+    "name": "changeimpact",
+    "phase": "git-intelligence",
+    "version": "0.1.0"
+  }
+}

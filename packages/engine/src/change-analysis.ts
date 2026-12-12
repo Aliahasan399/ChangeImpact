@@ -45,6 +45,7 @@ import {
   type AnalysisId,
   type AnalysisGap,
   type ComparisonMode,
+  type EffectiveLimits,
   type GitChangeSet,
   type GitConfig,
   type GitConfigInput,
@@ -125,6 +126,8 @@ export interface RunChangeAnalysisResult {
   readonly symbolChanges: SymbolChange[];
   /** Mapping-derived gaps (ambiguity, unstable matches, unmapped ranges). */
   readonly symbolMappingGaps: AnalysisGap[];
+  /** Content-affecting effective limits hashed into `analysisId` (ADR-025/028). */
+  readonly effectiveLimits: EffectiveLimits;
 }
 
 /** `change-report@1.0` schema version (ADR-028), hashed into analysisId. */
@@ -523,6 +526,13 @@ export async function runChangeAnalysis(
     );
   }
 
+  const effectiveLimits: EffectiveLimits = {
+    maxFileBytes: scanConfig.maxFileBytes,
+    maxBlobBytes: gitConfig.maxBlobBytes,
+    maxGaps: scanConfig.maxGaps,
+    maxSymbolMatchesPerHunk: gitConfig.maxSymbolMatchesPerHunk,
+    maxRenameCandidates: gitConfig.maxRenameCandidates,
+  };
   const id = analysisId({
     baseSnapshotId: baseSnapshot.id,
     headSnapshotId: headSnapshot.id,
@@ -533,13 +543,7 @@ export async function runChangeAnalysis(
       detectCopies: gitConfig.detectCopies,
       exclude: encodeExclude(gitConfig.exclude),
     }),
-    effectiveLimitsHash: effectiveLimitsHash({
-      maxFileBytes: scanConfig.maxFileBytes,
-      maxBlobBytes: gitConfig.maxBlobBytes,
-      maxGaps: scanConfig.maxGaps,
-      maxSymbolMatchesPerHunk: gitConfig.maxSymbolMatchesPerHunk,
-      maxRenameCandidates: gitConfig.maxRenameCandidates,
-    }),
+    effectiveLimitsHash: effectiveLimitsHash({ ...effectiveLimits }),
     analyzerVersion: TOOL_VERSION,
     gitIntelVersion: GIT_INTEL_VERSION,
     gitVersion: repo.gitVersion,
@@ -563,5 +567,6 @@ export async function runChangeAnalysis(
     headArtifacts,
     symbolChanges: mapping.symbolChanges,
     symbolMappingGaps: mapping.gaps,
+    effectiveLimits,
   };
 }
