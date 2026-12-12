@@ -25,5 +25,17 @@ export {
   stringifyChangeReport,
   type ChangeReportBuildInput,
 } from "./change-build.js";
+export {
+  ImpactReportSchema,
+  parseImpactReport,
+  type ImpactReport,
+  type ImpactReportEvidence,
+  type ImpactReportFinding,
+} from "./impact-schema.js";
+export {
+  buildImpactReport,
+  stringifyImpactReport,
+  type ImpactReportBuildInput,
+} from "./impact-build.js";
 export { GapSchema } from "./schema.js";
 export { stableStringify } from "./stable-json.js";

@@ -1,10 +1,20 @@
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { executeChanges, executeScan, runScan } from "@changeimpact/cli";
-import { parseChangeReport } from "@changeimpact/report";
-import { formatChangeSummary, formatSummary } from "../src/format.js";
+import {
+  executeAnalyze,
+  executeChanges,
+  executeScan,
+  runScan,
+} from "@changeimpact/cli";
+import { parseChangeReport, parseImpactReport } from "@changeimpact/report";
+import {
+  formatChangeSummary,
+  formatImpactSummary,
+  formatSummary,
+} from "../src/format.js";
 import { fixturePath } from "../../../test/helpers/repo.js";
 import {
   createFixtureCRepo,
@@ -146,6 +156,113 @@ describe("changes command (M2-7)", () => {
         head: "HEAD",
         worktree: true,
       }),
+    ).rejects.toMatchObject({ code: "E_USAGE" });
+  });
+});
+
+function gitIn(cwd: string, ...args: string[]): string {
+  const r = spawnSync("git", args, { cwd, shell: false, encoding: "utf8" });
+  if (r.status !== 0) throw new Error(`git ${args.join(" ")} failed: ${r.stderr}`);
+  return r.stdout.trim();
+}
+
+function createChainRepo(): { dir: string; base: string; head: string } {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "changeimpact-analyze-"));
+  gitIn(dir, "init", "-q");
+  gitIn(dir, "config", "user.email", "test@example.com");
+  gitIn(dir, "config", "user.name", "Test");
+  const write = (rel: string, content: string) => {
+    const dest = path.join(dir, ...rel.split("/"));
+    mkdirSync(path.dirname(dest), { recursive: true });
+    writeFileSync(dest, content);
+  };
+  write("src/util.ts", "export function util(): number {\n  return 1;\n}\n");
+  write(
+    "src/service.ts",
+    "import { util } from \"./util.js\";\n\nexport function service(): number {\n  return util();\n}\n",
+  );
+  write(
+    "src/main.ts",
+    "import { service } from \"./service.js\";\n\nexport const value = service();\n",
+  );
+  gitIn(dir, "add", "-A");
+  gitIn(dir, "commit", "-qm", "base");
+  const base = gitIn(dir, "rev-parse", "HEAD");
+  write("src/util.ts", "export function util(): number {\n  return 2;\n}\n");
+  gitIn(dir, "add", "-A");
+  gitIn(dir, "commit", "-qm", "util body");
+  const head = gitIn(dir, "rev-parse", "HEAD");
+  return { dir, base, head };
+}
+
+describe("analyze command (M3-3)", () => {
+  it("builds a valid impact report with findings and evidence", { timeout: 120_000 }, async () => {
+    const repo = createChainRepo();
+    try {
+      const { report, json } = await executeAnalyze(repo.dir, {
+        base: repo.base,
+        head: repo.head,
+        comparison: "direct",
+        format: "json",
+      });
+      expect(parseImpactReport(JSON.parse(json) as unknown)).toEqual(report);
+      expect(report.tool.phase).toBe("impact-analysis");
+      expect(report.scan.findingCount).toBeGreaterThan(0);
+      expect(report.scan.partial).toBe(false);
+      const classifications = new Set(report.findings.map((f) => f.classification));
+      expect(classifications.has("direct")).toBe(true);
+      expect(classifications.has("transitive")).toBe(true);
+      // Every finding has at least one resolvable evidence row.
+      const evidenceIds = new Set(report.evidence.map((e) => e.id));
+      for (const finding of report.findings) {
+        for (const ref of finding.evidenceRefs) expect(evidenceIds.has(ref)).toBe(true);
+      }
+      expect(json).not.toContain(repo.dir);
+      expect(json).not.toContain("return 2");
+      const text = formatImpactSummary(report);
+      expect(text).toContain("impact analysis");
+      expect(text).toContain("direct=");
+      expect(text).toContain("src/service.ts");
+    } finally {
+      rmSync(repo.dir, { recursive: true, force: true });
+    }
+  });
+
+  it("runs end-to-end through the built CLI binary", { timeout: 120_000 }, async () => {
+    const repo = createChainRepo();
+    try {
+      const cliPath = path.resolve(process.cwd(), "apps/cli/dist/index.js");
+      const run = spawnSync(
+        process.execPath,
+        [
+          cliPath,
+          "analyze",
+          repo.dir,
+          "--base",
+          repo.base,
+          "--head",
+          repo.head,
+          "--comparison",
+          "direct",
+          "--format",
+          "json",
+        ],
+        { shell: false, encoding: "utf8" },
+      );
+      expect(run.status).toBe(0);
+      const report = parseImpactReport(JSON.parse(run.stdout) as unknown);
+      expect(report.scan.findingCount).toBeGreaterThan(0);
+    } finally {
+      rmSync(repo.dir, { recursive: true, force: true });
+    }
+  });
+
+  it("validates options before running analysis", async () => {
+    await expect(executeAnalyze(fixturePath("basic"), {})).rejects.toMatchObject({
+      code: "E_USAGE",
+    });
+    await expect(
+      executeAnalyze(fixturePath("basic"), { base: "HEAD", format: "yaml" }),
     ).rejects.toMatchObject({ code: "E_USAGE" });
   });
 });
