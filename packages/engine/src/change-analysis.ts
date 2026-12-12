@@ -21,6 +21,19 @@
  * are not produced in this milestone (patch/symbol layers for worktree
  * content belong to the M2-6/M2-7 integration); files carry classification,
  * binary flags (old-blob NUL sniff + captured-content sniff), and gaps.
+ *
+ * Virtual analysis (M2-6, ADR-023/027): both snapshots are also analyzed as
+ * in-memory manifests — commit snapshots through `scanVirtualFiles` over
+ * their tree blobs (no temporary files, no filesystem reads), the worktree
+ * snapshot through the captured filesystem manifest. `mapChangedSymbols`
+ * (M2-4) then derives deterministic symbol changes and mapping gaps over
+ * the assembled change set. The `GitChangeSet` and `analysisId` semantics
+ * are unchanged; artifacts/manifests/symbol changes are exposed additively
+ * on the result. Symlink/submodule/unknown tree entries are not analyzable
+ * sources and are excluded from virtual manifests (their change-level gaps
+ * still come from T5 classification). Oversize blobs are never
+ * materialized: entries above either size cap become scanner sentinels
+ * that surface as `file-too-large` manifest gaps.
  */
 import {
   analysisId,
@@ -28,14 +41,18 @@ import {
   gitConfigHash,
   resolveGitConfig,
   resolveScanConfig,
+  type AnalysisArtifacts,
   type AnalysisId,
   type AnalysisGap,
   type ComparisonMode,
   type GitChangeSet,
+  type GitConfig,
   type GitConfigInput,
   type RawPath,
+  type ScanConfig,
   type ScanConfigInput,
   type Snapshot,
+  type SymbolChange,
 } from "@changeimpact/core";
 import { ChangeImpactError } from "@changeimpact/core";
 import {
@@ -53,7 +70,13 @@ import {
 } from "@changeimpact/git-intel";
 import type { ScanManifest } from "@changeimpact/core";
 import { createHash } from "node:crypto";
-import { scanRepository } from "@changeimpact/repo-intel";
+import { analyzeManifest } from "@changeimpact/analyzer-ts";
+import {
+  scanRepository,
+  scanVirtualFiles,
+  type VirtualFileInput,
+} from "@changeimpact/repo-intel";
+import { mapChangedSymbols } from "./symbol-mapping.js";
 import { TOOL_VERSION } from "@changeimpact/report";
 
 export interface RunChangeAnalysisOptions {
@@ -92,6 +115,16 @@ export interface RunChangeAnalysisResult {
   readonly comparison: ComparisonMode;
   readonly headKind: "commit" | "working-tree";
   readonly gitVersion: string;
+  /** M2-6 virtual-analysis manifests (commit: `scanVirtualFiles`; worktree head: captured scan). */
+  readonly baseManifest: ScanManifest;
+  readonly headManifest: ScanManifest;
+  /** Analyzer artifacts for both snapshots (Phase 1 graph model, unmutated). */
+  readonly baseArtifacts: AnalysisArtifacts;
+  readonly headArtifacts: AnalysisArtifacts;
+  /** M2-4 changed-symbol mapping over `changeSet` (deterministic order). */
+  readonly symbolChanges: SymbolChange[];
+  /** Mapping-derived gaps (ambiguity, unstable matches, unmapped ranges). */
+  readonly symbolMappingGaps: AnalysisGap[];
 }
 
 /** `change-report@1.0` schema version (ADR-028), hashed into analysisId. */
@@ -114,6 +147,60 @@ function sameCapture(left: ScanManifest, right: ScanManifest): boolean {
 interface Selection {
   readonly effectiveBaseOid: string;
   readonly mergeBase?: string;
+}
+
+const EMPTY_CONTENT: Uint8Array = new Uint8Array(0);
+
+/**
+ * Build a virtual scan manifest for a commit snapshot (M2-6): regular-file
+ * tree entries are read as blobs under the same caps as filesystem
+ * scanning. Entries above `maxFileBytes` or `maxBlobBytes` are passed as
+ * declared-size sentinels (never materialized) so the scanner reports
+ * `file-too-large` deterministically. Non-regular entries (symlink,
+ * submodule, unknown) are excluded — they are not analyzable sources.
+ */
+async function virtualManifestForCommitSnapshot(
+  repo: GitRepository,
+  snapshot: Snapshot,
+  gitConfig: GitConfig,
+  scanConfig: ScanConfig,
+): Promise<ScanManifest> {
+  const inputs: VirtualFileInput[] = [];
+  for (const entry of snapshot.tree) {
+    if (entry.mode !== "file" && entry.mode !== "executable") {
+      continue;
+    }
+    const sentinelSize = Math.max(entry.size, scanConfig.maxFileBytes + 1);
+    if (entry.size > scanConfig.maxFileBytes || entry.size > gitConfig.maxBlobBytes) {
+      inputs.push({ rawPath: entry.path, content: EMPTY_CONTENT, declaredSize: sentinelSize });
+      continue;
+    }
+    const oid = entry.blobOid ?? entry.objectRef;
+    let content: Buffer;
+    try {
+      content = await repo.readBlob(oid, gitConfig);
+    } catch (error) {
+      if ((error as { code?: string }).code === "E_LIMIT_EXCEEDED") {
+        inputs.push({ rawPath: entry.path, content: EMPTY_CONTENT, declaredSize: sentinelSize });
+        continue;
+      }
+      throw error;
+    }
+    if (content.length > scanConfig.maxFileBytes || content.length > gitConfig.maxBlobBytes) {
+      inputs.push({
+        rawPath: entry.path,
+        content: EMPTY_CONTENT,
+        declaredSize: Math.max(content.length, scanConfig.maxFileBytes + 1),
+      });
+      continue;
+    }
+    inputs.push({ rawPath: entry.path, content });
+  }
+  return scanVirtualFiles(inputs, scanConfig);
+}
+
+function contentsByPath(manifest: ScanManifest): Map<string, string> {
+  return new Map(manifest.files.map((f) => [f.path, f.content] as const));
 }
 
 async function selectBase(
@@ -153,6 +240,10 @@ export async function runChangeAnalysis(
   let baseSnapshot: Snapshot;
   let headSnapshot: Snapshot;
   let changeSet: GitChangeSet;
+  let baseManifest: ScanManifest;
+  let headManifest: ScanManifest;
+  let baseArtifacts: AnalysisArtifacts;
+  let headArtifacts: AnalysisArtifacts;
 
   if (!isWorktree) {
     headOid = await repo.resolveCommit(options.head);
@@ -188,6 +279,12 @@ export async function runChangeAnalysis(
       ...(mergeBase !== undefined ? { mergeBase } : {}),
       maxGaps: scanConfig.maxGaps,
     });
+
+    // M2-6 virtual analysis of both commit snapshots (ADR-023).
+    baseManifest = await virtualManifestForCommitSnapshot(repo, baseSnapshot, gitConfig, scanConfig);
+    headManifest = await virtualManifestForCommitSnapshot(repo, headSnapshot, gitConfig, scanConfig);
+    baseArtifacts = await analyzeManifest(baseManifest);
+    headArtifacts = await analyzeManifest(headManifest);
   } else {
     // ADR-025 worktree flow: pin HEAD, capture, probe, re-validate, retry.
     const probeConfig = resolveGitConfig({ ...gitConfig, includeUntracked: true });
@@ -399,6 +496,31 @@ export async function runChangeAnalysis(
       );
     }
     changeSet = { ...assembled, gaps: [...assembled.gaps, ...extraGaps] };
+
+    // M2-6: base is a commit snapshot (virtual scan); head is the captured
+    // worktree manifest from the accepted capture attempt.
+    baseManifest = await virtualManifestForCommitSnapshot(repo, baseSnapshot, gitConfig, scanConfig);
+    headManifest = accepted.manifest;
+    baseArtifacts = await analyzeManifest(baseManifest);
+    headArtifacts = await analyzeManifest(headManifest);
+  }
+
+  // M2-4/M2-6 changed-symbol mapping over the assembled change set.
+  // Contents enable comment-only proof; worktree files carry no hunks in
+  // this milestone, so their symbol changes are empty by construction.
+  const mapping = mapChangedSymbols(baseArtifacts, headArtifacts, changeSet, {
+    maxSymbolMatchesPerHunk: gitConfig.maxSymbolMatchesPerHunk,
+    baseContents: contentsByPath(baseManifest),
+    headContents: contentsByPath(headManifest),
+  });
+  // `maxGaps` is content-affecting (ADR-025): mapping-derived gaps beyond
+  // the cap fail typed instead of silently overflowing the gap budget that
+  // assembly already enforces for change-set gaps.
+  if (mapping.gaps.length > scanConfig.maxGaps) {
+    throw new ChangeImpactError(
+      "E_LIMIT_EXCEEDED",
+      `Symbol-mapping gap count ${mapping.gaps.length} exceeds maxGaps ${scanConfig.maxGaps}.`,
+    );
   }
 
   const id = analysisId({
@@ -435,5 +557,11 @@ export async function runChangeAnalysis(
     comparison,
     headKind: isWorktree ? "working-tree" : "commit",
     gitVersion: repo.gitVersion,
+    baseManifest,
+    headManifest,
+    baseArtifacts,
+    headArtifacts,
+    symbolChanges: mapping.symbolChanges,
+    symbolMappingGaps: mapping.gaps,
   };
 }

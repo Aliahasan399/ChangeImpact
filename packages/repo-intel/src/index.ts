@@ -1,4 +1,9 @@
-export { REPO_INTEL_VERSION, scanRepository } from "./scan.js";
+export {
+  REPO_INTEL_VERSION,
+  scanRepository,
+  scanVirtualFiles,
+  type VirtualFileInput,
+} from "./scan.js";
 export {
   classifyPath,
   isConfigPath,
