@@ -353,10 +353,10 @@ Rubric:
 | Literal specifier unresolved but path matches a known file | probable | 0.6–0.75 |
 | Path alias resolved by config | confirmed | 0.9 |
 | Naming/convention heuristic | inferred | 0.4–0.6 |
-
-(This rubric governs edge confidences. Test-mapping nominal confidences in §10.2 — e.g. Tier 2 at 0.70 with certainty `inferred` — are mapping weights, not edge confidences; ADR-031 R9.)
 | Historical co-change only | inferred | 0.3–0.5 |
 | Dynamic/unresolved | unknown | no score |
+
+(This rubric governs edge confidences. Test-mapping nominal confidences in §10.2 — e.g. Tier 2 at 0.70 with certainty `inferred` — are mapping weights, not edge confidences; ADR-031 R9.)
 
 Finding confidence is the **minimum** edge confidence along the selected evidence path defined in §8.2 (bottleneck), never an average. This prevents a strong first hop from hiding a weak second hop. The confidence shown is the confidence of the retained path, not a claim about every possible path.
 
