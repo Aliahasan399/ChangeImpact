@@ -50,7 +50,7 @@ Phases 5 and 6 can run in parallel after Phase 4. Phase 7 depends on Phase 4 and
 
 ## Phase 1 — Repository intelligence
 
-**Status: implemented and CI-verified (Windows + Linux matrix).** The line below is retained from the original Phase 1 record: local Windows checks pass; Linux CI is configured and must be confirmed by the CI run.
+**Status: implemented and CI-verified (Windows + Linux matrix).**
 
 ### Scope
 
@@ -293,7 +293,7 @@ Turn findings into actionable priorities: which tests to run, what is untested, 
 - Implement convention mapping and framework detection.
 - Parse optional Istanbul/V8 coverage JSON; map lines to symbols; label runtime-observed.
 - Implement factor calculations with provisional weights; handle missing historical churn via the reduced model.
-- Record and resolve normalization/calibration questions from ANALYSIS_ENGINE §11.4.
+- Record and decide normalization/calibration questions from ANALYSIS_ENGINE §11.4 (ADR-031; validation in P4-5).
 - Add risk model versioning (`risk-model/0.x`) and golden arithmetic tests.
 - Implement Markdown escaping and stable section ordering.
 - Add `--fail-on` exit code behavior and summary line.

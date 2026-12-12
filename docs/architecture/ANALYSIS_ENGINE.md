@@ -353,6 +353,8 @@ Rubric:
 | Literal specifier unresolved but path matches a known file | probable | 0.6–0.75 |
 | Path alias resolved by config | confirmed | 0.9 |
 | Naming/convention heuristic | inferred | 0.4–0.6 |
+
+(This rubric governs edge confidences. Test-mapping nominal confidences in §10.2 — e.g. Tier 2 at 0.70 with certainty `inferred` — are mapping weights, not edge confidences; ADR-031 R9.)
 | Historical co-change only | inferred | 0.3–0.5 |
 | Dynamic/unresolved | unknown | no score |
 
@@ -381,7 +383,7 @@ Framework detection informs reporting; execution is out of scope.
 
 > **ADR-031 adjustment:** Istanbul/V8 artifacts are aggregate (no per-test attribution), so Tier 3 in v1 produces runtime-observed symbol coverage observations and test-gap evidence — it never names an individual test. See ADR-031 decisions 2–4 and amendment R6/R9.
 
-Recommendation rank: tier, then graph distance, then test path. Emit `test-gap` findings for affected nodes with no tier 1–2 mapping.
+Recommendation rank: tier, then graph distance, then test path. Emit `test-gap` rows for assessed findings whose testGap factor is > 0 (weak or no mapping; ADR-031 R10/R11).
 
 ### 10.3 Coverage input (Phase 4)
 
@@ -414,7 +416,7 @@ score = round(100 × Σ (weight_i × factor_i))
 | `publicSurface` | 0.10 | 1 if exported through a package entry/route boundary |
 | `historicalChurn` | 0.05 | Optional; recent change frequency normalized |
 
-If `historicalChurn` is unavailable, its weight is redistributed proportionally to the other factors and the report states `model: reduced`.
+If `historicalChurn` is unavailable **or history is shallow** (ADR-031 R11: churn omitted, Tier 4 still uses the available window), its weight is redistributed proportionally to the other factors and the report states `model: reduced`.
 
 Change severity:
 
@@ -426,7 +428,8 @@ Change severity:
 | Signature change internal | 0.6 |
 | Body change exported | 0.5 |
 | Body change internal | 0.3 |
-| Additive export | 0.25 |
+| Symbol-added exported | 0.25 |
+| Export added (export-changed to public) | 0.5 |
 | Comment/format only | 0.05 |
 | Test-only | 0.1 |
 

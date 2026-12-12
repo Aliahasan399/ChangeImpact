@@ -56,7 +56,7 @@ The report is `graph-summary@1.0`: files, supported symbols, file/symbol edges, 
 - Phase 1 applies the root `tsconfig` to all files; nested per-package configs and solution-style project references are not loaded separately (ADR-022).
 - Symlinks, junctions, and reparse points are skipped rather than followed.
 - Pure declaration of `exported`/`defaultExport` is syntactic; barrel alias semantics may differ from a runtime bundler.
-- No Git history is read; no diff, impact, test, or risk stage exists.
+- In Phase 1, no Git history was read and no diff, impact, test, or risk stage existed (Phases 2–4 add them).
 - `maxFiles` and `maxTotalBytes` are hard failures; per-file skips are gaps.
 - Phase 1 enforces file/directory/size/depth/edge/symbol budgets but does not yet enforce a wall-clock parse timeout.
 - Branch coverage is 77.5%, below the 80% cross-phase target; OS-level fault injection and some error branches remain untested.
