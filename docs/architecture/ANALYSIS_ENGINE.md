@@ -377,6 +377,8 @@ Framework detection informs reporting; execution is out of scope.
 | 1 | Test file statically imports the affected file/symbol | 0.95 |
 | 2 | Test path convention maps to source path | 0.7 |
 | 3 | Coverage report (external input) maps line hits to tests | 0.85–0.95 |
+
+> **ADR-031 adjustment:** Istanbul/V8 artifacts are aggregate (no per-test attribution), so Tier 3 in v1 produces runtime-observed symbol coverage observations and test-gap evidence — it never names an individual test. See ADR-031.
 | 4 | Historical co-change between test and source | 0.4 |
 
 Recommendation rank: tier, then graph distance, then test path. Emit `test-gap` findings for affected nodes with no tier 1–2 mapping.
@@ -466,6 +468,8 @@ These must be resolved and recorded before Phase 4 ships:
 10. **Rounding:** factor contribution rounding order and tolerance for golden arithmetic tests.
 
 Until these are resolved, risk remains provisional, versioned as `risk-model/0.x`, and must not be presented as a probability or a cross-repository benchmark.
+
+**P4-0 resolution (ADR-031):** all ten questions are decided for `risk-model/0.1` — fixed caps (fan-in 50, reach 500, churn 20), independent public-surface factor, strong/weak/none test-gap semantics, package-entry public surface, bounded 200-commit history window with shallow/reduced behavior, proportional reduced-model redistribution, fixed 25-point bands, and round-once scoring with 4-decimal contributions (tolerance ≤1). Fixture E (P4-5) validates discrimination/monotonicity; changes require a successor ADR.
 
 ## 12. Gaps and unknowns
 

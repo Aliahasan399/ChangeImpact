@@ -1,6 +1,6 @@
 # Development Roadmap — ChangeImpact
 
-Status: Phase 0 complete; Phase 1 implemented (Windows verified locally; Linux CI workflow exists but was not executed on this host)  
+Status: Phases 0–3 complete and CI-verified (Windows + Linux matrix); Phase 4 (test intelligence, coverage, risk) in progress under ADR-031  
 Rule: a milestone is complete only when its acceptance criteria and tests pass in CI on Windows and Linux.
 
 ## Phase summary
@@ -272,6 +272,8 @@ Produce the first real blast-radius report: direct/transitive findings, evidence
 
 ### Objectives
 Turn findings into actionable priorities: which tests to run, what is untested, and why a finding is risky. Risk scoring is introduced here and remains provisional.
+
+**Status: in progress (P4-0 design merged under ADR-031).** Test discovery/mapping, coverage ingestion (Istanbul/V8, aggregate-honest Tier 3), per-finding `risk-model/0.1` with resolved §11.4 calibration, Markdown report + `--fail-on` CLI, and Fixture Repo E closure follow in P4-1…P4-5.
 
 ### Deliverables
 1. Test discovery hardening and test-to-code mapping tiers.

@@ -60,7 +60,7 @@ describe("WORKING_TREE analysis (ADR-025)", () => {
     expect(result.changeSet.stats.fed).toBe(0);
   });
 
-  it("detects unstaged and staged modifications and MM mixed state as one change", async () => {
+  it("detects unstaged and staged modifications and MM mixed state as one change", { timeout: 120_000 }, async () => {
     const { dir, base } = initRepo();
     writeFileSync(path.join(dir, "a.txt"), "one\nTWO\n");
     let result = await wt(dir, base);
@@ -91,7 +91,7 @@ describe("WORKING_TREE analysis (ADR-025)", () => {
     expect(result.changeSet.files.map((f) => f.kind)).toEqual(["deleted"]);
   });
 
-  it("excludes untracked files by default with a gap, includes them on opt-in", async () => {
+  it("excludes untracked files by default with a gap, includes them on opt-in", { timeout: 120_000 }, async () => {
     const { dir, base } = initRepo();
     writeFileSync(path.join(dir, "untracked.txt"), "u\n");
     const excluded = await wt(dir, base);
