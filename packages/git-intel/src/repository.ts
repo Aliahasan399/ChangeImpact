@@ -22,6 +22,7 @@ import {
   catFileBlobArgs,
   catFileSizeArgs,
   catFileTypeArgs,
+  hashObjectArgs,
   forEachRefNameArgs,
   GitRunner,
   lsTreeArgs,
@@ -481,6 +482,12 @@ static async open(root: string, options: GitRunnerOptions = {}): Promise<GitRepo
       );
     }
     return result.stdout;
+  }
+
+  /** Git blob OID of a worktree file, computed without writing objects. */
+  async hashWorktreeFile(displayPath: string, config: GitConfig): Promise<string> {
+    const result = await this.runner.run(hashObjectArgs(displayPath, config.rawPathBytes));
+    return checkedOid(result.text.trim());
   }
 
   /**

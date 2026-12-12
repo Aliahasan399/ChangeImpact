@@ -24,7 +24,6 @@
  */
 import {
   analysisId,
-  canonicalHash,
   effectiveLimitsHash,
   gitConfigHash,
   resolveGitConfig,
@@ -53,6 +52,7 @@ import {
   GIT_INTEL_VERSION,
 } from "@changeimpact/git-intel";
 import type { ScanManifest } from "@changeimpact/core";
+import { createHash } from "node:crypto";
 import { scanRepository } from "@changeimpact/repo-intel";
 import { TOOL_VERSION } from "@changeimpact/report";
 
@@ -244,26 +244,34 @@ export async function runChangeAnalysis(
     // captured content hash before commit-side coherence classification;
     // genuinely absent sides (mode also null) stay null.
     const manifestByPath = new Map(accepted.manifest.files.map((f) => [f.path, f] as const));
-    const worktreeRecords = accepted.probe.rawDiff.records.map((record) => {
+    const worktreeRecords: RawDiffRecord[] = [];
+    for (const record of accepted.probe.rawDiff.records) {
       if (record.newOid !== null || record.newMode === null || record.kind === "delete") {
-        return record;
+        worktreeRecords.push(record);
+        continue;
       }
       const destDisplay =
         record.kind === "rename" || record.kind === "copy"
           ? record.newPath.display
           : record.path.display;
       const captured = manifestByPath.get(destDisplay);
-      // Files outside analyzer scope (unsupported extensions) are absent
-      // from the manifest; fall back to a deterministic synthetic side OID
-      // (40-hex, content-sensitive when captured) rather than leaking the
-      // commit-side null pattern into classification. Real blob identity
-      // for worktree content arrives with virtual-file contents (M2-6).
-      const synthetic = canonicalHash("changeimpact.worktree-side.v1", [
-        destDisplay,
-        captured?.contentHash ?? "",
-      ]).slice(0, 40);
-      return { ...record, newOid: synthetic };
-    });
+      // Captured files get their real Git blob OID (sha1 of the blob
+      // preimage over captured content), preserving same-OID semantics for
+      // mode-only detection. Files outside analyzer scope (unsupported
+      // extensions) are absent from the manifest; ask Git to hash the
+      // worktree file (hash-object without -w) for the same identity.
+      const oid =
+        captured === undefined
+          ? await repo.hashWorktreeFile(destDisplay, gitConfig)
+          : (() => {
+              const bytes = Buffer.from(captured.content, "utf8");
+              return createHash("sha1")
+                .update(`blob ${bytes.length}\0`, "utf8")
+                .update(bytes)
+                .digest("hex");
+            })();
+      worktreeRecords.push({ ...record, newOid: oid });
+    }
     const { candidates, synthesized } = classifyRawRecords(worktreeRecords);
     const allSynthesized: SynthesizedChange[] = [...synthesized];
     const sections: PatchSection[] = [];

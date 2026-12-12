@@ -290,6 +290,15 @@ export function catFileSizeArgs(oid: string): string[] {
   return ["cat-file", "-s", validateOid(oid)];
 }
 
+/**
+ * Worktree blob identity without writing objects (M2-5): `hash-object`
+ * without `-w` only computes the SHA-1 of a worktree file's blob preimage.
+ * The path is validated as a pathspec and passed after `--`.
+ */
+export function hashObjectArgs(displayPath: string, maxBytes: number): string[] {
+  return ["hash-object", "--", validatePathspec(displayPath, maxBytes)];
+}
+
 /** Stage 3 object-size preflight transport (ADR-030 §11); client lands in T3. */
 export function catFileBatchCheckArgs(): string[] {
   return ["cat-file", "--batch-check"];
@@ -453,6 +462,16 @@ function assertAllowedArgs(args: readonly string[]): void {
   if (command === "version" && exact("version")) return;
   if (command === "version" && exact("version", "--build-options")) return;
   if (command === "cat-file" && exact("cat-file", "--batch-check")) return;
+  if (command === "hash-object" && args.length === 3 && args[1] === "--") {
+    // Pathspec validation happens here (fail-closed): unsafe paths are
+    // simply not an allowed shape, matching the allowlist's E_USAGE contract.
+    try {
+      validatePathspec(args[2] as string, 8192);
+      return;
+    } catch {
+      // fall through to E_USAGE below
+    }
+  }
   if (exact(...DIFF_PAIRS_ARGS)) return;
   if (command === "rev-parse") {
   if (exact("rev-parse", "--show-object-format")) return;
