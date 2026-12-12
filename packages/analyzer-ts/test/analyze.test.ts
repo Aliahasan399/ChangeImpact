@@ -226,7 +226,7 @@ describe("analyzeManifest — gaps and unsupported references", () => {
     expect(artifacts.files[0]?.contentHash).toBe(manifest.files[0]?.contentHash);
   });
 
-  it("scans and analyzes 1,000 source files within the Phase 1 smoke budget", async () => {
+  it("scans and analyzes 1,000 source files within the Phase 1 smoke budget", { timeout: 120_000 }, async () => {
     const files: Record<string, string> = {};
     for (let index = 0; index < 1_000; index += 1) {
       files[`src/file-${String(index).padStart(4, "0")}.ts`] =

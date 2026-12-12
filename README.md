@@ -14,7 +14,7 @@ ChangeImpact is a local-first, evidence-based change impact analysis tool for Ja
 **Phase 1 — Repository intelligence: implemented as a local CLI, with deterministic graph-summary JSON.**  
 **Phase 2 — Git intelligence: implemented.** Hardened Git execution (ADR-030 floors/ABI), snapshots and ADR-025 identity, span-retaining diff/patch pipeline, working-tree capture with consistency retries, virtual scanning of snapshot blobs, deterministic changed-symbol mapping, strict `change-report@1.0`, and the `changes` CLI (`changeimpact changes <path> --base <ref> [--head <ref>|--worktree] --format json|text`) with Fixture Repo C golden coverage.**\
 **Phase 3 — Dependency and impact engine: implemented.** Deterministic reverse impact traversal, strict `impact-report@1.0`, and the `analyze` CLI (`changeimpact analyze <path> --base <ref> [--head <ref>|--worktree] --format json|text`), with Fixture Repo D golden coverage and tracked benchmarks (`docs/PERFORMANCE.md`: 1k files in ~8s local).**\
-Test recommendations, risk scoring, AI, API, database, queue, and dashboard are not implemented (Phase 4+).
+**Phase 4 — Test intelligence and risk: in progress** (design/calibration record: ADR-031; test discovery/mapping, coverage ingestion, provisional per-finding risk `risk-model/0.1`, Markdown report, and Fixture Repo E follow). AI, API, database, queue, and dashboard are not implemented (Phase 5+).
 
 ## Phase 1 usage
 
@@ -56,7 +56,7 @@ The report is `graph-summary@1.0`: files, supported symbols, file/symbol edges, 
 - Phase 1 applies the root `tsconfig` to all files; nested per-package configs and solution-style project references are not loaded separately (ADR-022).
 - Symlinks, junctions, and reparse points are skipped rather than followed.
 - Pure declaration of `exported`/`defaultExport` is syntactic; barrel alias semantics may differ from a runtime bundler.
-- No Git history is read; no diff, impact, test, or risk stage exists.
+- In Phase 1, no Git history was read and no diff, impact, test, or risk stage existed (Phases 2–4 add them).
 - `maxFiles` and `maxTotalBytes` are hard failures; per-file skips are gaps.
 - Phase 1 enforces file/directory/size/depth/edge/symbol budgets but does not yet enforce a wall-clock parse timeout.
 - Branch coverage is 77.5%, below the 80% cross-phase target; OS-level fault injection and some error branches remain untested.

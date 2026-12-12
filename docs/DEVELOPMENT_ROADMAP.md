@@ -1,6 +1,6 @@
 # Development Roadmap — ChangeImpact
 
-Status: Phase 0 complete; Phase 1 implemented (Windows verified locally; Linux CI workflow exists but was not executed on this host)  
+Status: Phases 0–3 complete and CI-verified (Windows + Linux matrix); Phase 4 (test intelligence, coverage, risk) in progress under ADR-031  
 Rule: a milestone is complete only when its acceptance criteria and tests pass in CI on Windows and Linux.
 
 ## Phase summary
@@ -50,7 +50,7 @@ Phases 5 and 6 can run in parallel after Phase 4. Phase 7 depends on Phase 4 and
 
 ## Phase 1 — Repository intelligence
 
-**Status: implemented.** Local Windows checks pass; Linux CI is configured and must be confirmed by the CI run.
+**Status: implemented and CI-verified (Windows + Linux matrix).**
 
 ### Scope
 
@@ -273,6 +273,8 @@ Produce the first real blast-radius report: direct/transitive findings, evidence
 ### Objectives
 Turn findings into actionable priorities: which tests to run, what is untested, and why a finding is risky. Risk scoring is introduced here and remains provisional.
 
+**Status: in progress (P4-0 design merged under ADR-031).** Test discovery/mapping, coverage ingestion (Istanbul/V8, aggregate-honest Tier 3), per-finding `risk-model/0.1` with decided §11.4 calibration (validation in P4-5), Markdown report + `--fail-on` CLI, and Fixture Repo E closure follow in P4-1…P4-5.
+
 ### Deliverables
 1. Test discovery hardening and test-to-code mapping tiers.
 2. `test-gap` findings and recommendations with reasons.
@@ -291,7 +293,7 @@ Turn findings into actionable priorities: which tests to run, what is untested, 
 - Implement convention mapping and framework detection.
 - Parse optional Istanbul/V8 coverage JSON; map lines to symbols; label runtime-observed.
 - Implement factor calculations with provisional weights; handle missing historical churn via the reduced model.
-- Record and resolve normalization/calibration questions from ANALYSIS_ENGINE §11.4.
+- Record and decide normalization/calibration questions from ANALYSIS_ENGINE §11.4 (ADR-031; validation in P4-5).
 - Add risk model versioning (`risk-model/0.x`) and golden arithmetic tests.
 - Implement Markdown escaping and stable section ordering.
 - Add `--fail-on` exit code behavior and summary line.
@@ -311,7 +313,7 @@ Turn findings into actionable priorities: which tests to run, what is untested, 
 ### Required tests
 - Unit: tier mapping, coverage mapping, each risk factor, band thresholds, reduced model.
 - Integration: fixture E golden JSON + Markdown snapshot.
-- Contract: report schema 1.0 stays backward compatible.
+- Contract: report schema 1.0 stays backward compatible (Phase 4 emits `impact-report@1.1` per ADR-031; the 1.1 parser still accepts 1.0 documents).
 - Security: Markdown injection from file names is escaped.
 
 ### Risks

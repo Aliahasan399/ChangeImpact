@@ -1,6 +1,6 @@
 # Analysis Engine — ChangeImpact
 
-Status: Phase 0 design  
+Status: living architecture record — Phases 1–3 implemented; Phase 4 in progress (ADR-031)  
 Scope: JavaScript/TypeScript, static analysis only  
 Related: [DATA_MODEL.md](DATA_MODEL.md), [SECURITY.md](SECURITY.md)
 
@@ -356,6 +356,8 @@ Rubric:
 | Historical co-change only | inferred | 0.3–0.5 |
 | Dynamic/unresolved | unknown | no score |
 
+(This rubric governs edge confidences. Test-mapping nominal confidences in §10.2 — e.g. Tier 2 at 0.70 with certainty `inferred` — are mapping weights, not edge confidences; ADR-031 R9.)
+
 Finding confidence is the **minimum** edge confidence along the selected evidence path defined in §8.2 (bottleneck), never an average. This prevents a strong first hop from hiding a weak second hop. The confidence shown is the confidence of the retained path, not a claim about every possible path.
 
 ## 10. Test intelligence
@@ -374,12 +376,14 @@ Framework detection informs reporting; execution is out of scope.
 
 | Tier | Method | Confidence |
 | --- | --- | --- |
-| 1 | Test file statically imports the affected file/symbol | 0.95 |
-| 2 | Test path convention maps to source path | 0.7 |
-| 3 | Coverage report (external input) maps line hits to tests | 0.85–0.95 |
-| 4 | Historical co-change between test and source | 0.4 |
+| 1 | Test statically references the affected symbol (symbol edge), or imports the affected file (file edge) | Edge certainty; 0.95 confirmed / 0.85 probable nominal |
+| 2 | Test path convention maps to source path | 0.7 nominal, certainty `inferred` |
+| 3 | Coverage report (external input) maps line hits to symbols — runtime-observed observations only | n/a (no per-test attribution in Istanbul/V8) |
+| 4 | Historical co-change between test and source | 0.4, certainty `inferred` |
 
-Recommendation rank: tier, then graph distance, then test path. Emit `test-gap` findings for affected nodes with no tier 1–2 mapping.
+> **ADR-031 adjustment:** Istanbul/V8 artifacts are aggregate (no per-test attribution), so Tier 3 in v1 produces runtime-observed symbol coverage observations and test-gap evidence — it never names an individual test. See ADR-031 decisions 2–4 and amendment R6/R9.
+
+Recommendation rank: tier, then graph distance, then test path. Emit `test-gap` rows for assessed findings whose testGap factor is > 0 (weak or no mapping; ADR-031 R10/R11).
 
 ### 10.3 Coverage input (Phase 4)
 
@@ -412,7 +416,7 @@ score = round(100 × Σ (weight_i × factor_i))
 | `publicSurface` | 0.10 | 1 if exported through a package entry/route boundary |
 | `historicalChurn` | 0.05 | Optional; recent change frequency normalized |
 
-If `historicalChurn` is unavailable, its weight is redistributed proportionally to the other factors and the report states `model: reduced`.
+If `historicalChurn` is unavailable **or history is shallow** (ADR-031 R11: churn omitted, Tier 4 still uses the available window), its weight is redistributed proportionally to the other factors and the report states `model: reduced`.
 
 Change severity:
 
@@ -424,7 +428,8 @@ Change severity:
 | Signature change internal | 0.6 |
 | Body change exported | 0.5 |
 | Body change internal | 0.3 |
-| Additive export | 0.25 |
+| Symbol-added exported | 0.25 |
+| Export added (export-changed to public) | 0.5 |
 | Comment/format only | 0.05 |
 | Test-only | 0.1 |
 
@@ -466,6 +471,8 @@ These must be resolved and recorded before Phase 4 ships:
 10. **Rounding:** factor contribution rounding order and tolerance for golden arithmetic tests.
 
 Until these are resolved, risk remains provisional, versioned as `risk-model/0.x`, and must not be presented as a probability or a cross-repository benchmark.
+
+**P4-0 resolution (ADR-031):** all ten questions are decided for `risk-model/0.1` — fixed caps (fan-in 50, reach 500, churn 20), independent public-surface factor, strong/weak/none test-gap semantics, package-entry public surface, bounded 200-commit history window with shallow/reduced behavior, proportional reduced-model redistribution, fixed 25-point bands, and round-once scoring with 4-decimal contributions (tolerance ≤1). Fixture E (P4-5) validates discrimination/monotonicity; changes require a successor ADR.
 
 ## 12. Gaps and unknowns
 

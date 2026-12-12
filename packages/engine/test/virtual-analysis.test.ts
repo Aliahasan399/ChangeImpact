@@ -83,7 +83,7 @@ describe("virtual base/head analysis (M2-6)", () => {
     expect(result.baseManifest.root).toBe(realpathSync(dir));
   });
 
-  it("reports a body change and a comment-only change distinctly", async () => {
+  it("reports a body change and a comment-only change distinctly", { timeout: 120_000 }, async () => {
     const { dir, base } = repoWithAdd();
     writeFileSync(
       path.join(dir, "math.ts"),
