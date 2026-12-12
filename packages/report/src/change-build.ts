@@ -51,7 +51,7 @@ function compareCodeUnits(a: string, b: string): number {
 }
 
 /** Same defense-in-depth as the graph-summary sanitizer, minus a host root. */
-function sanitizeDetail(detail: string): string {
+export function sanitizeReportDetail(detail: string): string {
   return detail
     .replace(/[A-Za-z]:[\\/][^\s"'<>]+/g, "<absolute-path>")
     .replace(
@@ -61,14 +61,14 @@ function sanitizeDetail(detail: string): string {
     .slice(0, 500);
 }
 
-function sanitizeGap(gap: AnalysisGap): AnalysisGap {
-  const detail = sanitizeDetail(gap.detail);
+export function sanitizeReportGap(gap: AnalysisGap): AnalysisGap {
+  const detail = sanitizeReportDetail(gap.detail);
   return gap.filePath === undefined
     ? { code: gap.code, detail, count: gap.count }
     : { code: gap.code, detail, count: gap.count, filePath: gap.filePath };
 }
 
-function compareGaps(a: AnalysisGap, b: AnalysisGap): number {
+export function compareReportGaps(a: AnalysisGap, b: AnalysisGap): number {
   return (
     compareCodeUnits(a.code, b.code) ||
     compareCodeUnits(a.filePath ?? "", b.filePath ?? "") ||
@@ -77,20 +77,20 @@ function compareGaps(a: AnalysisGap, b: AnalysisGap): number {
   );
 }
 
-function mergeGaps(
-  changeSetGaps: readonly AnalysisGap[],
-  mappingGaps: readonly AnalysisGap[],
+/** Merge gap sources exact-duplicate-free (after sanitization), sorted. */
+export function mergeReportGaps(
+  sources: readonly (readonly AnalysisGap[])[],
 ): AnalysisGap[] {
   const seen = new Set<string>();
   const merged: AnalysisGap[] = [];
-  for (const gap of [...changeSetGaps, ...mappingGaps]) {
-    const clean = sanitizeGap(gap);
+  for (const gap of sources.flat()) {
+    const clean = sanitizeReportGap(gap);
     const key = `${clean.code}\u0001${clean.filePath ?? ""}\u0001${clean.detail}\u0001${clean.count}`;
     if (seen.has(key)) continue;
     seen.add(key);
     merged.push(clean);
   }
-  merged.sort(compareGaps);
+  merged.sort(compareReportGaps);
   return merged;
 }
 
@@ -129,7 +129,7 @@ function projectFile(file: FileChange): ChangeReportFile {
     ...(file.copySource !== undefined ? { copySource: file.copySource } : {}),
     binary: file.binary,
     hunks,
-    gaps: file.gaps.map(sanitizeGap).sort(compareGaps),
+    gaps: file.gaps.map(sanitizeReportGap).sort(compareReportGaps),
   };
 }
 
@@ -144,7 +144,7 @@ function projectSymbolChange(change: SymbolChange): ChangeReportSymbolChange {
     ...(change.newSymbolId !== undefined ? { newSymbolId: change.newSymbolId } : {}),
     kind: change.kind,
     certainty: change.certainty,
-    confidenceBasis: sanitizeDetail(change.confidenceBasis),
+    confidenceBasis: sanitizeReportDetail(change.confidenceBasis),
     ...(change.lineRange !== undefined ? { lineRange: change.lineRange } : {}),
     ...(change.alsoMatched !== undefined && change.alsoMatched.length > 0
       ? { alsoMatched: [...change.alsoMatched] }
@@ -190,7 +190,7 @@ export function buildChangeReport(input: ChangeReportBuildInput): ChangeReport {
     )
     .map(projectSymbolChange);
 
-  const gaps = mergeGaps(input.changeSet.gaps, input.symbolMappingGaps ?? []);
+  const gaps = mergeReportGaps([input.changeSet.gaps, input.symbolMappingGaps ?? []]);
   const hunkCount = files.reduce((sum, file) => sum + file.hunks.length, 0);
 
   const report: ChangeReport = {

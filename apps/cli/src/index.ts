@@ -10,11 +10,18 @@ import {
 import { runChangeAnalysis, runScan } from "@changeimpact/engine";
 import {
   buildChangeReport,
+  buildImpactReport,
   stringifyChangeReport,
+  stringifyImpactReport,
   type ChangeReport,
+  type ImpactReport,
 } from "@changeimpact/report";
 import { Command, CommanderError } from "commander";
-import { formatChangeSummary, formatSummary } from "./format.js";
+import {
+  formatChangeSummary,
+  formatImpactSummary,
+  formatSummary,
+} from "./format.js";
 
 export { runScan } from "@changeimpact/engine";
 export type { RunScanOptions, RunScanResult } from "@changeimpact/engine";
@@ -119,11 +126,17 @@ export interface ChangesExecutionResult {
   readonly json: string;
 }
 
-/** Thin surface (ADR-023): parse options, run engine, build report, format. */
-export async function executeChanges(
-  root: string,
-  options: ChangesCommandOptions = {},
-): Promise<ChangesExecutionResult> {
+interface ResolvedRevisionOptions {
+  readonly format: string;
+  readonly base: string;
+  readonly head: string;
+  readonly comparison: "merge-base" | "direct";
+}
+
+function resolveRevisionOptions(
+  options: ChangesCommandOptions,
+  commandName: string,
+): ResolvedRevisionOptions {
   const format = options.format ?? "text";
   if (format !== "text" && format !== "json") {
     throw new ChangeImpactError(
@@ -134,7 +147,7 @@ export async function executeChanges(
   if (options.base === undefined || options.base.length === 0) {
     throw new ChangeImpactError(
       "E_USAGE",
-      "The --base <ref> option is required for the changes command.",
+      `The --base <ref> option is required for the ${commandName} command.`,
     );
   }
   if (options.worktree === true && options.head !== undefined) {
@@ -150,17 +163,37 @@ export async function executeChanges(
       `Unsupported comparison "${comparison}". Use "merge-base" or "direct".`,
     );
   }
-  const head = options.worktree === true ? "WORKING_TREE" : (options.head ?? "HEAD");
-
-  const result = await runChangeAnalysis({
-    root,
+  return {
+    format,
     base: options.base,
-    head,
+    head: options.worktree === true ? "WORKING_TREE" : (options.head ?? "HEAD"),
     comparison,
+  };
+}
+
+async function runRevisionAnalysis(
+  root: string,
+  options: ChangesCommandOptions,
+  resolved: ResolvedRevisionOptions,
+) {
+  return runChangeAnalysis({
+    root,
+    base: resolved.base,
+    head: resolved.head,
+    comparison: resolved.comparison,
     ...(options.includeUntracked === true
       ? { gitConfig: { includeUntracked: true } }
       : {}),
   });
+}
+
+/** Thin surface (ADR-023): parse options, run engine, build report, format. */
+export async function executeChanges(
+  root: string,
+  options: ChangesCommandOptions = {},
+): Promise<ChangesExecutionResult> {
+  const resolved = resolveRevisionOptions(options, "changes");
+  const result = await runRevisionAnalysis(root, options, resolved);
 
   const report = buildChangeReport({
     analysisId: result.analysisId,
@@ -178,7 +211,51 @@ export async function executeChanges(
   const json = stringifyChangeReport(report);
 
   const output =
-    format === "json" ? `${json}\n` : `${formatChangeSummary(report, options.out)}\n`;
+    resolved.format === "json"
+      ? `${json}\n`
+      : `${formatChangeSummary(report, options.out)}\n`;
+  if (options.out !== undefined) {
+    await fs.writeFile(path.resolve(options.out), output, "utf8");
+    process.stderr.write(`Wrote ${options.out}\n`);
+  } else {
+    process.stdout.write(output);
+  }
+  return { report, json };
+}
+
+export interface AnalyzeExecutionResult {
+  readonly report: ImpactReport;
+  readonly json: string;
+}
+
+/** `analyze` surface (M3-3): same revision resolution, impact report out. */
+export async function executeAnalyze(
+  root: string,
+  options: ChangesCommandOptions = {},
+): Promise<AnalyzeExecutionResult> {
+  const resolved = resolveRevisionOptions(options, "analyze");
+  const result = await runRevisionAnalysis(root, options, resolved);
+
+  const report = buildImpactReport({
+    analysisId: result.analysisId,
+    baseSnapshot: result.baseSnapshot,
+    headSnapshot: result.headSnapshot,
+    effectiveBaseOid: result.effectiveBaseOid,
+    headOid: result.headOid,
+    gitVersion: result.gitVersion,
+    comparison: result.comparison,
+    effectiveLimits: result.effectiveLimits,
+    changeSet: result.changeSet,
+    symbolChanges: result.symbolChanges,
+    symbolMappingGaps: result.symbolMappingGaps,
+    impact: result.impact,
+  });
+  const json = stringifyImpactReport(report);
+
+  const output =
+    resolved.format === "json"
+      ? `${json}\n`
+      : `${formatImpactSummary(report, options.out)}\n`;
   if (options.out !== undefined) {
     await fs.writeFile(path.resolve(options.out), output, "utf8");
     process.stderr.write(`Wrote ${options.out}\n`);
@@ -259,6 +336,24 @@ export async function main(
     .option("--include-untracked", "include untracked files for worktree head")
     .action(async (root: string, options: ChangesCommandOptions) => {
       await executeChanges(root, options);
+    });
+
+  program
+    .command("analyze <path>")
+    .description("Analyze blast radius between two revisions (or the working tree)")
+    .requiredOption("--base <ref>", "base revision to compare from")
+    .option("--head <ref>", "head revision (default: HEAD)")
+    .option("--worktree", "analyze the working tree as head (WORKING_TREE)")
+    .option(
+      "--comparison <mode>",
+      "comparison mode: merge-base or direct",
+      "merge-base",
+    )
+    .option("--format <format>", "output format: text or json", "text")
+    .option("--out <file>", "write the report to a file")
+    .option("--include-untracked", "include untracked files for worktree head")
+    .action(async (root: string, options: ChangesCommandOptions) => {
+      await executeAnalyze(root, options);
     });
 
   try {
