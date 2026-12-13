@@ -12,6 +12,13 @@
  * renormalized when a factor is omitted. Impact confidence is never
  * multiplied in. Scores are provisional explainability aids — not
  * failure probabilities.
+ *
+ * Reach uses one aggregate edge-examination budget allocated in
+ * canonical target order (sorted distinct target ids), memoized per
+ * target; partial computations are never cached as complete. Fan-in
+ * evidence ids reference head-graph edges (report builders resolve them
+ * against the head graph); severity/textGap evidence reference change,
+ * recommendation, and path evidence ids.
  */
 import {
   ChangeImpactError,
@@ -97,7 +104,13 @@ export function severityForSymbolChange(
       // exported unchanged: defaultExport-only toggle direction applies.
       const gainedDefault =
         (headSymbol?.defaultExport ?? false) && !(baseSymbol?.defaultExport ?? false);
-      return gainedDefault ? 0.5 : 0.85;
+      const lostDefault =
+        !(headSymbol?.defaultExport ?? false) && (baseSymbol?.defaultExport ?? false);
+      if (gainedDefault) return 0.5;
+      if (lostDefault) return 0.85;
+      // No public-surface change at all (defensive; mapping never emits
+      // export-changed without a flag change).
+      return 0.3;
     }
     case "body-changed":
       return headPublic ? 0.5 : 0.3;
@@ -110,60 +123,57 @@ export function severityForSymbolChange(
   }
 }
 
+interface SeverityContext {
+  readonly headSymbolById: ReadonlyMap<string, SymbolNode>;
+  readonly baseSymbolById: ReadonlyMap<string, SymbolNode>;
+  readonly headFileById: ReadonlyMap<string, { readonly id: string; readonly path: string }>;
+  readonly fileChangeByHeadPath: ReadonlyMap<string, GitChangeSet["files"][number]>;
+  readonly changesByNewSymbol: ReadonlyMap<string, readonly SymbolChange[]>;
+  readonly changesByPath: ReadonlyMap<string, readonly SymbolChange[]>;
+}
+
 interface SeverityResult {
   readonly value: number;
   readonly evidenceIds: string[];
 }
 
-function severityForFinding(
-  finding: ImpactFinding,
-  baseArtifacts: AnalysisArtifacts,
-  headArtifacts: AnalysisArtifacts,
-  changeSet: GitChangeSet,
-  symbolChanges: readonly SymbolChange[],
-): SeverityResult {
-  const headSymbolById = new Map(headArtifacts.symbols.map((s) => [s.id, s] as const));
-  const baseSymbolById = new Map(baseArtifacts.symbols.map((s) => [s.id, s] as const));
-  const seedIsSymbol = finding.seedId.startsWith("symbol:");
-
-  if (seedIsSymbol) {
-    const matching = symbolChanges.filter((c) => c.newSymbolId === finding.seedId);
+function severityForFinding(finding: ImpactFinding, ctx: SeverityContext): SeverityResult {
+  if (finding.seedId.startsWith("symbol:")) {
+    const matching = ctx.changesByNewSymbol.get(finding.seedId) ?? [];
     let best = 0.3;
     const evidenceIds: string[] = [];
     for (const change of matching) {
       const value = severityForSymbolChange(
         change,
-        change.oldSymbolId !== undefined ? baseSymbolById.get(change.oldSymbolId) : undefined,
-        headSymbolById.get(finding.seedId),
+        change.oldSymbolId !== undefined ? ctx.baseSymbolById.get(change.oldSymbolId) : undefined,
+        ctx.headSymbolById.get(finding.seedId),
       );
       if (evidenceIds.length === 0 || value > best) best = value;
       evidenceIds.push(change.id);
     }
+    evidenceIds.sort();
     return { value: best, evidenceIds: evidenceIds.slice(0, MAX_FACTOR_EVIDENCE) };
   }
 
   // File seed: max severity over symbol changes in that file, else the
   // file-kind fallback (R11 precedence: matrix incl. file-level wins).
-  const headFile = headArtifacts.files.find((f) => f.id === finding.seedId);
-  const fileChange = changeSet.files.find((f) => {
-    const headId = f.newPath?.display;
-    return headId !== undefined && headArtifacts.files.some((hf) => hf.id === finding.seedId && hf.path === headId);
-  });
-  const inFile = symbolChanges.filter(
-    (c) => headFile !== undefined && c.targetPath.display === headFile.path,
-  );
+  const headFile = ctx.headFileById.get(finding.seedId);
+  const fileChange =
+    headFile !== undefined ? ctx.fileChangeByHeadPath.get(headFile.path) : undefined;
+  const inFile = headFile !== undefined ? (ctx.changesByPath.get(headFile.path) ?? []) : [];
   if (inFile.length > 0) {
     let best = 0;
     const evidenceIds: string[] = [];
     for (const change of inFile) {
       const value = severityForSymbolChange(
         change,
-        change.oldSymbolId !== undefined ? baseSymbolById.get(change.oldSymbolId) : undefined,
-        change.newSymbolId !== undefined ? headSymbolById.get(change.newSymbolId) : undefined,
+        change.oldSymbolId !== undefined ? ctx.baseSymbolById.get(change.oldSymbolId) : undefined,
+        change.newSymbolId !== undefined ? ctx.headSymbolById.get(change.newSymbolId) : undefined,
       );
       if (value > best) best = value;
       evidenceIds.push(change.id);
     }
+    evidenceIds.sort();
     return { value: best, evidenceIds: evidenceIds.slice(0, MAX_FACTOR_EVIDENCE) };
   }
   const fallback = fileChange?.kind === "added" ? 0.25 : 0.3;
@@ -174,13 +184,20 @@ function severityForFinding(
 }
 
 export interface RiskOptions {
-  /** Aggregate reach-computation node-visit budget (default 50,000). */
+  /** Aggregate reach edge-examination budget (default 50,000). */
   readonly maxTraversalNodes?: number;
+}
+
+interface Neighbor {
+  readonly fromId: string;
+  readonly edgeId: string;
 }
 
 /**
  * Compute one assessment per eligible finding. Findings keep engine
- * order; assessments are deterministic for identical inputs.
+ * order; assessments are deterministic for identical inputs regardless
+ * of edge/findings permutation (reach budget allocates in sorted
+ * target order).
  */
 export function computeRiskAssessments(input: {
   readonly baseArtifacts: AnalysisArtifacts;
@@ -199,74 +216,120 @@ export function computeRiskAssessments(input: {
   }
   const { headArtifacts } = input;
 
-  const eligible = input.findings.filter(
-    (f) =>
+  // Dedupe findings by id (first wins) — assessment ids key on findingId.
+  const seenFindingIds = new Set<string>();
+  const eligible = input.findings.filter((f) => {
+    if (seenFindingIds.has(f.id)) return false;
+    seenFindingIds.add(f.id);
+    return (
       (f.certainty === "confirmed" || f.certainty === "probable") &&
       f.classification !== "test-only" &&
-      f.classification !== "unknown",
-  );
+      f.classification !== "unknown"
+    );
+  });
   if (eligible.length === 0) return [];
 
-  // Scored reverse adjacency (dependency -> dependents), edges sorted.
-  const reverse = new Map<string, { fromId: string; edgeId: string }[]>();
+  // Hoisted indexes (built once).
+  const headSymbolById = new Map(headArtifacts.symbols.map((s) => [s.id, s] as const));
+  const baseSymbolById = new Map(input.baseArtifacts.symbols.map((s) => [s.id, s] as const));
+  const headFileById = new Map(headArtifacts.files.map((f) => [f.id, f] as const));
+  const fileChangeByHeadPath = new Map<string, GitChangeSet["files"][number]>();
+  for (const fc of input.changeSet.files) {
+    if (fc.newPath !== undefined && !fileChangeByHeadPath.has(fc.newPath.display)) {
+      fileChangeByHeadPath.set(fc.newPath.display, fc);
+    }
+  }
+  const changesByNewSymbol = new Map<string, SymbolChange[]>();
+  const changesByPath = new Map<string, SymbolChange[]>();
+  for (const change of input.symbolChanges) {
+    if (change.newSymbolId !== undefined) {
+      const list = changesByNewSymbol.get(change.newSymbolId) ?? [];
+      list.push(change);
+      changesByNewSymbol.set(change.newSymbolId, list);
+    }
+    const byPath = changesByPath.get(change.targetPath.display) ?? [];
+    byPath.push(change);
+    changesByPath.set(change.targetPath.display, byPath);
+  }
+  const ctx: SeverityContext = {
+    headSymbolById,
+    baseSymbolById,
+    headFileById,
+    fileChangeByHeadPath,
+    changesByNewSymbol,
+    changesByPath,
+  };
+
+  const recsByFinding = new Map<string, TestIntelligenceResult["recommendations"]>();
+  for (const rec of input.testIntelligence.recommendations) {
+    const list = recsByFinding.get(rec.findingId) ?? [];
+    list.push(rec);
+    recsByFinding.set(rec.findingId, list);
+  }
+  const coverageSymbolById = new Map(input.coverage.symbols.map((s) => [s.symbolId, s] as const));
+  const coverageFileByPath = new Map(input.coverage.files.map((f) => [f.path, f] as const));
+
+  // Scored reverse adjacency (certainty-defined, matching impact §8),
+  // deduped by dependent node keeping the smallest edge id per pair.
   const knownNodes = new Set<string>([
     ...headArtifacts.files.map((f) => f.id),
     ...headArtifacts.symbols.map((s) => s.id),
   ]);
-  for (const edge of headArtifacts.edges) {
-    if (!edge.resolved || (edge.certainty !== "confirmed" && edge.certainty !== "probable")) {
-      continue;
-    }
+  const reverse = new Map<string, Neighbor[]>();
+  const sortedEdges = [...headArtifacts.edges].sort((a, b) =>
+    a.id < b.id ? -1 : a.id > b.id ? 1 : 0,
+  );
+  for (const edge of sortedEdges) {
+    if (edge.certainty !== "confirmed" && edge.certainty !== "probable") continue;
     if (!knownNodes.has(edge.fromId) || !knownNodes.has(edge.toId)) continue;
     const list = reverse.get(edge.toId) ?? [];
-    list.push({ fromId: edge.fromId, edgeId: edge.id });
+    if (!list.some((n) => n.fromId === edge.fromId)) {
+      list.push({ fromId: edge.fromId, edgeId: edge.id });
+    }
     reverse.set(edge.toId, list);
   }
-  for (const list of reverse.values()) {
-    list.sort((a, b) => (a.edgeId < b.edgeId ? -1 : a.edgeId > b.edgeId ? 1 : 0));
+
+  interface ReachResult {
+    readonly count: number;
+    readonly edgeIds: string[];
   }
-
-  const fanInOf = (targetId: string): { count: number; edgeIds: string[] } => {
-    const list = reverse.get(targetId) ?? [];
-    const seen = new Set<string>();
-    const edgeIds: string[] = [];
-    for (const e of list) {
-      if (!seen.has(e.fromId)) {
-        seen.add(e.fromId);
-        edgeIds.push(e.edgeId);
-      }
+  // Canonical allocation order: sorted distinct eligible target ids.
+  const distinctTargets = [...new Set(eligible.map((f) => f.targetId))].sort();
+  const reachByTarget = new Map<string, ReachResult | undefined>();
+  let examinations = 0;
+  let exhausted = false;
+  for (const targetId of distinctTargets) {
+    if (exhausted) {
+      reachByTarget.set(targetId, undefined);
+      continue;
     }
-    return { count: seen.size, edgeIds };
-  };
-
-  // Reach with one aggregate visit budget (memoized per target).
-  let visits = 0;
-  let budgetExhausted = false;
-  const reachCache = new Map<string, number>();
-  const reachOf = (targetId: string): number | undefined => {
-    const cached = reachCache.get(targetId);
-    if (cached !== undefined) return cached;
-    if (budgetExhausted) return undefined;
     const seen = new Set<string>([targetId]);
-    const queue = [targetId];
-    while (queue.length > 0) {
-      const current = queue.shift() as string;
+    const traversedEdgeIds: string[] = [];
+    const queue: string[] = [targetId];
+    let head = 0;
+    let complete = true;
+    while (head < queue.length) {
+      const current = queue[head++] as string;
       for (const dep of reverse.get(current) ?? []) {
-        if (seen.has(dep.fromId)) continue;
-        visits += 1;
-        if (visits > budget) {
-          budgetExhausted = true;
-          reachCache.set(targetId, seen.size - 1);
-          return undefined;
+        examinations += 1;
+        if (examinations > budget) {
+          exhausted = true;
+          complete = false;
+          break;
         }
+        if (seen.has(dep.fromId)) continue;
         seen.add(dep.fromId);
+        traversedEdgeIds.push(dep.edgeId);
         queue.push(dep.fromId);
       }
+      if (!complete) break;
     }
-    const reach = seen.size - 1;
-    reachCache.set(targetId, reach);
-    return reach;
-  };
+    // Partial computations are never cached as complete (MEDIUM-1).
+    reachByTarget.set(
+      targetId,
+      complete ? { count: seen.size - 1, edgeIds: traversedEdgeIds.sort() } : undefined,
+    );
+  }
 
   const churnCounts =
     input.history !== undefined && !input.history.shallow
@@ -276,20 +339,12 @@ export function computeRiskAssessments(input: {
   const assessments: RiskAssessment[] = [];
 
   for (const finding of eligible) {
-    const severity = severityForFinding(
-      finding,
-      input.baseArtifacts,
-      headArtifacts,
-      input.changeSet,
-      input.symbolChanges,
-    );
+    const severity = severityForFinding(finding, ctx);
 
-    const fanIn = fanInOf(finding.targetId);
-    const reach = reachOf(finding.targetId);
+    const fanInNeighbors = reverse.get(finding.targetId) ?? [];
+    const reach = reachByTarget.get(finding.targetId);
 
-    const recsForFinding = input.testIntelligence.recommendations.filter(
-      (r) => r.findingId === finding.id,
-    );
+    const recsForFinding = recsByFinding.get(finding.id) ?? [];
     const strong = recsForFinding.some(
       (r) =>
         r.tier === 1 &&
@@ -299,19 +354,19 @@ export function computeRiskAssessments(input: {
     let coverageFraction: number | null = null;
     if (input.coverage.status !== "not-provided") {
       if (finding.targetType === "symbol") {
-        const obs = input.coverage.symbols.find((s) => s.symbolId === finding.targetId);
+        const obs = coverageSymbolById.get(finding.targetId);
         coverageFraction = obs !== undefined && obs.state !== "stale" ? obs.fraction : null;
       } else {
-        const obs = input.coverage.files.find((f) => f.path === finding.targetPath);
-        coverageFraction =
-          obs !== undefined && !obs.stale ? obs.fraction : null;
+        const obs = coverageFileByPath.get(finding.targetPath);
+        coverageFraction = obs !== undefined && !obs.stale ? obs.fraction : null;
       }
     }
     const weakByCoverage = coverageFraction !== null && coverageFraction >= 0.5;
     const testGapValue = strong ? 0 : recsForFinding.length > 0 || weakByCoverage ? 0.5 : 1;
 
+    // Available history: count 0 is a present value (full model).
     const churnRaw =
-      churnCounts?.get(finding.targetPath) ?? undefined;
+      churnCounts !== undefined ? (churnCounts.get(finding.targetPath) ?? 0) : undefined;
 
     interface FactorValue {
       readonly id: RiskFactorId;
@@ -328,17 +383,19 @@ export function computeRiskAssessments(input: {
       },
       {
         id: "fanIn",
-        raw: fanIn.count,
-        normalized: logNormalized(fanIn.count, FAN_IN_CAP),
-        evidenceIds: fanIn.edgeIds.slice(0, MAX_FACTOR_EVIDENCE).map(evidenceId),
+        raw: fanInNeighbors.length,
+        normalized: logNormalized(fanInNeighbors.length, FAN_IN_CAP),
+        evidenceIds: fanInNeighbors
+          .slice(0, MAX_FACTOR_EVIDENCE)
+          .map((n) => evidenceId(n.edgeId)),
       },
     ];
     if (reach !== undefined) {
       values.push({
         id: "transitiveReach",
-        raw: reach,
-        normalized: logNormalized(reach, REACH_CAP),
-        evidenceIds: finding.evidenceRefs.slice(0, MAX_FACTOR_EVIDENCE),
+        raw: reach.count,
+        normalized: logNormalized(reach.count, REACH_CAP),
+        evidenceIds: reach.edgeIds.slice(0, MAX_FACTOR_EVIDENCE).map(evidenceId),
       });
     }
     values.push(
@@ -352,10 +409,9 @@ export function computeRiskAssessments(input: {
         id: "publicSurface",
         raw: finding.classification === "public-surface" ? 1 : 0,
         normalized: finding.classification === "public-surface" ? 1 : 0,
-        evidenceIds:
-          finding.classification === "public-surface"
-            ? finding.evidenceRefs.slice(0, MAX_FACTOR_EVIDENCE)
-            : [],
+        // No borrowed path evidence: classification provenance is the
+        // entry-point set, recorded on the finding itself.
+        evidenceIds: [],
       },
     );
     if (churnRaw !== undefined) {
@@ -384,8 +440,12 @@ export function computeRiskAssessments(input: {
         evidenceIds: v.evidenceIds,
       };
     });
-    // Factors are already in FACTOR_ORDER by construction (churn/reach
-    // appended in order); assert the invariant cheaply in debug terms.
+    // Assessment-level evidence floor (§11.2): fall back to the finding's
+    // primary-path evidence when no factor cites anything.
+    if (factors.every((f) => f.evidenceIds.length === 0)) {
+      const severityFactor = factors[0] as RiskFactorAssessment;
+      severityFactor.evidenceIds = finding.evidenceRefs.slice(0, MAX_FACTOR_EVIDENCE);
+    }
     const score = Math.round(100 * weightedSum);
     const clampedScore = Math.min(100, Math.max(0, score));
 

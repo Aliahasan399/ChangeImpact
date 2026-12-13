@@ -97,7 +97,7 @@ import {
   parseCoverage,
   type CoverageInput,
 } from "./coverage.js";
-import { computeRiskAssessments } from "./risk.js";
+import { computeRiskAssessments, RISK_MODEL_VERSION } from "./risk.js";
 import { TOOL_VERSION } from "@changeimpact/report";
 
 export interface RunChangeAnalysisOptions {
@@ -658,7 +658,8 @@ export async function runChangeAnalysis(
     hasEligibleFindings ? maxCommits : "n/a",
     historyAvailability,
     options.testIntelligenceOptions?.maxRecommendationsPerFinding ?? 20,
-    "risk-model/0.1",
+    RISK_MODEL_VERSION,
+    options.impactOptions?.maxTraversalNodes ?? 50_000,
   ]);
 
   const effectiveLimits: EffectiveLimits = {

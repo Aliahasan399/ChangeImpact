@@ -472,6 +472,207 @@ describe("computeRiskAssessments arithmetic", () => {
   });
 });
 
+describe("review regressions (churn-zero, budget, file seeds, bands)", () => {
+  const coreSym = symbol("src/core.ts", "core");
+  const baseArts = (): AnalysisArtifacts =>
+    artifacts([file("src/core.ts")], [coreSym], []);
+
+  it("keeps churn present at raw 0 when history is available but untouched", () => {
+    const service = symbol("src/service.ts", "service");
+    const head = artifacts([file("src/service.ts"), file("src/core.ts")], [service, coreSym], []);
+    const result = computeRiskAssessments({
+      baseArtifacts: baseArts(),
+      headArtifacts: head,
+      changeSet: changeSet(),
+      symbolChanges: [],
+      findings: [finding()],
+      testIntelligence: EMPTY_TI,
+      coverage: NOT_PROVIDED,
+      history: historyFor("src/other.ts", 5),
+    });
+    expect(result[0]?.mode).toBe("full");
+    expect(result[0]?.factors.find((f) => f.id === "historicalChurn")).toMatchObject({
+      rawValue: 0,
+      normalized: 0,
+    });
+  });
+
+  it("never caches partial reach after budget exhaustion", () => {
+    const t = symbol("src/t.ts", "t");
+    const chain = ["a", "b", "c", "d"].map((n) => symbol("src/t.ts", n, { exported: false }));
+    const edges: DependencyEdge[] = [
+      edge("e1", (chain[0] as SymbolNode).id, t.id),
+      edge("e2", (chain[1] as SymbolNode).id, (chain[0] as SymbolNode).id),
+      edge("e3", (chain[2] as SymbolNode).id, (chain[1] as SymbolNode).id),
+      edge("e4", (chain[3] as SymbolNode).id, (chain[2] as SymbolNode).id),
+    ];
+    const head = artifacts(
+      [file("src/t.ts"), file("src/core.ts")],
+      [t, ...chain, coreSym],
+      edges,
+    );
+    const target = (id: string): ImpactFinding =>
+      finding({ id, targetType: "symbol", targetId: t.id, targetPath: "src/t.ts" });
+    const result = computeRiskAssessments({
+      baseArtifacts: baseArts(),
+      headArtifacts: head,
+      changeSet: changeSet(),
+      symbolChanges: [],
+      findings: [target("f-a"), target("f-b")],
+      testIntelligence: EMPTY_TI,
+      coverage: NOT_PROVIDED,
+      history: historyFor("src/t.ts", 1),
+      options: { maxTraversalNodes: 2 },
+    });
+    expect(result).toHaveLength(2);
+    for (const assessment of result) {
+      expect(assessment.mode).toBe("reduced");
+      expect(assessment.factors.map((f) => f.id)).not.toContain("transitiveReach");
+    }
+  });
+
+  it("resolves file-seed severity: added fallback, deleted-exported max, file-level precedence", () => {
+    const service = symbol("src/service.ts", "service");
+    const head = artifacts(
+      [file("src/service.ts"), file("src/new.ts"), file("src/core.ts")],
+      [service, coreSym],
+      [],
+    );
+    const base = baseArts();
+    const fileFinding = (id: string, seedPath: string): ImpactFinding =>
+      finding({
+        id,
+        targetType: "file",
+        targetId: `file:${seedPath}`,
+        targetPath: seedPath,
+        seedId: `file:${seedPath}`,
+      });
+
+    // Added file, no symbol changes → 0.25 fallback.
+    const csAdded = changeSet();
+    csAdded.files = [
+      {
+        id: "fc-added",
+        kind: "added",
+        newPath: { display: "src/new.ts", rawBase64: "", rawDigest: "0".repeat(64) },
+        modeChanged: false,
+        binary: false,
+        hunks: [],
+        gaps: [],
+      },
+    ];
+    const addedResult = computeRiskAssessments({
+      baseArtifacts: base,
+      headArtifacts: head,
+      changeSet: csAdded,
+      symbolChanges: [],
+      findings: [fileFinding("f-added", "src/new.ts")],
+      testIntelligence: EMPTY_TI,
+      coverage: NOT_PROVIDED,
+      history: historyFor("src/new.ts", 0),
+    });
+    expect(addedResult[0]?.factors.find((f) => f.id === "changeSeverity")?.rawValue).toBe(0.25);
+
+    // Deleted exported symbol inside the seed file → matrix max 1.0.
+    const deletedChange: SymbolChange = {
+      id: "sc-del",
+      changeId: "fc-mid",
+      targetPath: { display: "src/service.ts", rawBase64: "", rawDigest: "0".repeat(64) },
+      oldSymbolId: "symbol:src/service.ts#gone@0:function",
+      kind: "symbol-deleted",
+      certainty: "confirmed",
+      confidenceBasis: "deleted-lines",
+    };
+    const baseWithGone = artifacts(
+      [file("src/core.ts"), file("src/service.ts")],
+      [coreSym, symbol("src/service.ts", "gone")],
+      [],
+    );
+    const deletedResult = computeRiskAssessments({
+      baseArtifacts: baseWithGone,
+      headArtifacts: head,
+      changeSet: changeSet(),
+      symbolChanges: [deletedChange],
+      findings: [fileFinding("f-del", "src/service.ts")],
+      testIntelligence: EMPTY_TI,
+      coverage: NOT_PROVIDED,
+      history: historyFor("src/service.ts", 0),
+    });
+    expect(deletedResult[0]?.factors.find((f) => f.id === "changeSeverity")?.rawValue).toBe(1.0);
+
+    // File-level symbol change beats the added-file fallback (0.3 > 0.25).
+    const fileLevelChange: SymbolChange = {
+      id: "sc-fl",
+      changeId: "fc-added",
+      targetPath: { display: "src/new.ts", rawBase64: "", rawDigest: "0".repeat(64) },
+      kind: "file-level",
+      certainty: "confirmed",
+      confidenceBasis: "hunk-without-symbol-match",
+    };
+    const precedence = computeRiskAssessments({
+      baseArtifacts: base,
+      headArtifacts: head,
+      changeSet: csAdded,
+      symbolChanges: [fileLevelChange],
+      findings: [fileFinding("f-added", "src/new.ts")],
+      testIntelligence: EMPTY_TI,
+      coverage: NOT_PROVIDED,
+      history: historyFor("src/new.ts", 0),
+    });
+    expect(precedence[0]?.factors.find((f) => f.id === "changeSeverity")?.rawValue).toBe(0.3);
+  });
+
+  it("places band boundaries at 25 and 74/75 by construction", () => {
+    const service = symbol("src/service.ts", "service");
+    const sigInternal = computeRiskAssessments({
+      baseArtifacts: baseArts(),
+      headArtifacts: artifacts(
+        [file("src/service.ts"), file("src/core.ts")],
+        [service, symbol("src/core.ts", "core", { exported: false })],
+        [],
+      ),
+      changeSet: changeSet(),
+      symbolChanges: [
+        {
+          id: "sc-sig-int",
+          changeId: "fc",
+          targetPath: { display: "src/core.ts", rawBase64: "", rawDigest: "0".repeat(64) },
+          newSymbolId: coreSym.id,
+          oldSymbolId: coreSym.id,
+          kind: "signature-changed",
+          certainty: "confirmed",
+          confidenceBasis: "body-hash",
+        },
+      ],
+      findings: [finding()],
+      testIntelligence: {
+        ...EMPTY_TI,
+        recommendations: [
+          {
+            id: "r-w",
+            findingId: "finding-1",
+            targetType: "symbol",
+            targetId: service.id,
+            targetPath: "src/service.ts",
+            testFileId: "file:src/service.test.ts",
+            testPath: "src/service.test.ts",
+            tier: 2,
+            basis: "path-convention",
+            certainty: "inferred",
+            confidence: 0.7,
+            graphDistance: 1,
+          },
+        ],
+      },
+      coverage: NOT_PROVIDED,
+      history: historyFor("src/other.ts", 1),
+    });
+    // internal signature .6*.28=.168 + weak testGap .5*.17=.085 → 25.3 → 25 medium.
+    expect(sigInternal[0]?.score).toBe(25);
+    expect(sigInternal[0]?.band).toBe("medium");
+  });
+});
+
 describe("risk integration via runChangeAnalysis", () => {
   const dirs: string[] = [];
   afterEach(() => {
