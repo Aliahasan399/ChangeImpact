@@ -10,9 +10,11 @@ import {
   buildGlobalArgs,
   catFileBlobArgs,
   GitRunner,
+  logHistoryArgs,
   lsTreeArgs,
   resolveGitExecutable,
   revParseCommitArgs,
+  revParseParentArgs,
   sanitizeGitEnv,
   statusArgs,
   UNSET_ENV_KEYS,
@@ -204,9 +206,38 @@ describe("hardened Git runner", () => {
       "core.fsmonitor=false",
       "-c",
       "diff.external=",
+      "-c",
+      "log.showSignature=false",
       "--no-pager",
       "--no-optional-locks",
     ]);
+  });
+
+  it("builds the exact bounded history argv and validates its bound", () => {
+    const oid = "a".repeat(40);
+    expect(logHistoryArgs(25, oid)).toEqual([
+      "log",
+      "--format=%x1e%H",
+      "--raw",
+      "-z",
+      "--no-abbrev",
+      "--no-renames",
+      "--root",
+      "--no-show-signature",
+      "--topo-order",
+      "-n",
+      "25",
+      oid,
+      "--",
+    ]);
+    expect(revParseParentArgs(oid)).toEqual([
+      "rev-parse",
+      "--verify",
+      "--end-of-options",
+      `${oid}^`,
+    ]);
+    expect(() => logHistoryArgs(0, oid)).toThrow(expect.objectContaining({ code: "E_USAGE" }));
+    expect(() => logHistoryArgs(1001, oid)).toThrow(expect.objectContaining({ code: "E_USAGE" }));
   });
 
   it("sanitizes the environment and drops repository-controlled GIT_* values", () => {

@@ -372,6 +372,8 @@ A file is a test if any of:
 
 Framework detection informs reporting; execution is out of scope.
 
+**Implementation status (P4-1):** test discovery (`detectTestFiles` in analyzer-ts: path conventions + framework import/declaration-call evidence, never bare identifiers) and engine mapping (`computeTestIntelligence`: Tier 1 symbol/file edges, Tier 2 conventions, Tier 4 bounded co-change via the git-intel history API) are implemented and exposed as `runChangeAnalysis().testIntelligence` (test files, ranked/deduped recommendations, test-gap rows). Tier 3 coverage arrives in P4-2; report surfacing in P4-4.
+
 ### 10.2 Test-to-code mapping
 
 | Tier | Method | Confidence |
@@ -498,6 +500,8 @@ Gap codes (initial):
 | `edge-limit` | graph edge budget hit |
 | `gap-limit` | additional gaps were omitted after the gap cap |
 | `traversal-truncated` | depth/node impact limit hit (Phase 3) |
+| `history-unavailable` | bounded Git history could not be read; Tier 4/churn unavailable (Phase 4) |
+| `history-shallow` | repository history is shallow; window truncated at the boundary (Phase 4) |
 | `git-error` | Git command failed (Phase 2) |
 | `dirty-worktree` | analyzed working tree, not a commit (Phase 2) |
 

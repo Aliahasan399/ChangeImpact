@@ -91,6 +91,8 @@ export const GAP_CODES = [
   "unmapped-line-range",
   "traversal-truncated",
   "unknown-edge",
+  "history-unavailable",
+  "history-shallow",
 ] as const;
 export type GapCode = (typeof GAP_CODES)[number];
 
@@ -437,4 +439,93 @@ export interface ImpactResult {
   evidence: Evidence[];
   gaps: AnalysisGap[];
   stats: ImpactStats;
+}
+
+// --- Phase 4 contracts (ADR-031) ---
+
+export const TEST_FRAMEWORKS = [
+  "vitest",
+  "jest",
+  "mocha",
+  "node-test",
+  "playwright",
+  "unknown",
+] as const;
+export type TestFramework = (typeof TEST_FRAMEWORKS)[number];
+
+/** Deterministic test-file discovery record (ADR-031 §1). */
+export interface TestFileInfo {
+  fileId: string;
+  path: string;
+  rawPath?: RawPath;
+  framework: TestFramework;
+  /** e.g. `path:test-suffix`, `path:__tests__`, `import:vitest+call:test`. */
+  detectionReasons: string[];
+  /** Suite/test declaration names where reliably extracted (capped). */
+  declarations: string[];
+}
+
+export type TestMappingTier = 1 | 2 | 4;
+export type TestRecommendationBasis =
+  | "symbol-reference"
+  | "file-import"
+  | "path-convention"
+  | "cochange";
+
+export interface TestRecommendation {
+  id: string;
+  findingId: string;
+  targetType: ImpactTargetType;
+  targetId: string;
+  targetPath: string;
+  testFileId: string;
+  testPath: string;
+  tier: TestMappingTier;
+  certainty: Certainty;
+  confidence: number;
+  basis: TestRecommendationBasis;
+  /** Finding depth (ranking distance, ADR-031 R11). */
+  graphDistance: number;
+  cochangeCount?: number;
+  evidenceRefs?: string[];
+}
+
+export type TestGapReason = "no-mapping" | "weak-mapping-only";
+export type CoverageState =
+  | "not-provided"
+  | "observed-uncovered"
+  | "observed-covered"
+  | "partially-mapped"
+  | "stale"
+  | "no-coverage-data";
+
+export interface TestGapFinding {
+  id: string;
+  findingId: string;
+  targetType: ImpactTargetType;
+  targetId: string;
+  targetPath: string;
+  reason: TestGapReason;
+  coverageState: CoverageState;
+}
+
+export interface TestIntelligenceResult {
+  testFiles: TestFileInfo[];
+  recommendations: TestRecommendation[];
+  testGaps: TestGapFinding[];
+  /** Evidence rows for Tier 1 edges referenced by recommendations. */
+  evidence: Evidence[];
+  gaps: AnalysisGap[];
+}
+
+/** One commit's touched paths in bounded history (no messages/authors). */
+export interface CommitHistoryEntry {
+  oid: string;
+  paths: RawPath[];
+}
+
+export interface CommitHistory {
+  /** Newest first (topo order), at most the requested window. */
+  commits: CommitHistoryEntry[];
+  shallow: boolean;
 }

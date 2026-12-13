@@ -27,6 +27,8 @@ export const GLOBAL_GIT_CONFIG = [
   "pager.diff=false",
   "core.fsmonitor=false",
   "diff.external=",
+  // `git log` must never spawn a repo-configured signature verifier (C1).
+  "log.showSignature=false",
 ] as const;
 
 export const GLOBAL_GIT_FLAGS = ["--no-pager", "--no-optional-locks"] as const;
@@ -313,6 +315,42 @@ export function catFileBatchArgs(): string[] {
   return ["cat-file", "--batch"];
 }
 
+/** Is-shallow probe for bounded history (ADR-031 R7). */
+export function revParseShallowArgs(): string[] {
+  return ["rev-parse", "--is-shallow-repository"];
+}
+
+/** Parent-existence probe for the shallow boundary commit (ADR-031 R12). */
+export function revParseParentArgs(oid: string): string[] {
+  return ["rev-parse", "--verify", "--end-of-options", `${validateOid(oid)}^`];
+}
+
+/**
+ * Bounded commit-history transport (ADR-031 R7): record-separator-framed
+ * `%H` headers plus `-z` raw records, newest-first topo order, validated
+ * `-n` bound, pinned head OID, trailing `--`.
+ */
+export function logHistoryArgs(maxCommits: number, headOid: string): string[] {
+  if (!Number.isSafeInteger(maxCommits) || maxCommits < 1 || maxCommits > 1000) {
+    throw new ChangeImpactError("E_USAGE", "Invalid maxCommits bound for commit history.");
+  }
+  return [
+    "log",
+    "--format=%x1e%H",
+    "--raw",
+    "-z",
+    "--no-abbrev",
+    "--no-renames",
+    "--root",
+    "--no-show-signature",
+    "--topo-order",
+    "-n",
+    String(maxCommits),
+    validateOid(headOid),
+    "--",
+  ];
+}
+
 export function statusArgs(includeUntracked: boolean): string[] {
   return [
     "status",
@@ -472,6 +510,25 @@ function assertAllowedArgs(args: readonly string[]): void {
   if (command === "version" && exact("version", "--build-options")) return;
   if (command === "cat-file" && exact("cat-file", "--batch-check")) return;
   if (command === "cat-file" && exact("cat-file", "--batch")) return;
+  if (command === "rev-parse" && exact("rev-parse", "--is-shallow-repository")) return;
+  if (
+    command === "log" &&
+    args.length === 13 &&
+    args[1] === "--format=%x1e%H" &&
+    args[2] === "--raw" &&
+    args[3] === "-z" &&
+    args[4] === "--no-abbrev" &&
+    args[5] === "--no-renames" &&
+    args[6] === "--root" &&
+    args[7] === "--no-show-signature" &&
+    args[8] === "--topo-order" &&
+    args[9] === "-n" &&
+    /^[0-9]{1,4}$/u.test(args[10] as string) &&
+    /^[0-9a-f]{40}$/u.test(args[11] as string) &&
+    args[12] === "--"
+  ) {
+    return;
+  }
   if (command === "hash-object" && args.length === 3 && args[1] === "--") {
     // Pathspec validation happens here (fail-closed): unsafe paths are
     // simply not an allowed shape, matching the allowlist's E_USAGE contract.
@@ -495,6 +552,10 @@ function assertAllowedArgs(args: readonly string[]): void {
       }
       if (target.endsWith("^{tree}")) {
         validateOid(target.slice(0, -"^{tree}".length));
+        return;
+      }
+      if (target.endsWith("^")) {
+        validateOid(target.slice(0, -1));
         return;
       }
     }

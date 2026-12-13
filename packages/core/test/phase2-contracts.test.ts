@@ -146,6 +146,8 @@ describe("Phase 2 approved codes", () => {
         "unstable-symbol-match",
         "staged-add-deleted-in-worktree",
         "path-collision",
+        "history-unavailable",
+        "history-shallow",
       ]),
     );
   });

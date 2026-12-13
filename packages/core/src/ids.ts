@@ -263,6 +263,24 @@ export function evidenceId(edgeId: string): string {
   return canonicalHash("changeimpact.evidence.v1", [edgeId]);
 }
 
+export function testRecommendationId(
+  findingId: string,
+  testFileId: string,
+  tier: number,
+  basis: string,
+): string {
+  return canonicalHash("changeimpact.test-recommendation.v1", [
+    findingId,
+    testFileId,
+    tier,
+    basis,
+  ]);
+}
+
+export function testGapId(findingId: string, reason: string): string {
+  return canonicalHash("changeimpact.test-gap.v1", [findingId, reason]);
+}
+
 // Backward-compatible aliases for Phase 1 call sites.
 export function gitConfigHash(
   value: Readonly<Record<string, HashPart>>,

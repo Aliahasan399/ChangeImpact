@@ -277,6 +277,102 @@ describe.skipIf(!available)("Git repository and snapshot resolution", () => {
     ).rejects.toMatchObject({ code: "E_LIMIT_EXCEEDED" });
   });
 
+  it("reads bounded commit history with RawPath framing and shallow state", async () => {
+    const root = await fixture({
+      files: { "a.ts": "export const a = 1;\n", "b test.ts": "export const b = 1;\n" },
+    });
+    const config = resolveGitConfig();
+    const repository = await GitRepository.open(root);
+    const commit1 = await repository.resolveCommit("HEAD");
+
+    await writeFile(path.join(root, "a.ts"), "export const a = 2;\n", "utf8");
+    await git(root, ["add", "-A"]);
+    await git(root, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "-qm", "two"]);
+    const commit2 = await repository.resolveCommit("HEAD");
+    await writeFile(path.join(root, "c.ts"), "export const c = 1;\n", "utf8");
+    await git(root, ["add", "-A"]);
+    await git(root, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "-qm", "three"]);
+    const commit3 = await repository.resolveCommit("HEAD");
+
+    const history = await repository.readCommitHistory(commit3, config, 2);
+    expect(history.shallow).toBe(false);
+    expect(history.commits.map((c) => c.oid)).toEqual([commit3, commit2]);
+    expect(history.commits[0]?.paths.map((p) => p.display)).toEqual(["c.ts"]);
+    expect(history.commits[1]?.paths.map((p) => p.display)).toEqual(["a.ts"]);
+
+    const full = await repository.readCommitHistory(commit3, config);
+    expect(full.commits.map((c) => c.oid)).toEqual([commit3, commit2, commit1]);
+    expect(full.commits[2]?.paths.map((p) => p.display)).toEqual(["a.ts", "b test.ts"]);
+
+    await expect(repository.readCommitHistory(commit3, config, 0)).rejects.toMatchObject({
+      code: "E_USAGE",
+    });
+    await expect(repository.readCommitHistory(commit3, config, 1001)).rejects.toMatchObject({
+      code: "E_USAGE",
+    });
+
+    // Shallow clone of the same history reports shallow=true with a window.
+    const shallowDir = await fixture({ commit: false });
+    await git(shallowDir, ["clone", "-q", "--depth", "1", `file://${root}`, "clone"]);
+    const cloneRoot = path.join(shallowDir, "clone");
+    fixtures.push(cloneRoot);
+    const cloneRepo = await GitRepository.open(cloneRoot);
+    const cloneHead = await cloneRepo.resolveCommit("HEAD");
+    expect(cloneHead).toBe(commit3);
+    const shallowHistory = await cloneRepo.readCommitHistory(cloneHead, config, 200);
+    expect(shallowHistory.shallow).toBe(true);
+    // Depth-1 clone: the only shown commit is the grafted boundary
+    // (parent absent) and is excluded — an explicit empty window.
+    expect(shallowHistory.commits).toEqual([]);
+  });
+
+  it("never spawns a repo-configured GPG program while reading history", async () => {
+    const root = await fixture({ files: { "a.txt": "hello\n" } });
+    const config = resolveGitConfig();
+    const repository = await GitRepository.open(root);
+    const baseCommit = await repository.resolveCommit("HEAD");
+    const tree = await repository.resolveTree(baseCommit);
+    const rawCommit =
+      `tree ${tree}\n` +
+      `author Fixture <fixture@example.com> 1704067200 +0000\n` +
+      `committer Fixture <fixture@example.com> 1704067200 +0000\n` +
+      `gpgsig -----BEGIN PGP SIGNATURE-----\n` +
+      ` fake-signature\n` +
+      ` -----END PGP SIGNATURE-----\n` +
+      `\nsigned\n`;
+    const signedOid = (await gitWithInput(root, ["hash-object", "-t", "commit", "-w", "--stdin"], rawCommit)).trim();
+    await git(root, ["update-ref", "HEAD", signedOid]);
+    await git(root, ["config", "log.showSignature", "true"]);
+    await git(root, ["config", "gpg.program", "E:/nonexistent/changeimpact-evil-gpg-xyz"]);
+
+    const history = await repository.readCommitHistory(signedOid, config, 10);
+    expect(history.commits.map((c) => c.oid)).toEqual([signedOid]);
+    // Root commit (no parent in the crafted object): full-tree diff.
+    expect(history.commits[0]?.paths.map((p) => p.display)).toEqual(["a.txt"]);
+  });
+
+  it("reads merge-commit history with empty merge path lists", async () => {
+    const root = await fixture({ files: { "a.txt": "one\n" } });
+    const config = resolveGitConfig();
+    await git(root, ["checkout", "-qb", "feature"]);
+    await writeFile(path.join(root, "b.txt"), "two\n", "utf8");
+    await git(root, ["add", "-A"]);
+    await git(root, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "-qm", "feature"]);
+    await git(root, ["checkout", "-q", "-"]);
+    await writeFile(path.join(root, "c.txt"), "three\n", "utf8");
+    await git(root, ["add", "-A"]);
+    await git(root, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "-qm", "main"])
+    await git(root, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "merge", "-q", "--no-ff", "-m", "merge feature", "feature"]);
+
+    const repository = await GitRepository.open(root);
+    const head = await repository.resolveCommit("HEAD");
+    const history = await repository.readCommitHistory(head, config, 10);
+    expect(history.commits).toHaveLength(4);
+    expect(history.commits[0]?.paths).toEqual([]);
+    const allPaths = history.commits.flatMap((c) => c.paths.map((p) => p.display)).sort();
+    expect(allPaths).toEqual(["a.txt", "b.txt", "c.txt"]);
+  });
+
   it("exposes submodule and unsupported tree modes without leaking content", async () => {
     const root = await fixture({ files: { "a.txt": "hello\n" } });
     const repository = await GitRepository.open(root);

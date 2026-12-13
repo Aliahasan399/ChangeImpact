@@ -55,8 +55,9 @@ import {
   type ScanConfigInput,
   type Snapshot,
   type SymbolChange,
+  type TestIntelligenceResult,
 } from "@changeimpact/core";
-import { ChangeImpactError } from "@changeimpact/core";
+import { ChangeImpactError, isChangeImpactError } from "@changeimpact/core";
 import {
   assembleGitChangeSet,
   classifyRawRecords,
@@ -84,6 +85,10 @@ import {
   computeImpact,
   type ImpactOptions,
 } from "./impact.js";
+import {
+  computeTestIntelligence,
+  type TestIntelligenceOptions,
+} from "./test-intelligence.js";
 import { TOOL_VERSION } from "@changeimpact/report";
 
 export interface RunChangeAnalysisOptions {
@@ -111,6 +116,10 @@ export interface RunChangeAnalysisOptions {
   ) => void | Promise<void>;
   /** Phase 3 impact traversal bounds (entry points are derived from the head manifest). */
   readonly impactOptions?: ImpactOptions;
+  /** Phase 4 history window + recommendation bounds (ADR-031). */
+  readonly testIntelligenceOptions?: TestIntelligenceOptions & {
+    readonly maxCommits?: number;
+  };
 }
 
 export interface RunChangeAnalysisResult {
@@ -138,6 +147,8 @@ export interface RunChangeAnalysisResult {
   readonly effectiveLimits: EffectiveLimits;
   /** Phase 3 reverse-impact traversal over the head graph from changed seeds. */
   readonly impact: ImpactResult;
+  /** Phase 4 test discovery, mappings, and test gaps over eligible findings. */
+  readonly testIntelligence: TestIntelligenceResult;
 }
 
 /** `change-report@1.0` schema version (ADR-028), hashed into analysisId. */
@@ -563,6 +574,42 @@ export async function runChangeAnalysis(
     ]),
   });
 
+  // Phase 4 test intelligence (P4-1): bounded history from the pinned head
+  // OID plus discovery/mapping over eligible findings. Typed history
+  // failures degrade to the explicit history-unavailable gap (Tier 1/2
+  // continue); non-typed errors propagate. No eligible findings → no fetch.
+  const hasEligibleFindings = impact.findings.some(
+    (f) =>
+      (f.certainty === "confirmed" || f.certainty === "probable") &&
+      f.classification !== "test-only" &&
+      f.classification !== "unknown",
+  );
+  let history: Awaited<ReturnType<GitRepository["readCommitHistory"]>> | undefined;
+  if (hasEligibleFindings) {
+    try {
+      history = await repo.readCommitHistory(
+        headOid,
+        gitConfig,
+        options.testIntelligenceOptions?.maxCommits ?? 200,
+      );
+    } catch (error) {
+      // Caller config errors (E_USAGE) stay loud; history transport/state
+      // failures degrade to the explicit history-unavailable gap.
+      if (!isChangeImpactError(error) || error.code === "E_USAGE") throw error;
+      history = undefined;
+    }
+  }
+  const testIntelligence = computeTestIntelligence({
+    artifacts: headArtifacts,
+    manifest: headManifest,
+    snapshot: headSnapshot,
+    findings: impact.findings,
+    history,
+    ...(options.testIntelligenceOptions !== undefined
+      ? { options: options.testIntelligenceOptions }
+      : {}),
+  });
+
   const effectiveLimits: EffectiveLimits = {
     maxFileBytes: scanConfig.maxFileBytes,
     maxBlobBytes: gitConfig.maxBlobBytes,
@@ -606,5 +653,6 @@ export async function runChangeAnalysis(
     symbolMappingGaps: mapping.gaps,
     effectiveLimits,
     impact,
+    testIntelligence,
   };
 }
