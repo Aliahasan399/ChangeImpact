@@ -26,6 +26,8 @@ import {
   type AnalysisArtifacts,
   type AnalysisGap,
   type CommitHistory,
+  type CoverageResult,
+  type CoverageState,
   type DependencyEdge,
   type ImpactFinding,
   type ScanManifest,
@@ -167,6 +169,24 @@ export function tier2CandidatePaths(targetPath: string): string[] {
 
 const FILE_EDGE_KINDS = new Set(["import", "type-import", "dynamic-import", "re-export", "require"]);
 
+function coverageStateFor(
+  finding: ImpactFinding,
+  coverage: CoverageResult | undefined,
+): CoverageState {
+  if (coverage === undefined || coverage.status === "not-provided") return "not-provided";
+  if (finding.targetType === "symbol") {
+    const obs = coverage.symbols.find((s) => s.symbolId === finding.targetId);
+    return obs === undefined ? "no-coverage-data" : obs.state;
+  }
+  const fileObs = coverage.files.find((f) => f.path === finding.targetPath);
+  if (fileObs === undefined) return "no-coverage-data";
+  if (fileObs.stale) return "stale";
+  if (fileObs.fraction === null) return "no-coverage-data";
+  if (fileObs.fraction === 0) return "observed-uncovered";
+  if (fileObs.fraction === 1) return "observed-covered";
+  return "partially-mapped";
+}
+
 interface Candidate {
   testFileId: string;
   testPath: string;
@@ -192,6 +212,7 @@ export function computeTestIntelligence(input: {
   readonly snapshot?: Snapshot;
   readonly findings: readonly ImpactFinding[];
   readonly history?: CommitHistory | undefined;
+  readonly coverage?: CoverageResult;
   readonly options?: TestIntelligenceOptions;
 }): TestIntelligenceResult {
   const resolved = resolveOptions(input.options);
@@ -392,7 +413,7 @@ export function computeTestIntelligence(input: {
         targetId: finding.targetId,
         targetPath: finding.targetPath,
         reason,
-        coverageState: "not-provided",
+        coverageState: coverageStateFor(finding, input.coverage),
       });
     }
   }

@@ -174,10 +174,12 @@ export interface AnalysisIdInput {
   gitIntelVersion: string;
   gitVersion: string;
   reportSchemaVersion: string;
+  /** Phase 4 inputs digest (ADR-031 R4); `analysis.v3` domain since P4-2. */
+  phase4Digest: string;
 }
 
 export function analysisId(input: AnalysisIdInput): AnalysisId {
-  return canonicalHash("changeimpact.analysis.v2", [
+  return canonicalHash("changeimpact.analysis.v3", [
     input.baseSnapshotId,
     input.headSnapshotId,
     input.gitConfigHash,
@@ -186,6 +188,7 @@ export function analysisId(input: AnalysisIdInput): AnalysisId {
     input.gitIntelVersion,
     input.gitVersion,
     input.reportSchemaVersion,
+    input.phase4Digest,
   ]) as AnalysisId;
 }
 

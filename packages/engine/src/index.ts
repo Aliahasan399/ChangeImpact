@@ -36,6 +36,11 @@ export {
   tier2CandidatePaths,
   type TestIntelligenceOptions,
 } from "./test-intelligence.js";
+export {
+  NOT_PROVIDED_COVERAGE,
+  parseCoverage,
+  type CoverageInput,
+} from "./coverage.js";
 
 export interface RunScanOptions extends ScanConfigInput {
   root: string;

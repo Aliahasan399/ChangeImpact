@@ -518,6 +518,42 @@ export interface TestIntelligenceResult {
   gaps: AnalysisGap[];
 }
 
+export type CoverageFormat = "istanbul" | "v8";
+export type CoverageStatus = "not-provided" | "valid" | "partially-mapped";
+
+export interface CoverageFileObservation {
+  path: string;
+  format: CoverageFormat;
+  stale: boolean;
+  /** Istanbul: covered/total statements. V8: covered bytes / file length. */
+  fraction: number | null;
+}
+
+export interface SymbolCoverageObservation {
+  symbolId: string;
+  path: string;
+  /** Null when no countable data exists in the symbol span. */
+  fraction: number | null;
+  state:
+    | "observed-covered"
+    | "observed-uncovered"
+    | "partially-mapped"
+    | "stale"
+    | "no-coverage-data";
+  /** Always `runtime-observed` when coverage was supplied (ADR-031). */
+  provenance: "runtime-observed";
+}
+
+export interface CoverageResult {
+  status: CoverageStatus;
+  format?: CoverageFormat;
+  /** SHA-256 of the raw supplied artifact bytes. */
+  artifactDigest?: string;
+  files: CoverageFileObservation[];
+  symbols: SymbolCoverageObservation[];
+  gaps: AnalysisGap[];
+}
+
 /** One commit's touched paths in bounded history (no messages/authors). */
 export interface CommitHistoryEntry {
   oid: string;
