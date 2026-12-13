@@ -4,27 +4,25 @@ Static analysis only: affected components *may* be affected — nothing here pro
 
 ## Summary
 
-- Base: `4e4801133ecd010462175d187e85720d42edead8`  Head: `815dd19b4f1bc2cdff723abac1e0ab741db0f49a`  Comparison: direct
+- Base: `14d674e798bb4f2c994ad20a123719d21c716741`  Head: `14c071200abd221caa32306fad229a4246bc95da`  Comparison: direct
 - Git: GIT_VERSION
-- Files changed: 4  Symbol changes: 4  Hunks: 4
-- Findings: 16  Evidence: 20  Seeds: 7  Visited nodes: 23
-- Risk assessments: 10 (bands: high=1, medium=9; model risk-model/0.1, mode full)
-- Coverage: valid  Recommended tests: 8  Test gaps: 9
-- Gaps: 2
+- Files changed: 3  Symbol changes: 3  Hunks: 3
+- Findings: 17  Evidence: 21  Seeds: 5  Visited nodes: 22
+- Risk assessments: 11 (bands: high=1, medium=10; model risk-model/0.1, mode full)
+- Coverage: valid  Recommended tests: 8  Test gaps: 10
+- Gaps: 1
 
 ## Changes
 
 - modified src/legacy.ts (1 hunks)
 - modified src/lib/util.ts (1 hunks)
 - modified src/unrelated.ts (1 hunks)
-- modified tests/cochange.test.ts (1 hunks)
 
 ## Changed symbols
 
 - symbol-deleted src/legacy.ts (confirmed: deleted-lines)
 - signature-changed src/lib/util.ts (probable: same-name-kind-only)
 - body-changed src/unrelated.ts (confirmed: signature-hash)
-- signature-changed tests/cochange.test.ts (probable: same-name-kind-only)
 
 
 ## Impact findings
@@ -38,6 +36,7 @@ Static analysis only: affected components *may* be affected — nothing here pro
 - test-only symbol src/feature.test.ts (depth 1, confirmed 0.95) via edge:symbol:src/feature.test.ts\#featureMarker@58:variable-\>symbol:src/unrelated.ts\#unrelated@0:function:call:74
 - transitive file src/feature.ts (depth 2, confirmed 0.95) via edge:file:src/core.ts-\>file:src/lib/util.ts:import:21 → edge:file:src/feature.ts-\>file:src/core.ts:import:21
 - transitive symbol src/feature.ts (depth 2, confirmed 0.95) via edge:symbol:src/core.ts\#core@39:function-\>symbol:src/lib/util.ts\#util@0:function:call:81 → edge:symbol:src/feature.ts\#feature@35:function-\>symbol:src/core.ts\#core@39:function:call:80
+- direct file src/gone-user.ts (depth 1, confirmed 0.95) via edge:file:src/gone-user.ts-\>file:src/legacy.ts:import:27
 - public-surface file src/index.ts (depth 2, confirmed 0.95) via edge:file:src/core.ts-\>file:src/lib/util.ts:import:21 → edge:file:src/index.ts-\>file:src/core.ts:re-export:21
 - direct file src/legacy-user.ts (depth 1, confirmed 0.95) via edge:file:src/legacy-user.ts-\>file:src/legacy.ts:import:21
 - test-only file src/service.test.ts (depth 2, confirmed 0.95) via edge:file:src/service.ts-\>file:src/lib/util.ts:import:21 → edge:file:src/service.test.ts-\>file:src/service.ts:import:71
@@ -52,7 +51,7 @@ Static analysis only: affected components *may* be affected — nothing here pro
 
 | Factor | Raw | Normalized | Weight | Contribution | Evidence |
 | --- | ---: | ---: | ---: | ---: | --- |
-| changeSeverity | 0.9000 | 0.9000 | 0.2800 | 0.2520 | 29439dc0305aa2f12f0e96cf1cda917831030b7cfe95b9233797d61f50671616 |
+| changeSeverity | 0.9000 | 0.9000 | 0.2800 | 0.2520 | dd40b773f70d515885a8e5303180db07ea48ab8651edabbc54cf66f958b95914 |
 | fanIn | 0.0000 | 0.0000 | 0.2200 | 0.0000 |  |
 | transitiveReach | 0.0000 | 0.0000 | 0.1800 | 0.0000 |  |
 | testGap | 1.0000 | 1.0000 | 0.1700 | 0.1700 |  |
@@ -63,7 +62,7 @@ Static analysis only: affected components *may* be affected — nothing here pro
 
 | Factor | Raw | Normalized | Weight | Contribution | Evidence |
 | --- | ---: | ---: | ---: | ---: | --- |
-| changeSeverity | 0.9000 | 0.9000 | 0.2800 | 0.2520 | 29439dc0305aa2f12f0e96cf1cda917831030b7cfe95b9233797d61f50671616 |
+| changeSeverity | 0.9000 | 0.9000 | 0.2800 | 0.2520 | dd40b773f70d515885a8e5303180db07ea48ab8651edabbc54cf66f958b95914 |
 | fanIn | 0.0000 | 0.0000 | 0.2200 | 0.0000 |  |
 | transitiveReach | 0.0000 | 0.0000 | 0.1800 | 0.0000 |  |
 | testGap | 1.0000 | 1.0000 | 0.1700 | 0.1700 |  |
@@ -74,7 +73,7 @@ Static analysis only: affected components *may* be affected — nothing here pro
 
 | Factor | Raw | Normalized | Weight | Contribution | Evidence |
 | --- | ---: | ---: | ---: | ---: | --- |
-| changeSeverity | 0.9000 | 0.9000 | 0.2800 | 0.2520 | 29439dc0305aa2f12f0e96cf1cda917831030b7cfe95b9233797d61f50671616 |
+| changeSeverity | 0.9000 | 0.9000 | 0.2800 | 0.2520 | dd40b773f70d515885a8e5303180db07ea48ab8651edabbc54cf66f958b95914 |
 | fanIn | 3.0000 | 0.3526 | 0.2200 | 0.0776 | a4a9e7bd585c12f6991b1920ad4a9f79f1feae8ce43722ea6568cfb89b20ab3a, b2a5c2a740eb937d50cb67e7b0a70afdf024063540e01051431abe968f2df2d6, 3d22e85379ecafe9b76429a2b7dc65f70d3b84a687a20f551ef8c4348ac4c916 |
 | transitiveReach | 4.0000 | 0.2589 | 0.1800 | 0.0466 | 0d8465177f32e6eabb915951ceebcd11350d58d37685f6dc7dda8574feb6aac6, a4a9e7bd585c12f6991b1920ad4a9f79f1feae8ce43722ea6568cfb89b20ab3a, b2a5c2a740eb937d50cb67e7b0a70afdf024063540e01051431abe968f2df2d6, 3d22e85379ecafe9b76429a2b7dc65f70d3b84a687a20f551ef8c4348ac4c916 |
 | testGap | 0.5000 | 0.5000 | 0.1700 | 0.0850 | a4a9e7bd585c12f6991b1920ad4a9f79f1feae8ce43722ea6568cfb89b20ab3a |
@@ -85,7 +84,7 @@ Static analysis only: affected components *may* be affected — nothing here pro
 
 | Factor | Raw | Normalized | Weight | Contribution | Evidence |
 | --- | ---: | ---: | ---: | ---: | --- |
-| changeSeverity | 0.9000 | 0.9000 | 0.2800 | 0.2520 | 29439dc0305aa2f12f0e96cf1cda917831030b7cfe95b9233797d61f50671616 |
+| changeSeverity | 0.9000 | 0.9000 | 0.2800 | 0.2520 | dd40b773f70d515885a8e5303180db07ea48ab8651edabbc54cf66f958b95914 |
 | fanIn | 1.0000 | 0.1763 | 0.2200 | 0.0388 | 4380ec648055b94a633c5f1ada670d36d19299128c64d31d489111364e97d3f0 |
 | transitiveReach | 2.0000 | 0.1767 | 0.1800 | 0.0318 | 77ad5a3f0397b98e5bc27652fbc6548d3834191827be2b4704dbfe83a935bf95, 4380ec648055b94a633c5f1ada670d36d19299128c64d31d489111364e97d3f0 |
 | testGap | 0.5000 | 0.5000 | 0.1700 | 0.0850 | a4a9e7bd585c12f6991b1920ad4a9f79f1feae8ce43722ea6568cfb89b20ab3a |
@@ -96,7 +95,7 @@ Static analysis only: affected components *may* be affected — nothing here pro
 
 | Factor | Raw | Normalized | Weight | Contribution | Evidence |
 | --- | ---: | ---: | ---: | ---: | --- |
-| changeSeverity | 0.9000 | 0.9000 | 0.2800 | 0.2520 | 29439dc0305aa2f12f0e96cf1cda917831030b7cfe95b9233797d61f50671616 |
+| changeSeverity | 0.9000 | 0.9000 | 0.2800 | 0.2520 | dd40b773f70d515885a8e5303180db07ea48ab8651edabbc54cf66f958b95914 |
 | fanIn | 2.0000 | 0.2794 | 0.2200 | 0.0615 | 0d8465177f32e6eabb915951ceebcd11350d58d37685f6dc7dda8574feb6aac6, a5945df572ea471f9c7fd9329d95b81e31da86cc1aac0a190f36024b17e9ed87 |
 | transitiveReach | 2.0000 | 0.1767 | 0.1800 | 0.0318 | 0d8465177f32e6eabb915951ceebcd11350d58d37685f6dc7dda8574feb6aac6, a5945df572ea471f9c7fd9329d95b81e31da86cc1aac0a190f36024b17e9ed87 |
 | testGap | 0.5000 | 0.5000 | 0.1700 | 0.0850 |  |
@@ -107,18 +106,29 @@ Static analysis only: affected components *may* be affected — nothing here pro
 
 | Factor | Raw | Normalized | Weight | Contribution | Evidence |
 | --- | ---: | ---: | ---: | ---: | --- |
-| changeSeverity | 0.9000 | 0.9000 | 0.2800 | 0.2520 | 29439dc0305aa2f12f0e96cf1cda917831030b7cfe95b9233797d61f50671616 |
+| changeSeverity | 0.9000 | 0.9000 | 0.2800 | 0.2520 | dd40b773f70d515885a8e5303180db07ea48ab8651edabbc54cf66f958b95914 |
 | fanIn | 1.0000 | 0.1763 | 0.2200 | 0.0388 | 77ad5a3f0397b98e5bc27652fbc6548d3834191827be2b4704dbfe83a935bf95 |
 | transitiveReach | 1.0000 | 0.1115 | 0.1800 | 0.0201 | 77ad5a3f0397b98e5bc27652fbc6548d3834191827be2b4704dbfe83a935bf95 |
 | testGap | 0.5000 | 0.5000 | 0.1700 | 0.0850 |  |
 | publicSurface | 0.0000 | 0.0000 | 0.1000 | 0.0000 |  |
 | historicalChurn | 3.0000 | 0.4553 | 0.0500 | 0.0228 |  |
 
+### file src/gone-user.ts — medium 46 (risk-model/0.1, full)
+
+| Factor | Raw | Normalized | Weight | Contribution | Evidence |
+| --- | ---: | ---: | ---: | ---: | --- |
+| changeSeverity | 1.0000 | 1.0000 | 0.2800 | 0.2800 | 124c4c06e6043377e9f01b87da46a085f55b99deece1344b50015affebbb3f66 |
+| fanIn | 0.0000 | 0.0000 | 0.2200 | 0.0000 |  |
+| transitiveReach | 0.0000 | 0.0000 | 0.1800 | 0.0000 |  |
+| testGap | 1.0000 | 1.0000 | 0.1700 | 0.1700 |  |
+| publicSurface | 0.0000 | 0.0000 | 0.1000 | 0.0000 |  |
+| historicalChurn | 1.0000 | 0.2277 | 0.0500 | 0.0114 |  |
+
 ### file src/index.ts — high 53 (risk-model/0.1, full)
 
 | Factor | Raw | Normalized | Weight | Contribution | Evidence |
 | --- | ---: | ---: | ---: | ---: | --- |
-| changeSeverity | 0.9000 | 0.9000 | 0.2800 | 0.2520 | 29439dc0305aa2f12f0e96cf1cda917831030b7cfe95b9233797d61f50671616 |
+| changeSeverity | 0.9000 | 0.9000 | 0.2800 | 0.2520 | dd40b773f70d515885a8e5303180db07ea48ab8651edabbc54cf66f958b95914 |
 | fanIn | 0.0000 | 0.0000 | 0.2200 | 0.0000 |  |
 | transitiveReach | 0.0000 | 0.0000 | 0.1800 | 0.0000 |  |
 | testGap | 1.0000 | 1.0000 | 0.1700 | 0.1700 |  |
@@ -129,7 +139,7 @@ Static analysis only: affected components *may* be affected — nothing here pro
 
 | Factor | Raw | Normalized | Weight | Contribution | Evidence |
 | --- | ---: | ---: | ---: | ---: | --- |
-| changeSeverity | 1.0000 | 1.0000 | 0.2800 | 0.2800 | c0dad56d758f8bc515dad996551d90c5c46dc9a86e095f4948ee95235f1257b6 |
+| changeSeverity | 1.0000 | 1.0000 | 0.2800 | 0.2800 | 124c4c06e6043377e9f01b87da46a085f55b99deece1344b50015affebbb3f66 |
 | fanIn | 0.0000 | 0.0000 | 0.2200 | 0.0000 |  |
 | transitiveReach | 0.0000 | 0.0000 | 0.1800 | 0.0000 |  |
 | testGap | 1.0000 | 1.0000 | 0.1700 | 0.1700 |  |
@@ -140,7 +150,7 @@ Static analysis only: affected components *may* be affected — nothing here pro
 
 | Factor | Raw | Normalized | Weight | Contribution | Evidence |
 | --- | ---: | ---: | ---: | ---: | --- |
-| changeSeverity | 0.9000 | 0.9000 | 0.2800 | 0.2520 | 29439dc0305aa2f12f0e96cf1cda917831030b7cfe95b9233797d61f50671616 |
+| changeSeverity | 0.9000 | 0.9000 | 0.2800 | 0.2520 | dd40b773f70d515885a8e5303180db07ea48ab8651edabbc54cf66f958b95914 |
 | fanIn | 2.0000 | 0.2794 | 0.2200 | 0.0615 | 557c01c44fac0d4ae851238fa9f5bc5b26f777def84031c6f214fbec6b479ead, 1bc251a1d0adfc674578de18b36da2a417eae0f9f0faa4fad7f67a74adbdda02 |
 | transitiveReach | 2.0000 | 0.1767 | 0.1800 | 0.0318 | 557c01c44fac0d4ae851238fa9f5bc5b26f777def84031c6f214fbec6b479ead, 1bc251a1d0adfc674578de18b36da2a417eae0f9f0faa4fad7f67a74adbdda02 |
 | testGap | 0.5000 | 0.5000 | 0.1700 | 0.0850 | 1bc251a1d0adfc674578de18b36da2a417eae0f9f0faa4fad7f67a74adbdda02 |
@@ -151,7 +161,7 @@ Static analysis only: affected components *may* be affected — nothing here pro
 
 | Factor | Raw | Normalized | Weight | Contribution | Evidence |
 | --- | ---: | ---: | ---: | ---: | --- |
-| changeSeverity | 0.9000 | 0.9000 | 0.2800 | 0.2520 | 29439dc0305aa2f12f0e96cf1cda917831030b7cfe95b9233797d61f50671616 |
+| changeSeverity | 0.9000 | 0.9000 | 0.2800 | 0.2520 | dd40b773f70d515885a8e5303180db07ea48ab8651edabbc54cf66f958b95914 |
 | fanIn | 2.0000 | 0.2794 | 0.2200 | 0.0615 | 05218a50aac8b07a9fa25bd2d19a48719dde77ad10eefebe762f441847ac1302, 80f050be659f44d426e155069ca342328610511d03af949274a42c1604ae6628 |
 | transitiveReach | 2.0000 | 0.1767 | 0.1800 | 0.0318 | 05218a50aac8b07a9fa25bd2d19a48719dde77ad10eefebe762f441847ac1302, 80f050be659f44d426e155069ca342328610511d03af949274a42c1604ae6628 |
 | testGap | 0.0000 | 0.0000 | 0.1700 | 0.0000 | 05218a50aac8b07a9fa25bd2d19a48719dde77ad10eefebe762f441847ac1302 |
@@ -187,6 +197,7 @@ Test inventory: 5 candidate test file(s).
 - symbol src/core.ts — weak-mapping-only (coverage: observed-covered)
 - file src/feature.ts — weak-mapping-only (coverage: no-coverage-data)
 - symbol src/feature.ts — weak-mapping-only (coverage: no-coverage-data)
+- file src/gone-user.ts — no-mapping (coverage: no-coverage-data)
 - file src/index.ts — no-mapping (coverage: no-coverage-data)
 - file src/legacy-user.ts — no-mapping (coverage: no-coverage-data)
 - file src/service.ts — weak-mapping-only (coverage: observed-uncovered)
@@ -203,7 +214,6 @@ Test inventory: 5 candidate test file(s).
 ## Gaps and limitations
 
 - unstable-symbol-match (1) src/lib/util.ts: same-name-kind-only
-- unstable-symbol-match (1) tests/cochange.test.ts: same-name-kind-only
 
 - Static analysis does not prove runtime execution or that a recommended test exercises the affected behavior.
 - Aggregate coverage cannot attribute hits to individual tests; missing coverage input is not zero coverage.
@@ -231,10 +241,11 @@ Test inventory: 5 candidate test file(s).
 - a8f8e26a5992f57131dcd3fd22f78fd9fe64f3ea095006317b4d7b1f3240c9b9 — call-expression src/core.ts via edge:symbol:src/core.ts\#core@39:function-\>symbol:src/lib/util.ts\#util@0:function:call:81 (confirmed 0.95) [81,85) specifier util
 - b2a5c2a740eb937d50cb67e7b0a70afdf024063540e01051431abe968f2df2d6 — import-specifier src/feature.ts via edge:file:src/feature.ts-\>file:src/core.ts:import:21 (confirmed 0.95) [21,32) specifier ./core.js
 - e6735560440a5d1c87d9d8b841a5daa11ad976ba6a8c3479937b720ab2ae2127 — call-expression src/service.ts via edge:symbol:src/service.ts\#service@39:function-\>symbol:src/lib/util.ts\#util@0:function:call:84 (confirmed 0.95) [84,88) specifier util
+- fdd497006bbb1eae5de689bb1790fc7e31c377413c202b4fff72fc49e52aade2 — import-specifier src/gone-user.ts via edge:file:src/gone-user.ts-\>file:src/legacy.ts:import:27 (confirmed 0.95) [27,40) specifier ./legacy.js
 
 
 Referenced change evidence (severity factors):
 
-- 29439dc0305aa2f12f0e96cf1cda917831030b7cfe95b9233797d61f50671616 — symbol change signature-changed src/lib/util.ts (same-name-kind-only)
-- c0dad56d758f8bc515dad996551d90c5c46dc9a86e095f4948ee95235f1257b6 — symbol change symbol-deleted src/legacy.ts (deleted-lines)
+- 124c4c06e6043377e9f01b87da46a085f55b99deece1344b50015affebbb3f66 — symbol change symbol-deleted src/legacy.ts (deleted-lines)
+- dd40b773f70d515885a8e5303180db07ea48ab8651edabbc54cf66f958b95914 — symbol change signature-changed src/lib/util.ts (same-name-kind-only)
 

@@ -143,6 +143,29 @@ function normalizeMd(md: string): string {
 
 interface GroundTruth {
   discovery: { path: string; framework: string }[];
+  notDiscoveredPaths: string[];
+  expectedRecommendations: {
+    tier: number;
+    basis: string;
+    testPath: string;
+    targetType: string;
+    targetPath: string;
+  }[];
+  expectedTestGaps: {
+    targetType: string;
+    targetPath: string;
+    reason: string;
+    coverageState: string;
+  }[];
+  expectedRisk: {
+    targetType: string;
+    targetPath: string;
+    score: number;
+    band: string;
+    severity: number;
+    testGap: number;
+  }[];
+  coverageExpectations: Record<string, number>;
   negativeControls: string[];
 }
 
@@ -159,35 +182,26 @@ describe("Fixture Repo E (Phase 4 closure)", () => {
     expect(discovered).toEqual(
       [...groundTruth.discovery].sort((a, b) => (a.path < b.path ? -1 : 1)),
     );
-    expect(result.testIntelligence.testFiles.some((t) => t.path === "src/plain.ts")).toBe(false);
+    for (const p of groundTruth.notDiscoveredPaths) {
+      expect(result.testIntelligence.testFiles.some((t) => t.path === p)).toBe(false);
+    }
 
-    const recs = result.testIntelligence.recommendations;
-    const hasRec = (tier: number, basis: string, testPath: string, targetPath: string) =>
-      recs.some((r) => r.tier === tier && r.basis === basis && r.testPath === testPath && r.targetPath === targetPath);
-    expect(hasRec(1, "symbol-reference", "src/service.test.ts", "src/service.ts")).toBe(true);
-    expect(hasRec(1, "file-import", "src/core.test.ts", "src/core.ts")).toBe(true);
-    expect(hasRec(2, "path-convention", "src/feature.test.ts", "src/feature.ts")).toBe(true);
-    expect(hasRec(4, "cochange", "tests/cochange.test.ts", "src/feature.ts")).toBe(true);
-    // Negative controls: unrelated test never recommended; cochange test
-    // never Tier 1/2.
-    expect(recs.some((r) => r.testPath === "src/unrelated.test.ts")).toBe(false);
-    expect(
-      recs.some((r) => r.testPath === "tests/cochange.test.ts" && r.tier !== 4),
-    ).toBe(false);
+    // Exact recommendation set from ground truth (tier/basis/test/target).
+    const recKey = (r: { tier: number; basis: string; testPath: string; targetType: string; targetPath: string }) =>
+      `${r.tier}|${r.basis}|${r.testPath}|${r.targetType}:${r.targetPath}`;
+    const actualRecs = result.testIntelligence.recommendations.map(recKey).sort();
+    const expectedRecs = groundTruth.expectedRecommendations.map(recKey).sort();
+    expect(actualRecs).toEqual(expectedRecs);
+    // Tier 4 carries its co-change count (>= 2 per ground truth history).
+    for (const r of result.testIntelligence.recommendations) {
+      if (r.tier === 4) expect(r.cochangeCount).toBeGreaterThanOrEqual(2);
+    }
 
-    const gaps = result.testIntelligence.testGaps;
-    const gapFor = (targetType: string, targetPath: string) =>
-      gaps.find((g) => g.targetType === targetType && g.targetPath === targetPath);
-    expect(gapFor("symbol", "src/service.ts")).toBeUndefined();
-    expect(gapFor("file", "src/service.ts")).toMatchObject({
-      reason: "weak-mapping-only",
-      coverageState: "observed-uncovered",
-    });
-    expect(gapFor("symbol", "src/core.ts")).toMatchObject({
-      reason: "weak-mapping-only",
-      coverageState: "observed-covered",
-    });
-    expect(gapFor("file", "src/feature.ts")?.reason).toBe("weak-mapping-only");
+    const gapKey = (g: { targetType: string; targetPath: string; reason: string; coverageState: string }) =>
+      `${g.targetType}:${g.targetPath}|${g.reason}|${g.coverageState}`;
+    expect(result.testIntelligence.testGaps.map(gapKey).sort()).toEqual(
+      groundTruth.expectedTestGaps.map(gapKey).sort(),
+    );
 
     const byTarget = new Map(
       result.riskAssessments.map((a) => {
@@ -195,17 +209,20 @@ describe("Fixture Repo E (Phase 4 closure)", () => {
         return [`${finding?.targetType}:${finding?.targetPath}`, a] as const;
       }),
     );
-    const serviceSymbol = byTarget.get("symbol:src/service.ts");
-    expect(serviceSymbol?.factors.find((f) => f.id === "testGap")?.normalized).toBe(0);
-    expect(serviceSymbol?.factors.find((f) => f.id === "changeSeverity")?.rawValue).toBe(0.9);
-    expect(byTarget.get("file:src/legacy-user.ts")?.factors.find((f) => f.id === "changeSeverity")?.rawValue).toBe(1.0);
-    const indexRisk = byTarget.get("file:src/index.ts");
-    expect(indexRisk).toMatchObject({ score: 53, band: "high", mode: "full" });
-    expect(indexRisk?.factors.find((f) => f.id === "publicSurface")?.normalized).toBe(1);
+    for (const expected of groundTruth.expectedRisk) {
+      const assessment = byTarget.get(`${expected.targetType}:${expected.targetPath}`);
+      expect(assessment, `${expected.targetType}:${expected.targetPath}`).toMatchObject({
+        score: expected.score,
+        band: expected.band,
+        mode: "full",
+      });
+      expect(assessment?.factors.find((f) => f.id === "changeSeverity")?.rawValue).toBe(expected.severity);
+      expect(assessment?.factors.find((f) => f.id === "testGap")?.normalized).toBe(expected.testGap);
+    }
 
-    expect(result.coverage.files.find((f) => f.path === "src/core.ts")?.fraction).toBe(1);
-    expect(result.coverage.files.find((f) => f.path === "src/service.ts")?.fraction).toBe(0);
-    expect(result.coverage.files.find((f) => f.path === "src/lib/util.ts")?.fraction).toBe(0.5);
+    for (const [p, fraction] of Object.entries(groundTruth.coverageExpectations)) {
+      expect(result.coverage.files.find((f) => f.path === p)?.fraction).toBe(fraction);
+    }
   });
 
   it("matches golden JSON and Markdown (normalized identity fields)", { timeout: 120_000 }, async () => {
@@ -223,6 +240,7 @@ describe("Fixture Repo E (Phase 4 closure)", () => {
     );
     expect(normalizeMd(md)).toBe(goldenMd);
     expect(md).not.toContain(repo!.dir);
+    expect(md).not.toContain("src/unrelated.test.ts for");
   });
 });
 
@@ -359,20 +377,41 @@ describe("calibration monotonicity experiments", () => {
   }
 
   it("fan-in and reach contributions are monotonic in raw counts", () => {
-    const fanIns = [0, 1, 9, 50, 500].map((n) => assess(synthGraph(n, 0)));
+    const logNorm = (raw: number, cap: number): number =>
+      Math.min(1, Math.log1p(Math.min(raw, cap)) / Math.log1p(cap));
+    const fanCounts = [0, 1, 9, 50, 500];
+    const fanIns = fanCounts.map((n) => assess(synthGraph(n, 0)));
+    fanCounts.forEach((n, i) => {
+      const factor = fanIns[i]?.factors.find((f) => f.id === "fanIn");
+      expect(factor?.rawValue).toBe(n);
+      expect(factor?.normalized).toBeCloseTo(logNorm(n, 50), 12);
+    });
     for (let i = 1; i < fanIns.length; i += 1) {
       const prev = fanIns[i - 1]?.factors.find((f) => f.id === "fanIn");
       const curr = fanIns[i]?.factors.find((f) => f.id === "fanIn");
       expect(curr?.contribution).toBeGreaterThanOrEqual(prev?.contribution ?? 0);
+      if (fanCounts[i] !== undefined && fanCounts[i] as number <= 50) {
+        expect(curr?.contribution).toBeGreaterThan(prev?.contribution ?? 0);
+      }
       expect(fanIns[i]?.score).toBeGreaterThanOrEqual(fanIns[i - 1]?.score ?? 0);
     }
     expect(fanIns[fanIns.length - 1]?.factors.find((f) => f.id === "fanIn")?.normalized).toBe(1);
 
-    const reaches = [0, 1, 10, 100, 600].map((n) => assess(synthGraph(0, n)));
+    const reachCounts = [0, 1, 10, 100, 600];
+    const reaches = reachCounts.map((n) => assess(synthGraph(0, n)));
+    reachCounts.forEach((n, i) => {
+      const factor = reaches[i]?.factors.find((f) => f.id === "transitiveReach");
+      expect(factor?.rawValue).toBe(n);
+      expect(factor?.normalized).toBeCloseTo(logNorm(n, 500), 12);
+    });
     for (let i = 1; i < reaches.length; i += 1) {
       const prev = reaches[i - 1]?.factors.find((f) => f.id === "transitiveReach");
       const curr = reaches[i]?.factors.find((f) => f.id === "transitiveReach");
       expect(curr?.contribution).toBeGreaterThanOrEqual(prev?.contribution ?? 0);
+      if (reachCounts[i] !== undefined && (reachCounts[i] as number) <= 500) {
+        expect(curr?.contribution).toBeGreaterThan(prev?.contribution ?? 0);
+      }
+      expect(reaches[i]?.score).toBeGreaterThanOrEqual(reaches[i - 1]?.score ?? 0);
     }
     expect(reaches[reaches.length - 1]?.factors.find((f) => f.id === "transitiveReach")?.normalized).toBe(1);
   });

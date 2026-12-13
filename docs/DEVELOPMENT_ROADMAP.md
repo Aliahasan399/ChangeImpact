@@ -1,6 +1,6 @@
 # Development Roadmap — ChangeImpact
 
-Status: Phases 0–3 complete and CI-verified (Windows + Linux matrix); Phase 4 (test intelligence, coverage, risk) in progress under ADR-031  
+Status: Phases 0–4 complete and CI-verified (Windows + Linux matrix); Phase 4 delivered under ADR-031  
 Rule: a milestone is complete only when its acceptance criteria and tests pass in CI on Windows and Linux.
 
 ## Phase summary

@@ -20,9 +20,20 @@ Host: Windows x64, Node v26.5.0 (local; CI uses Node 24), Git 2.55.0.windows.3.
 Phase 3 acceptance targets: 1k files < 60 s (met: 8.02 s); 5k measured
 and recorded (20.84 s; PRD target ≤ 180 s).
 
-Phase 4 re-measure (same host/methodology, now including test discovery,
-bounded history, coverage-free mapping, and risk computation):
-1,000 files 17.18 s; 5,000 files 41.23 s — both still within targets.
+Phase 4 re-measure (2026-12-13, same host/methodology, now including
+test discovery, bounded history, coverage-free mapping, and risk
+computation; the chain repo has no test files, so discovery mostly
+substring-skips and history is 2 commits — those paths are only lightly
+exercised here):
+
+| Files | Runs (seconds) | Median |
+| --- | --- | ---: |
+| 1,000 | 3.02, 2.83, 4.33 | 3.02 |
+| 5,000 | 102.13 (single run; an earlier loaded-host run measured 41.23) | 102.13 |
+
+Both remain within targets (1k < 60 s; 5k ≤ 180 s PRD), but single-run
+variance on this shared host is large; treat the 5k figure as an
+order-of-magnitude record, not a stable measurement.
 
 Notes:
 

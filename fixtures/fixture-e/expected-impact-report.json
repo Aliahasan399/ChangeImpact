@@ -267,6 +267,17 @@
       "spanEnd": 88,
       "spanStart": 84,
       "specifier": "util"
+    },
+    {
+      "certainty": "confirmed",
+      "confidence": 0.95,
+      "edgeId": "edge:file:src/gone-user.ts->file:src/legacy.ts:import:27",
+      "filePath": "src/gone-user.ts",
+      "id": "fdd497006bbb1eae5de689bb1790fc7e31c377413c202b4fff72fc49e52aade2",
+      "kind": "import-specifier",
+      "spanEnd": 40,
+      "spanStart": 27,
+      "specifier": "./legacy.js"
     }
   ],
   "findings": [
@@ -435,6 +446,23 @@
     },
     {
       "certainty": "confirmed",
+      "classification": "direct",
+      "confidence": 0.95,
+      "depth": 1,
+      "evidencePath": [
+        "edge:file:src/gone-user.ts->file:src/legacy.ts:import:27"
+      ],
+      "evidenceRefs": [
+        "fdd497006bbb1eae5de689bb1790fc7e31c377413c202b4fff72fc49e52aade2"
+      ],
+      "id": "4e2ad4ee647021d57830f3086b2c637b9b00092c15f80bea3fe6c6522c13de6e",
+      "seedId": "file:src/legacy.ts",
+      "targetId": "file:src/gone-user.ts",
+      "targetPath": "src/gone-user.ts",
+      "targetType": "file"
+    },
+    {
+      "certainty": "confirmed",
       "classification": "public-surface",
       "confidence": 0.95,
       "depth": 2,
@@ -563,12 +591,6 @@
       "count": 1,
       "detail": "same-name-kind-only",
       "filePath": "src/lib/util.ts"
-    },
-    {
-      "code": "unstable-symbol-match",
-      "count": 1,
-      "detail": "same-name-kind-only",
-      "filePath": "tests/cochange.test.ts"
     }
   ],
   "recommendations": [
@@ -706,7 +728,7 @@
         {
           "contribution": 0.252,
           "evidenceIds": [
-            "29439dc0305aa2f12f0e96cf1cda917831030b7cfe95b9233797d61f50671616"
+            "dd40b773f70d515885a8e5303180db07ea48ab8651edabbc54cf66f958b95914"
           ],
           "id": "changeSeverity",
           "normalized": 0.9,
@@ -773,7 +795,7 @@
         {
           "contribution": 0.252,
           "evidenceIds": [
-            "29439dc0305aa2f12f0e96cf1cda917831030b7cfe95b9233797d61f50671616"
+            "dd40b773f70d515885a8e5303180db07ea48ab8651edabbc54cf66f958b95914"
           ],
           "id": "changeSeverity",
           "normalized": 0.9,
@@ -828,12 +850,72 @@
       "score": 43
     },
     {
+      "band": "medium",
+      "factors": [
+        {
+          "contribution": 0.28,
+          "evidenceIds": [
+            "124c4c06e6043377e9f01b87da46a085f55b99deece1344b50015affebbb3f66"
+          ],
+          "id": "changeSeverity",
+          "normalized": 1,
+          "rawValue": 1,
+          "weight": 0.28
+        },
+        {
+          "contribution": 0,
+          "evidenceIds": [],
+          "id": "fanIn",
+          "normalized": 0,
+          "rawValue": 0,
+          "weight": 0.22
+        },
+        {
+          "contribution": 0,
+          "evidenceIds": [],
+          "id": "transitiveReach",
+          "normalized": 0,
+          "rawValue": 0,
+          "weight": 0.18
+        },
+        {
+          "contribution": 0.17,
+          "evidenceIds": [],
+          "id": "testGap",
+          "normalized": 1,
+          "rawValue": 1,
+          "weight": 0.17
+        },
+        {
+          "contribution": 0,
+          "evidenceIds": [],
+          "id": "publicSurface",
+          "normalized": 0,
+          "rawValue": 0,
+          "weight": 0.1
+        },
+        {
+          "contribution": 0.0114,
+          "evidenceIds": [],
+          "id": "historicalChurn",
+          "normalized": 0.227670248696953,
+          "rawValue": 1,
+          "weight": 0.05
+        }
+      ],
+      "findingId": "4e2ad4ee647021d57830f3086b2c637b9b00092c15f80bea3fe6c6522c13de6e",
+      "id": "3346bb539cf9a8e464f950f1d2df2498a328761278341dc6426dde33768d2586",
+      "mode": "full",
+      "modelVersion": "risk-model/0.1",
+      "score": 46
+    },
+    {
       "band": "high",
       "factors": [
         {
           "contribution": 0.252,
           "evidenceIds": [
-            "29439dc0305aa2f12f0e96cf1cda917831030b7cfe95b9233797d61f50671616"
+            "dd40b773f70d515885a8e5303180db07ea48ab8651edabbc54cf66f958b95914"
           ],
           "id": "changeSeverity",
           "normalized": 0.9,
@@ -893,7 +975,7 @@
         {
           "contribution": 0.252,
           "evidenceIds": [
-            "29439dc0305aa2f12f0e96cf1cda917831030b7cfe95b9233797d61f50671616"
+            "dd40b773f70d515885a8e5303180db07ea48ab8651edabbc54cf66f958b95914"
           ],
           "id": "changeSeverity",
           "normalized": 0.9,
@@ -953,7 +1035,7 @@
         {
           "contribution": 0.252,
           "evidenceIds": [
-            "29439dc0305aa2f12f0e96cf1cda917831030b7cfe95b9233797d61f50671616"
+            "dd40b773f70d515885a8e5303180db07ea48ab8651edabbc54cf66f958b95914"
           ],
           "id": "changeSeverity",
           "normalized": 0.9,
@@ -1024,7 +1106,7 @@
         {
           "contribution": 0.252,
           "evidenceIds": [
-            "29439dc0305aa2f12f0e96cf1cda917831030b7cfe95b9233797d61f50671616"
+            "dd40b773f70d515885a8e5303180db07ea48ab8651edabbc54cf66f958b95914"
           ],
           "id": "changeSeverity",
           "normalized": 0.9,
@@ -1088,7 +1170,7 @@
         {
           "contribution": 0.252,
           "evidenceIds": [
-            "29439dc0305aa2f12f0e96cf1cda917831030b7cfe95b9233797d61f50671616"
+            "dd40b773f70d515885a8e5303180db07ea48ab8651edabbc54cf66f958b95914"
           ],
           "id": "changeSeverity",
           "normalized": 0.9,
@@ -1156,7 +1238,7 @@
         {
           "contribution": 0.28,
           "evidenceIds": [
-            "c0dad56d758f8bc515dad996551d90c5c46dc9a86e095f4948ee95235f1257b6"
+            "124c4c06e6043377e9f01b87da46a085f55b99deece1344b50015affebbb3f66"
           ],
           "id": "changeSeverity",
           "normalized": 1,
@@ -1216,7 +1298,7 @@
         {
           "contribution": 0.252,
           "evidenceIds": [
-            "29439dc0305aa2f12f0e96cf1cda917831030b7cfe95b9233797d61f50671616"
+            "dd40b773f70d515885a8e5303180db07ea48ab8651edabbc54cf66f958b95914"
           ],
           "id": "changeSeverity",
           "normalized": 0.9,
@@ -1284,7 +1366,7 @@
         {
           "contribution": 0.252,
           "evidenceIds": [
-            "29439dc0305aa2f12f0e96cf1cda917831030b7cfe95b9233797d61f50671616"
+            "dd40b773f70d515885a8e5303180db07ea48ab8651edabbc54cf66f958b95914"
           ],
           "id": "changeSeverity",
           "normalized": 0.9,
@@ -1347,8 +1429,8 @@
   ],
   "scan": {
     "analysisId": "ANALYSIS_ID",
-    "baseOid": "4e4801133ecd010462175d187e85720d42edead8",
-    "baseSnapshotId": "9ceaca62df0f75590d93929ed22ac9c5f4bedeba3a786140fb3bd2b70514e7fc",
+    "baseOid": "14d674e798bb4f2c994ad20a123719d21c716741",
+    "baseSnapshotId": "0296ec02712ab33b6bcdc61d5c421abc70e1dc1d20750e093279ce6847e4059f",
     "comparison": "direct",
     "coverageStatus": "valid",
     "effectiveLimits": {
@@ -1358,23 +1440,23 @@
       "maxRenameCandidates": 8,
       "maxSymbolMatchesPerHunk": 16
     },
-    "evidenceCount": 20,
-    "fileChangeCount": 4,
-    "findingCount": 16,
-    "gapCount": 2,
+    "evidenceCount": 21,
+    "fileChangeCount": 3,
+    "findingCount": 17,
+    "gapCount": 1,
     "gitVersion": "GIT_VERSION",
-    "headOid": "815dd19b4f1bc2cdff723abac1e0ab741db0f49a",
-    "headSnapshotId": "0f2cb7fc3d885148e0363a79737f701112e487034eb384f67930ce24d940203f",
+    "headOid": "14c071200abd221caa32306fad229a4246bc95da",
+    "headSnapshotId": "c7313c4ef281f9bf11930d0a73adb7b43fd47fe28cb697ab1fcb16a9a5e65910",
     "partial": false,
     "recommendationCount": 8,
     "repositoryId": "REPOSITORY_ID",
-    "riskAssessmentCount": 10,
+    "riskAssessmentCount": 11,
     "riskModelMode": "full",
     "riskModelVersion": "risk-model/0.1",
-    "seedCount": 7,
-    "symbolChangeCount": 4,
-    "testGapCount": 9,
-    "visitedNodes": 23
+    "seedCount": 5,
+    "symbolChangeCount": 3,
+    "testGapCount": 10,
+    "visitedNodes": 22
   },
   "schemaVersion": "1.1",
   "testGaps": [
@@ -1431,6 +1513,15 @@
       "targetId": "symbol:src/feature.ts#feature@35:function",
       "targetPath": "src/feature.ts",
       "targetType": "symbol"
+    },
+    {
+      "coverageState": "no-coverage-data",
+      "findingId": "4e2ad4ee647021d57830f3086b2c637b9b00092c15f80bea3fe6c6522c13de6e",
+      "id": "c52c3dd5882a0238643eee323b07b36be0420a2e45e4bd2d26df34477ad3c626",
+      "reason": "no-mapping",
+      "targetId": "file:src/gone-user.ts",
+      "targetPath": "src/gone-user.ts",
+      "targetType": "file"
     },
     {
       "coverageState": "no-coverage-data",

@@ -72,6 +72,8 @@ export function createFixtureERepo(): FixtureERepo {
   git(dir, "init", "-q");
   git(dir, "config", "user.email", "test@example.com");
   git(dir, "config", "user.name", "Test");
+  git(dir, "config", "commit.gpgsign", "false");
+  git(dir, "config", "core.autocrlf", "false");
   const commit = (message: string): string => {
     git(dir, "add", "-A");
     git(dir, "commit", "-qm", message);
@@ -84,20 +86,20 @@ export function createFixtureERepo(): FixtureERepo {
   materialize(path.join(fixtureRoot, "base"), dir);
   commit("c1");
 
-  // c2: co-change feature + cochange test.
-  write(
-    "src/feature.ts",
-    "import { core } from \"./core.js\";\n\nexport function feature(): number {\n  return core() + 2;\n}\n",
+  // c2: co-change feature + cochange test. Contents are derived from the
+  // static base tree (never hardcoded copies that can drift from it).
+  const baseFeature = readFileSync(path.join(fixtureRoot, "base", "src", "feature.ts"), "utf8");
+  const baseCochange = readFileSync(
+    path.join(fixtureRoot, "base", "tests", "cochange.test.ts"),
+    "utf8",
   );
-  write("tests/cochange.test.ts", "export const marker = 2;\n");
+  write("src/feature.ts", baseFeature.replace("core() + 1", "core() + 2"));
+  write("tests/cochange.test.ts", baseCochange.replace("marker = 1", "marker = 2"));
   commit("c2");
 
-  // c3: co-change back to exact base contents (tree identical to c1).
-  write(
-    "src/feature.ts",
-    "import { core } from \"./core.js\";\n\nexport function feature(): number {\n  return core() + 1;\n}\n",
-  );
-  write("tests/cochange.test.ts", "export const marker = 1;\n");
+  // c3: co-change back to the exact base contents (tree identical to c1).
+  write("src/feature.ts", baseFeature);
+  write("tests/cochange.test.ts", baseCochange);
   const base = commit("c3");
 
   for (const entry of readdirSync(dir)) {
