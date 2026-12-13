@@ -28,6 +28,7 @@ import {
 } from "./change-build.js";
 import {
   ImpactReportSchema,
+  type ImpactReportV10,
   type ImpactReportV11,
 } from "./impact-schema.js";
 import { stableStringify } from "./stable-json.js";
@@ -45,15 +46,38 @@ export interface ImpactReportBuildInput {
   readonly symbolChanges: readonly SymbolChange[];
   readonly symbolMappingGaps?: readonly AnalysisGap[];
   readonly impact: ImpactResult;
-  readonly testIntelligence: TestIntelligenceResult;
-  readonly riskAssessments: readonly RiskAssessment[];
-  readonly coverage: CoverageResult;
+  /** Defaults to empty intelligence for legacy 1.0-era callers. */
+  readonly testIntelligence?: TestIntelligenceResult;
+  readonly riskAssessments?: readonly RiskAssessment[];
+  readonly coverage?: CoverageResult;
   /** Extra evidence rows (e.g. risk fan-in edges) merged by evidence id. */
   readonly additionalEvidence?: readonly Evidence[];
 }
 
+const EMPTY_TEST_INTELLIGENCE: TestIntelligenceResult = {
+  testFiles: [],
+  recommendations: [],
+  testGaps: [],
+  evidence: [],
+  gaps: [],
+};
+
+const NOT_PROVIDED_COVERAGE: CoverageResult = {
+  status: "not-provided",
+  files: [],
+  symbols: [],
+  gaps: [],
+};
+
 function compareCodeUnits(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function serializeEvidenceRow(item: Evidence): string {
+  return JSON.stringify([
+    item.id, item.kind, item.filePath, item.edgeId, item.certainty,
+    item.confidence, item.spanStart ?? null, item.spanEnd ?? null, item.specifier ?? null,
+  ]);
 }
 
 /** Report paths are manifest-relative display paths; never absolute/escaping. */
@@ -71,6 +95,9 @@ function assertSafeReportPath(reportPath: string): void {
 }
 
 export function buildImpactReport(input: ImpactReportBuildInput): ImpactReportV11 {
+  const testIntelligence = input.testIntelligence ?? EMPTY_TEST_INTELLIGENCE;
+  const riskAssessments = input.riskAssessments ?? [];
+  const coverage = input.coverage ?? NOT_PROVIDED_COVERAGE;
   if (input.baseSnapshot.repositoryId !== input.headSnapshot.repositoryId) {
     throw new ChangeImpactError(
       "E_REPO_INVALID",
@@ -115,11 +142,21 @@ export function buildImpactReport(input: ImpactReportBuildInput): ImpactReportV1
   const evidenceById = new Map<string, Evidence>();
   for (const item of [
     ...input.impact.evidence,
-    ...input.testIntelligence.evidence,
+    ...testIntelligence.evidence,
     ...(input.additionalEvidence ?? []),
   ]) {
     assertSafeReportPath(item.filePath);
-    if (!evidenceById.has(item.id)) evidenceById.set(item.id, item);
+    const existing = evidenceById.get(item.id);
+    if (existing !== undefined) {
+      if (serializeEvidenceRow(existing) !== serializeEvidenceRow(item)) {
+        throw new ChangeImpactError(
+          "E_REPO_INVALID",
+          `Conflicting evidence rows for id ${item.id}.`,
+        );
+      }
+      continue;
+    }
+    evidenceById.set(item.id, item);
   }
   const evidence = [...evidenceById.values()]
     .sort((a, b) => compareCodeUnits(a.id, b.id))
@@ -141,16 +178,43 @@ export function buildImpactReport(input: ImpactReportBuildInput): ImpactReportV1
     input.changeSet.gaps,
     input.symbolMappingGaps ?? [],
     input.impact.gaps,
+    testIntelligence.gaps,
+    coverage.gaps,
   ]);
 
-  for (const t of input.testIntelligence.testFiles) assertSafeReportPath(t.path);
-  for (const f of input.coverage.files) assertSafeReportPath(f.path);
-  for (const s of input.coverage.symbols) assertSafeReportPath(s.path);
+  for (const t of testIntelligence.testFiles) {
+    assertSafeReportPath(t.path);
+    if (t.rawPath !== undefined) assertSafeReportPath(t.rawPath.display);
+  }
+  for (const r of testIntelligence.recommendations) {
+    assertSafeReportPath(r.targetPath);
+    assertSafeReportPath(r.testPath);
+  }
+  for (const g of testIntelligence.testGaps) assertSafeReportPath(g.targetPath);
+  for (const f of coverage.files) assertSafeReportPath(f.path);
+  for (const s of coverage.symbols) assertSafeReportPath(s.path);
+
+  const findingIds = new Set(findings.map((f) => f.id));
+  const assertFindingRef = (findingId: string, what: string): void => {
+    if (!findingIds.has(findingId)) {
+      throw new ChangeImpactError("E_REPO_INVALID", `${what} references unknown finding ${findingId}.`);
+    }
+  };
+  for (const r of testIntelligence.recommendations) assertFindingRef(r.findingId, "recommendation");
+  for (const g of testIntelligence.testGaps) assertFindingRef(g.findingId, "test gap");
+  const assessmentOwners = new Set<string>();
+  for (const a of riskAssessments) {
+    assertFindingRef(a.findingId, "risk assessment");
+    if (assessmentOwners.has(a.findingId)) {
+      throw new ChangeImpactError("E_REPO_INVALID", `Duplicate risk assessment for finding ${a.findingId}.`);
+    }
+    assessmentOwners.add(a.findingId);
+  }
 
   const riskModelMode =
-    input.riskAssessments.length === 0
+    riskAssessments.length === 0
       ? "none"
-      : input.riskAssessments.every((a) => a.mode === "full")
+      : riskAssessments.every((a) => a.mode === "full")
         ? "full"
         : "reduced";
 
@@ -179,18 +243,19 @@ export function buildImpactReport(input: ImpactReportBuildInput): ImpactReportV1
       visitedNodes: input.impact.stats.visitedNodes,
       partial: input.impact.stats.partial,
       effectiveLimits: { ...input.effectiveLimits },
-      recommendationCount: input.testIntelligence.recommendations.length,
-      testGapCount: input.testIntelligence.testGaps.length,
-      riskAssessmentCount: input.riskAssessments.length,
-      riskModelVersion:
-        input.riskAssessments[0]?.modelVersion ?? "risk-model/0.1",
+      recommendationCount: testIntelligence.recommendations.length,
+      testGapCount: testIntelligence.testGaps.length,
+      riskAssessmentCount: riskAssessments.length,
+      riskModelVersion: riskAssessments[0]?.modelVersion ?? "risk-model/0.1",
       riskModelMode,
-      coverageStatus: input.coverage.status,
+      coverageStatus: coverage.status,
     },
     findings,
     evidence,
     gaps,
-    testInventory: input.testIntelligence.testFiles.map((t) => ({
+    testInventory: [...testIntelligence.testFiles]
+      .sort((a, b) => compareCodeUnits(a.path, b.path))
+      .map((t) => ({
       fileId: t.fileId,
       path: t.path,
       ...(t.rawPath !== undefined ? { rawPath: t.rawPath } : {}),
@@ -198,7 +263,17 @@ export function buildImpactReport(input: ImpactReportBuildInput): ImpactReportV1
       detectionReasons: [...t.detectionReasons],
       declarations: t.declarations.map((d) => sanitizeReportDetail(d)),
     })),
-    recommendations: input.testIntelligence.recommendations.map((r) => ({
+    recommendations: [...testIntelligence.recommendations]
+      .sort(
+        (a, b) =>
+          compareCodeUnits(a.targetPath, b.targetPath) ||
+          compareCodeUnits(a.targetType, b.targetType) ||
+          a.tier - b.tier ||
+          a.graphDistance - b.graphDistance ||
+          compareCodeUnits(a.testPath, b.testPath) ||
+          compareCodeUnits(a.id, b.id),
+      )
+      .map((r) => ({
       id: r.id,
       findingId: r.findingId,
       targetType: r.targetType,
@@ -216,7 +291,14 @@ export function buildImpactReport(input: ImpactReportBuildInput): ImpactReportV1
         ? { evidenceRefs: [...r.evidenceRefs] }
         : {}),
     })),
-    testGaps: input.testIntelligence.testGaps.map((g) => ({
+    testGaps: [...testIntelligence.testGaps]
+      .sort(
+        (a, b) =>
+          compareCodeUnits(a.targetPath, b.targetPath) ||
+          compareCodeUnits(a.targetType, b.targetType) ||
+          compareCodeUnits(a.id, b.id),
+      )
+      .map((g) => ({
       id: g.id,
       findingId: g.findingId,
       targetType: g.targetType,
@@ -226,18 +308,22 @@ export function buildImpactReport(input: ImpactReportBuildInput): ImpactReportV1
       coverageState: g.coverageState,
     })),
     coverage: {
-      status: input.coverage.status,
-      ...(input.coverage.format !== undefined ? { format: input.coverage.format } : {}),
-      ...(input.coverage.artifactDigest !== undefined
-        ? { artifactDigest: input.coverage.artifactDigest }
+      status: coverage.status,
+      ...(coverage.format !== undefined ? { format: coverage.format } : {}),
+      ...(coverage.artifactDigest !== undefined
+        ? { artifactDigest: coverage.artifactDigest }
         : {}),
-      files: input.coverage.files.map((f) => ({
-        path: f.path,
-        format: f.format,
-        stale: f.stale,
-        fraction: f.fraction,
-      })),
-      symbols: input.coverage.symbols.map((s) => ({
+      files: [...coverage.files]
+        .sort((a, b) => compareCodeUnits(a.path, b.path))
+        .map((f) => ({
+          path: f.path,
+          format: f.format,
+          stale: f.stale,
+          fraction: f.fraction,
+        })),
+      symbols: [...coverage.symbols]
+        .sort((a, b) => compareCodeUnits(a.symbolId, b.symbolId))
+        .map((s) => ({
         symbolId: s.symbolId,
         path: s.path,
         fraction: s.fraction,
@@ -245,7 +331,9 @@ export function buildImpactReport(input: ImpactReportBuildInput): ImpactReportV1
         provenance: s.provenance,
       })),
     },
-    riskAssessments: input.riskAssessments.map((a) => ({
+    riskAssessments: [...riskAssessments]
+      .sort((a, b) => compareCodeUnits(a.findingId, b.findingId))
+      .map((a) => ({
       id: a.id,
       findingId: a.findingId,
       score: a.score,
@@ -266,6 +354,6 @@ export function buildImpactReport(input: ImpactReportBuildInput): ImpactReportV1
   return ImpactReportSchema.parse(report) as ImpactReportV11;
 }
 
-export function stringifyImpactReport(report: ImpactReportV11): string {
+export function stringifyImpactReport(report: ImpactReportV11 | ImpactReportV10): string {
   return stableStringify(report);
 }

@@ -450,19 +450,23 @@
           "weight": 0.28
         },
         {
-          "contribution": 0,
-          "evidenceIds": [],
+          "contribution": 0.0388,
+          "evidenceIds": [
+            "2fa23111885021c62ba2d1f0588123f42785ee8a784f045ebf00a37dd87a7a54"
+          ],
           "id": "fanIn",
-          "normalized": 0,
-          "rawValue": 0,
+          "normalized": 0.1762914343888821,
+          "rawValue": 1,
           "weight": 0.22
         },
         {
-          "contribution": 0,
-          "evidenceIds": [],
+          "contribution": 0.0201,
+          "evidenceIds": [
+            "2fa23111885021c62ba2d1f0588123f42785ee8a784f045ebf00a37dd87a7a54"
+          ],
           "id": "transitiveReach",
-          "normalized": 0,
-          "rawValue": 0,
+          "normalized": 0.11149929226479117,
+          "rawValue": 1,
           "weight": 0.18
         },
         {
@@ -490,11 +494,11 @@
           "weight": 0.05
         }
       ],
-      "findingId": "595267ec5cbe010a57e22c3ec8a5661da4e4776dfff86ab0eba67285c9b9d314",
-      "id": "546d58e8cbdf33d28deede490056fe10600e2cf60a249ba3cbe89bdaa4e40723",
+      "findingId": "04fdc01c3bf86daa4192a5c0509f1e3a874e237c155119e4d360a6e8c39c738a",
+      "id": "82e72ff3d303215c865ab38bc43988aaca9f2b43099f1a48c5107d7245524f66",
       "mode": "full",
       "modelVersion": "risk-model/0.1",
-      "score": 32
+      "score": 38
     },
     {
       "band": "medium",
@@ -510,79 +514,23 @@
           "weight": 0.28
         },
         {
-          "contribution": 0,
-          "evidenceIds": [],
-          "id": "fanIn",
-          "normalized": 0,
-          "rawValue": 0,
-          "weight": 0.22
-        },
-        {
-          "contribution": 0,
-          "evidenceIds": [],
-          "id": "transitiveReach",
-          "normalized": 0,
-          "rawValue": 0,
-          "weight": 0.18
-        },
-        {
-          "contribution": 0.17,
-          "evidenceIds": [],
-          "id": "testGap",
-          "normalized": 1,
-          "rawValue": 1,
-          "weight": 0.17
-        },
-        {
-          "contribution": 0,
-          "evidenceIds": [],
-          "id": "publicSurface",
-          "normalized": 0,
-          "rawValue": 0,
-          "weight": 0.1
-        },
-        {
-          "contribution": 0.0114,
-          "evidenceIds": [],
-          "id": "historicalChurn",
-          "normalized": 0.227670248696953,
-          "rawValue": 1,
-          "weight": 0.05
-        }
-      ],
-      "findingId": "449f351d3bc58967df5dc7b8bdac77b4342672bdbb701dc31a122f6a8410e188",
-      "id": "63d6980f8f47298891d5c350e6d18a9c25120e055e09d4ca6fba539430bece17",
-      "mode": "full",
-      "modelVersion": "risk-model/0.1",
-      "score": 32
-    },
-    {
-      "band": "medium",
-      "factors": [
-        {
-          "contribution": 0.14,
+          "contribution": 0.0388,
           "evidenceIds": [
-            "9fe16155da98b43e50a3e15aa4716df9452bdb86d491108e86e080824646a247"
+            "52a518d0075f985de834f59bdf09279f3f0300f8b01061f7244662246d840c96"
           ],
-          "id": "changeSeverity",
-          "normalized": 0.5,
-          "rawValue": 0.5,
-          "weight": 0.28
-        },
-        {
-          "contribution": 0,
-          "evidenceIds": [],
           "id": "fanIn",
-          "normalized": 0,
-          "rawValue": 0,
+          "normalized": 0.1762914343888821,
+          "rawValue": 1,
           "weight": 0.22
         },
         {
-          "contribution": 0,
-          "evidenceIds": [],
+          "contribution": 0.0201,
+          "evidenceIds": [
+            "52a518d0075f985de834f59bdf09279f3f0300f8b01061f7244662246d840c96"
+          ],
           "id": "transitiveReach",
-          "normalized": 0,
-          "rawValue": 0,
+          "normalized": 0.11149929226479117,
+          "rawValue": 1,
           "weight": 0.18
         },
         {
@@ -610,11 +558,11 @@
           "weight": 0.05
         }
       ],
-      "findingId": "a320ec3b5310178a611849925cf9f4d5544c12c8610f4c2a37e2b1e075ffc54a",
-      "id": "fc159feba5faa4af99fb6c15b9e8ab2bda65f70c06c7c8f5161410df51262ce9",
+      "findingId": "14560a5417ea2b339118f14faa7fe12f47ec26832886c498d12266e3bc65a3e6",
+      "id": "2915f3290fc20a5853d48ee96cfa1e8fb953804a2bb50b6081961472428d8d73",
       "mode": "full",
       "modelVersion": "risk-model/0.1",
-      "score": 32
+      "score": 38
     },
     {
       "band": "medium",
@@ -696,23 +644,19 @@
           "weight": 0.28
         },
         {
-          "contribution": 0.0388,
-          "evidenceIds": [
-            "52a518d0075f985de834f59bdf09279f3f0300f8b01061f7244662246d840c96"
-          ],
+          "contribution": 0,
+          "evidenceIds": [],
           "id": "fanIn",
-          "normalized": 0.1762914343888821,
-          "rawValue": 1,
+          "normalized": 0,
+          "rawValue": 0,
           "weight": 0.22
         },
         {
-          "contribution": 0.0201,
-          "evidenceIds": [
-            "52a518d0075f985de834f59bdf09279f3f0300f8b01061f7244662246d840c96"
-          ],
+          "contribution": 0,
+          "evidenceIds": [],
           "id": "transitiveReach",
-          "normalized": 0.11149929226479117,
-          "rawValue": 1,
+          "normalized": 0,
+          "rawValue": 0,
           "weight": 0.18
         },
         {
@@ -740,199 +684,11 @@
           "weight": 0.05
         }
       ],
-      "findingId": "14560a5417ea2b339118f14faa7fe12f47ec26832886c498d12266e3bc65a3e6",
-      "id": "2915f3290fc20a5853d48ee96cfa1e8fb953804a2bb50b6081961472428d8d73",
+      "findingId": "449f351d3bc58967df5dc7b8bdac77b4342672bdbb701dc31a122f6a8410e188",
+      "id": "63d6980f8f47298891d5c350e6d18a9c25120e055e09d4ca6fba539430bece17",
       "mode": "full",
       "modelVersion": "risk-model/0.1",
-      "score": 38
-    },
-    {
-      "band": "medium",
-      "factors": [
-        {
-          "contribution": 0.14,
-          "evidenceIds": [
-            "32dcc06f9e25e5d2ad21fee777ef0eb8aedbbdd0ffca216a433e2e9e2348dce3"
-          ],
-          "id": "changeSeverity",
-          "normalized": 0.5,
-          "rawValue": 0.5,
-          "weight": 0.28
-        },
-        {
-          "contribution": 0,
-          "evidenceIds": [],
-          "id": "fanIn",
-          "normalized": 0,
-          "rawValue": 0,
-          "weight": 0.22
-        },
-        {
-          "contribution": 0,
-          "evidenceIds": [],
-          "id": "transitiveReach",
-          "normalized": 0,
-          "rawValue": 0,
-          "weight": 0.18
-        },
-        {
-          "contribution": 0.17,
-          "evidenceIds": [],
-          "id": "testGap",
-          "normalized": 1,
-          "rawValue": 1,
-          "weight": 0.17
-        },
-        {
-          "contribution": 0.1,
-          "evidenceIds": [],
-          "id": "publicSurface",
-          "normalized": 1,
-          "rawValue": 1,
-          "weight": 0.1
-        },
-        {
-          "contribution": 0.0114,
-          "evidenceIds": [],
-          "id": "historicalChurn",
-          "normalized": 0.227670248696953,
-          "rawValue": 1,
-          "weight": 0.05
-        }
-      ],
-      "findingId": "763bf11e8d313453e72da5d9a6cfd04f64e18a4c38792ed5d6c17c621c360a0f",
-      "id": "01d80a1f0e39e4b413e25a89b6c3356f360f73fc531ca55c7b79ef66d0583d71",
-      "mode": "full",
-      "modelVersion": "risk-model/0.1",
-      "score": 42
-    },
-    {
-      "band": "medium",
-      "factors": [
-        {
-          "contribution": 0.14,
-          "evidenceIds": [
-            "32dcc06f9e25e5d2ad21fee777ef0eb8aedbbdd0ffca216a433e2e9e2348dce3"
-          ],
-          "id": "changeSeverity",
-          "normalized": 0.5,
-          "rawValue": 0.5,
-          "weight": 0.28
-        },
-        {
-          "contribution": 0.0388,
-          "evidenceIds": [
-            "f1529b0421b4d11a1e94905ae0caae53510a8040c98e837dbfd59eb297dd700a"
-          ],
-          "id": "fanIn",
-          "normalized": 0.1762914343888821,
-          "rawValue": 1,
-          "weight": 0.22
-        },
-        {
-          "contribution": 0.0201,
-          "evidenceIds": [
-            "f1529b0421b4d11a1e94905ae0caae53510a8040c98e837dbfd59eb297dd700a"
-          ],
-          "id": "transitiveReach",
-          "normalized": 0.11149929226479117,
-          "rawValue": 1,
-          "weight": 0.18
-        },
-        {
-          "contribution": 0.17,
-          "evidenceIds": [],
-          "id": "testGap",
-          "normalized": 1,
-          "rawValue": 1,
-          "weight": 0.17
-        },
-        {
-          "contribution": 0,
-          "evidenceIds": [],
-          "id": "publicSurface",
-          "normalized": 0,
-          "rawValue": 0,
-          "weight": 0.1
-        },
-        {
-          "contribution": 0.0114,
-          "evidenceIds": [],
-          "id": "historicalChurn",
-          "normalized": 0.227670248696953,
-          "rawValue": 1,
-          "weight": 0.05
-        }
-      ],
-      "findingId": "daadbe73b9f71a0a488b78f7db890c543922cea0c9dc5d1bb61829446c8e6bdf",
-      "id": "914df43a3bc85b63d504e05133412638b7c7143f3158c285de03b581d1231875",
-      "mode": "full",
-      "modelVersion": "risk-model/0.1",
-      "score": 38
-    },
-    {
-      "band": "medium",
-      "factors": [
-        {
-          "contribution": 0.14,
-          "evidenceIds": [
-            "32dcc06f9e25e5d2ad21fee777ef0eb8aedbbdd0ffca216a433e2e9e2348dce3"
-          ],
-          "id": "changeSeverity",
-          "normalized": 0.5,
-          "rawValue": 0.5,
-          "weight": 0.28
-        },
-        {
-          "contribution": 0.0388,
-          "evidenceIds": [
-            "2fa23111885021c62ba2d1f0588123f42785ee8a784f045ebf00a37dd87a7a54"
-          ],
-          "id": "fanIn",
-          "normalized": 0.1762914343888821,
-          "rawValue": 1,
-          "weight": 0.22
-        },
-        {
-          "contribution": 0.0201,
-          "evidenceIds": [
-            "2fa23111885021c62ba2d1f0588123f42785ee8a784f045ebf00a37dd87a7a54"
-          ],
-          "id": "transitiveReach",
-          "normalized": 0.11149929226479117,
-          "rawValue": 1,
-          "weight": 0.18
-        },
-        {
-          "contribution": 0.17,
-          "evidenceIds": [],
-          "id": "testGap",
-          "normalized": 1,
-          "rawValue": 1,
-          "weight": 0.17
-        },
-        {
-          "contribution": 0,
-          "evidenceIds": [],
-          "id": "publicSurface",
-          "normalized": 0,
-          "rawValue": 0,
-          "weight": 0.1
-        },
-        {
-          "contribution": 0.0114,
-          "evidenceIds": [],
-          "id": "historicalChurn",
-          "normalized": 0.227670248696953,
-          "rawValue": 1,
-          "weight": 0.05
-        }
-      ],
-      "findingId": "04fdc01c3bf86daa4192a5c0509f1e3a874e237c155119e4d360a6e8c39c738a",
-      "id": "82e72ff3d303215c865ab38bc43988aaca9f2b43099f1a48c5107d7245524f66",
-      "mode": "full",
-      "modelVersion": "risk-model/0.1",
-      "score": 38
+      "score": 32
     },
     {
       "band": "medium",
@@ -1076,6 +832,126 @@
           "weight": 0.28
         },
         {
+          "contribution": 0,
+          "evidenceIds": [],
+          "id": "fanIn",
+          "normalized": 0,
+          "rawValue": 0,
+          "weight": 0.22
+        },
+        {
+          "contribution": 0,
+          "evidenceIds": [],
+          "id": "transitiveReach",
+          "normalized": 0,
+          "rawValue": 0,
+          "weight": 0.18
+        },
+        {
+          "contribution": 0.17,
+          "evidenceIds": [],
+          "id": "testGap",
+          "normalized": 1,
+          "rawValue": 1,
+          "weight": 0.17
+        },
+        {
+          "contribution": 0,
+          "evidenceIds": [],
+          "id": "publicSurface",
+          "normalized": 0,
+          "rawValue": 0,
+          "weight": 0.1
+        },
+        {
+          "contribution": 0.0114,
+          "evidenceIds": [],
+          "id": "historicalChurn",
+          "normalized": 0.227670248696953,
+          "rawValue": 1,
+          "weight": 0.05
+        }
+      ],
+      "findingId": "595267ec5cbe010a57e22c3ec8a5661da4e4776dfff86ab0eba67285c9b9d314",
+      "id": "546d58e8cbdf33d28deede490056fe10600e2cf60a249ba3cbe89bdaa4e40723",
+      "mode": "full",
+      "modelVersion": "risk-model/0.1",
+      "score": 32
+    },
+    {
+      "band": "medium",
+      "factors": [
+        {
+          "contribution": 0.14,
+          "evidenceIds": [
+            "32dcc06f9e25e5d2ad21fee777ef0eb8aedbbdd0ffca216a433e2e9e2348dce3"
+          ],
+          "id": "changeSeverity",
+          "normalized": 0.5,
+          "rawValue": 0.5,
+          "weight": 0.28
+        },
+        {
+          "contribution": 0,
+          "evidenceIds": [],
+          "id": "fanIn",
+          "normalized": 0,
+          "rawValue": 0,
+          "weight": 0.22
+        },
+        {
+          "contribution": 0,
+          "evidenceIds": [],
+          "id": "transitiveReach",
+          "normalized": 0,
+          "rawValue": 0,
+          "weight": 0.18
+        },
+        {
+          "contribution": 0.17,
+          "evidenceIds": [],
+          "id": "testGap",
+          "normalized": 1,
+          "rawValue": 1,
+          "weight": 0.17
+        },
+        {
+          "contribution": 0.1,
+          "evidenceIds": [],
+          "id": "publicSurface",
+          "normalized": 1,
+          "rawValue": 1,
+          "weight": 0.1
+        },
+        {
+          "contribution": 0.0114,
+          "evidenceIds": [],
+          "id": "historicalChurn",
+          "normalized": 0.227670248696953,
+          "rawValue": 1,
+          "weight": 0.05
+        }
+      ],
+      "findingId": "763bf11e8d313453e72da5d9a6cfd04f64e18a4c38792ed5d6c17c621c360a0f",
+      "id": "01d80a1f0e39e4b413e25a89b6c3356f360f73fc531ca55c7b79ef66d0583d71",
+      "mode": "full",
+      "modelVersion": "risk-model/0.1",
+      "score": 42
+    },
+    {
+      "band": "medium",
+      "factors": [
+        {
+          "contribution": 0.14,
+          "evidenceIds": [
+            "32dcc06f9e25e5d2ad21fee777ef0eb8aedbbdd0ffca216a433e2e9e2348dce3"
+          ],
+          "id": "changeSeverity",
+          "normalized": 0.5,
+          "rawValue": 0.5,
+          "weight": 0.28
+        },
+        {
           "contribution": 0.0388,
           "evidenceIds": [
             "5f84bed7459c2dd76d4741fde6eb4bb9f332dd9eb0001356ffdac076d67c6e24"
@@ -1122,6 +998,130 @@
       ],
       "findingId": "9dcf44e17fdee8f8355e27c1e84b068bd049cfc5aa5583a1c840551f124abafc",
       "id": "0cd53ae045db434e839248465c2a51d9babf6efa458ddb21d32b03fcf2612ca3",
+      "mode": "full",
+      "modelVersion": "risk-model/0.1",
+      "score": 38
+    },
+    {
+      "band": "medium",
+      "factors": [
+        {
+          "contribution": 0.14,
+          "evidenceIds": [
+            "9fe16155da98b43e50a3e15aa4716df9452bdb86d491108e86e080824646a247"
+          ],
+          "id": "changeSeverity",
+          "normalized": 0.5,
+          "rawValue": 0.5,
+          "weight": 0.28
+        },
+        {
+          "contribution": 0,
+          "evidenceIds": [],
+          "id": "fanIn",
+          "normalized": 0,
+          "rawValue": 0,
+          "weight": 0.22
+        },
+        {
+          "contribution": 0,
+          "evidenceIds": [],
+          "id": "transitiveReach",
+          "normalized": 0,
+          "rawValue": 0,
+          "weight": 0.18
+        },
+        {
+          "contribution": 0.17,
+          "evidenceIds": [],
+          "id": "testGap",
+          "normalized": 1,
+          "rawValue": 1,
+          "weight": 0.17
+        },
+        {
+          "contribution": 0,
+          "evidenceIds": [],
+          "id": "publicSurface",
+          "normalized": 0,
+          "rawValue": 0,
+          "weight": 0.1
+        },
+        {
+          "contribution": 0.0114,
+          "evidenceIds": [],
+          "id": "historicalChurn",
+          "normalized": 0.227670248696953,
+          "rawValue": 1,
+          "weight": 0.05
+        }
+      ],
+      "findingId": "a320ec3b5310178a611849925cf9f4d5544c12c8610f4c2a37e2b1e075ffc54a",
+      "id": "fc159feba5faa4af99fb6c15b9e8ab2bda65f70c06c7c8f5161410df51262ce9",
+      "mode": "full",
+      "modelVersion": "risk-model/0.1",
+      "score": 32
+    },
+    {
+      "band": "medium",
+      "factors": [
+        {
+          "contribution": 0.14,
+          "evidenceIds": [
+            "32dcc06f9e25e5d2ad21fee777ef0eb8aedbbdd0ffca216a433e2e9e2348dce3"
+          ],
+          "id": "changeSeverity",
+          "normalized": 0.5,
+          "rawValue": 0.5,
+          "weight": 0.28
+        },
+        {
+          "contribution": 0.0388,
+          "evidenceIds": [
+            "f1529b0421b4d11a1e94905ae0caae53510a8040c98e837dbfd59eb297dd700a"
+          ],
+          "id": "fanIn",
+          "normalized": 0.1762914343888821,
+          "rawValue": 1,
+          "weight": 0.22
+        },
+        {
+          "contribution": 0.0201,
+          "evidenceIds": [
+            "f1529b0421b4d11a1e94905ae0caae53510a8040c98e837dbfd59eb297dd700a"
+          ],
+          "id": "transitiveReach",
+          "normalized": 0.11149929226479117,
+          "rawValue": 1,
+          "weight": 0.18
+        },
+        {
+          "contribution": 0.17,
+          "evidenceIds": [],
+          "id": "testGap",
+          "normalized": 1,
+          "rawValue": 1,
+          "weight": 0.17
+        },
+        {
+          "contribution": 0,
+          "evidenceIds": [],
+          "id": "publicSurface",
+          "normalized": 0,
+          "rawValue": 0,
+          "weight": 0.1
+        },
+        {
+          "contribution": 0.0114,
+          "evidenceIds": [],
+          "id": "historicalChurn",
+          "normalized": 0.227670248696953,
+          "rawValue": 1,
+          "weight": 0.05
+        }
+      ],
+      "findingId": "daadbe73b9f71a0a488b78f7db890c543922cea0c9dc5d1bb61829446c8e6bdf",
+      "id": "914df43a3bc85b63d504e05133412638b7c7143f3158c285de03b581d1231875",
       "mode": "full",
       "modelVersion": "risk-model/0.1",
       "score": 38

@@ -167,16 +167,18 @@ const RiskAssessmentSchema = z.strictObject({
   band: z.enum(RISK_BANDS),
   modelVersion: z.string().min(1),
   mode: z.enum(["full", "reduced"]),
-  factors: z.array(
-    z.strictObject({
-      id: z.enum(RISK_FACTOR_IDS),
-      rawValue: z.number(),
-      normalized: z.number().min(0).max(1),
-      weight: z.number().min(0).max(1),
-      contribution: z.number().min(0).max(1),
-      evidenceIds: z.array(z.string().min(1)),
-    }),
-  ),
+  factors: z
+    .array(
+      z.strictObject({
+        id: z.enum(RISK_FACTOR_IDS),
+        rawValue: z.number(),
+        normalized: z.number().min(0).max(1),
+        weight: z.number().min(0).max(1),
+        contribution: z.number().min(0).max(1),
+        evidenceIds: z.array(z.string().min(1)),
+      }),
+    )
+    .min(1),
 });
 
 /**
@@ -194,19 +196,60 @@ const ImpactReportV10Schema = z.strictObject({
   gaps: z.array(GapSchema),
 });
 
-const ImpactReportV11Schema = z.strictObject({
-  schemaVersion: z.literal("1.1"),
-  tool: ImpactToolSchema,
-  scan: ImpactScanSchemaV11,
-  findings: z.array(ImpactFindingSchema),
-  evidence: z.array(ImpactEvidenceSchema),
-  gaps: z.array(GapSchema),
-  testInventory: z.array(TestInventorySchema),
-  recommendations: z.array(RecommendationSchema),
-  testGaps: z.array(TestGapSchema),
-  coverage: CoverageSectionSchema,
-  riskAssessments: z.array(RiskAssessmentSchema),
-});
+const ImpactReportV11Schema = z
+  .strictObject({
+    schemaVersion: z.literal("1.1"),
+    tool: ImpactToolSchema,
+    scan: ImpactScanSchemaV11,
+    findings: z.array(ImpactFindingSchema),
+    evidence: z.array(ImpactEvidenceSchema),
+    gaps: z.array(GapSchema),
+    testInventory: z.array(TestInventorySchema),
+    recommendations: z.array(RecommendationSchema),
+    testGaps: z.array(TestGapSchema),
+    coverage: CoverageSectionSchema,
+    riskAssessments: z.array(RiskAssessmentSchema),
+  })
+  .superRefine((report, ctx) => {
+    const fail = (message: string): void => {
+      ctx.addIssue({ code: "custom", message });
+    };
+    if (report.scan.findingCount !== report.findings.length) fail("scan.findingCount != findings length");
+    if (report.scan.evidenceCount !== report.evidence.length) fail("scan.evidenceCount != evidence length");
+    if (report.scan.gapCount !== report.gaps.length) fail("scan.gapCount != gaps length");
+    if (report.scan.recommendationCount !== report.recommendations.length) {
+      fail("scan.recommendationCount != recommendations length");
+    }
+    if (report.scan.testGapCount !== report.testGaps.length) fail("scan.testGapCount != testGaps length");
+    if (report.scan.riskAssessmentCount !== report.riskAssessments.length) {
+      fail("scan.riskAssessmentCount != riskAssessments length");
+    }
+    if (report.scan.coverageStatus !== report.coverage.status) {
+      fail("scan.coverageStatus != coverage.status");
+    }
+    const expectedMode =
+      report.riskAssessments.length === 0
+        ? "none"
+        : report.riskAssessments.every((a) => a.mode === "full")
+          ? "full"
+          : "reduced";
+    if (report.scan.riskModelMode !== expectedMode) {
+      fail("scan.riskModelMode inconsistent with assessments");
+    }
+    const findingIds = new Set(report.findings.map((f) => f.id));
+    const assessmentOwners = new Set<string>();
+    for (const a of report.riskAssessments) {
+      if (assessmentOwners.has(a.findingId)) fail(`duplicate risk assessment for finding ${a.findingId}`);
+      assessmentOwners.add(a.findingId);
+      if (!findingIds.has(a.findingId)) fail(`risk assessment references unknown finding ${a.findingId}`);
+    }
+    for (const r of report.recommendations) {
+      if (!findingIds.has(r.findingId)) fail(`recommendation references unknown finding ${r.findingId}`);
+    }
+    for (const g of report.testGaps) {
+      if (!findingIds.has(g.findingId)) fail(`test gap references unknown finding ${g.findingId}`);
+    }
+  });
 
 export const ImpactReportSchema = z.discriminatedUnion("schemaVersion", [
   ImpactReportV10Schema,

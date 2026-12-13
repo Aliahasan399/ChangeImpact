@@ -6,6 +6,7 @@ import {
   ChangeImpactError,
   evidenceId,
   isChangeImpactError,
+  RISK_BANDS,
   type ScanConfigInput,
 } from "@changeimpact/core";
 import {
@@ -131,19 +132,9 @@ export interface ChangesCommandOptions {
   coverage?: string;
 }
 
-const FAIL_ON_RANK: Record<string, number> = {
-  low: 0,
-  medium: 1,
-  high: 2,
-  critical: 3,
-};
-
-const BAND_RANK: Record<string, number> = {
-  low: 0,
-  medium: 1,
-  high: 2,
-  critical: 3,
-};
+const BAND_RANK = new Map<string, number>(
+  RISK_BANDS.map((band, index) => [band, index] as const),
+);
 
 const COVERAGE_HARD_MAX_BYTES = 256 * 1024 * 1024;
 
@@ -218,25 +209,43 @@ async function runRevisionAnalysis(
 
 async function readCoverageFile(coveragePath: string): Promise<Uint8Array> {
   const resolvedPath = path.resolve(coveragePath);
-  let stat;
+  let handle;
   try {
-    stat = await fs.stat(resolvedPath);
+    handle = await fs.open(resolvedPath, "r");
   } catch {
     throw new ChangeImpactError(
       "E_REPO_NOT_FOUND",
       `Coverage file is not accessible: ${coveragePath}`,
     );
   }
-  if (!stat.isFile()) {
-    throw new ChangeImpactError("E_USAGE", `Coverage path is not a file: ${coveragePath}`);
-  }
-  if (stat.size > COVERAGE_HARD_MAX_BYTES) {
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile()) {
+      throw new ChangeImpactError("E_USAGE", `Coverage path is not a file: ${coveragePath}`);
+    }
+    if (stat.size > COVERAGE_HARD_MAX_BYTES) {
+      throw new ChangeImpactError(
+        "E_LIMIT_EXCEEDED",
+        `Coverage artifact size ${stat.size} exceeds the ${COVERAGE_HARD_MAX_BYTES}-byte hard cap.`,
+      );
+    }
+    const bytes = await handle.readFile();
+    if (bytes.length > COVERAGE_HARD_MAX_BYTES) {
+      throw new ChangeImpactError(
+        "E_LIMIT_EXCEEDED",
+        `Coverage artifact size ${bytes.length} exceeds the ${COVERAGE_HARD_MAX_BYTES}-byte hard cap.`,
+      );
+    }
+    return bytes;
+  } catch (error) {
+    if (isChangeImpactError(error)) throw error;
     throw new ChangeImpactError(
-      "E_LIMIT_EXCEEDED",
-      `Coverage artifact size ${stat.size} exceeds the ${COVERAGE_HARD_MAX_BYTES}-byte hard cap.`,
+      "E_REPO_NOT_FOUND",
+      `Coverage file is not accessible: ${coveragePath}`,
     );
+  } finally {
+    await handle.close().catch(() => undefined);
   }
-  return fs.readFile(resolvedPath);
 }
 
 /** Thin surface (ADR-023): parse options, run engine, build report, format. */
@@ -290,7 +299,7 @@ export async function executeAnalyze(
   const resolved = resolveRevisionOptions(options, "analyze", ["text", "json", "md"]);
   let failOnRank: number | undefined;
   if (options.failOn !== undefined) {
-    failOnRank = FAIL_ON_RANK[options.failOn];
+    failOnRank = BAND_RANK.get(options.failOn);
     if (failOnRank === undefined) {
       throw new ChangeImpactError(
         "E_USAGE",
@@ -366,7 +375,7 @@ export async function executeAnalyze(
   let exitCode = 0;
   if (failOnRank !== undefined) {
     const met = result.riskAssessments.filter(
-      (a) => (BAND_RANK[a.band] as number) >= failOnRank,
+      (a) => (BAND_RANK.get(a.band) ?? -1) >= failOnRank,
     );
     if (met.length > 0) {
       exitCode = 1;
@@ -395,6 +404,7 @@ function exitCodeFor(error: unknown): number {
 export async function main(
   argv: readonly string[] = process.argv,
 ): Promise<number> {
+  let policyExitCode = 0;
   const program = new Command();
   program
     .name("changeimpact")
@@ -472,14 +482,12 @@ export async function main(
     )
     .action(async (root: string, options: ChangesCommandOptions) => {
       const outcome = await executeAnalyze(root, options);
-      if (outcome.exitCode !== 0) {
-        process.exitCode = outcome.exitCode;
-      }
+      policyExitCode = outcome.exitCode;
     });
 
   try {
     await program.parseAsync([...argv]);
-    return 0;
+    return policyExitCode;
   } catch (error) {
     if (error instanceof CommanderError) {
       if (error.exitCode === 0) {

@@ -6,8 +6,7 @@ import type {
 
 /** Strip terminal control/escape sequences from repository-controlled text. */
 export function sanitizeTerminal(value: string): string {
-  // eslint-disable-next-line no-control-regex -- intentional control stripping
-  return value.replace(/[\u0000-\u001f\u007f]/gu, "�");
+  return value.replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, "\ufffd");
 }
 
 export function formatImpactSummary(
@@ -102,7 +101,7 @@ export function formatChangeSummary(
     lines.push("Symbol changes:");
     for (const change of report.symbolChanges.slice(0, 10)) {
       lines.push(
-        `  ${change.kind} ${change.targetPath.display} (${change.certainty})`,
+        `  ${change.kind} ${sanitizeTerminal(change.targetPath.display)} (${change.certainty})`,
       );
     }
     if (report.symbolChanges.length > 10) {

@@ -6,6 +6,7 @@
  * inject headings, links, HTML, or code fences. No timestamps, host
  * paths, or source content are emitted.
  */
+import { ChangeImpactError } from "@changeimpact/core";
 import type { ChangeReport } from "./change-schema.js";
 import type { ImpactReportV11 } from "./impact-schema.js";
 
@@ -21,12 +22,12 @@ const MAX_COVERAGE_FILES = 200;
 
 export function escapeMarkdown(value: string): string {
   return value
-    // eslint-disable-next-line no-control-regex -- intentional control stripping
-    .replace(/[\u0000-\u001f\u007f]/gu, (ch) =>
-      ch === "\n" || ch === "\r" || ch === "\t" ? " " : "\ufffd",
-    )
+    .replace(/[\n\r\t]/gu, " ")
+    .replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, "\ufffd")
     .replace(/\\/gu, "\\\\")
+    .replace(/&/gu, "\\&")
     .replace(/([`*_[\]()#|<>~])/gu, "\\$1");
+
 }
 
 function truncNote(shown: number, total: number): string {
@@ -35,6 +36,12 @@ function truncNote(shown: number, total: number): string {
 
 export function renderMarkdownReport(input: MarkdownReportInput): string {
   const { changeReport, impactReport } = input;
+  if (changeReport.scan.analysisId !== impactReport.scan.analysisId) {
+    throw new ChangeImpactError(
+      "E_REPO_INVALID",
+      "Change and impact reports belong to different analyses.",
+    );
+  }
   const lines: string[] = [];
 
   lines.push("# ChangeImpact analysis", "");
@@ -119,7 +126,7 @@ export function renderMarkdownReport(input: MarkdownReportInput): string {
       const assessment = assessmentByFinding.get(finding.id);
       if (assessment === undefined) continue;
       lines.push(
-        `### ${escapeMarkdown(finding.targetPath)} — ${escapeMarkdown(assessment.band)} ${assessment.score} (${escapeMarkdown(assessment.modelVersion)}, ${escapeMarkdown(assessment.mode)})`,
+        `### ${escapeMarkdown(finding.targetType)} ${escapeMarkdown(finding.targetPath)} — ${escapeMarkdown(assessment.band)} ${assessment.score} (${escapeMarkdown(assessment.modelVersion)}, ${escapeMarkdown(assessment.mode)})`,
         "",
         "| Factor | Raw | Normalized | Weight | Contribution | Evidence |",
         "| --- | ---: | ---: | ---: | ---: | --- |",
@@ -134,6 +141,15 @@ export function renderMarkdownReport(input: MarkdownReportInput): string {
   }
 
   lines.push("## Recommended tests", "");
+  lines.push(`Test inventory: ${impactReport.testInventory.length} candidate test file(s).`, "");
+  for (const t of impactReport.testInventory.slice(0, MAX_COVERAGE_FILES)) {
+    lines.push(
+      `- ${escapeMarkdown(t.path)} — framework ${escapeMarkdown(t.framework)} (${t.detectionReasons.map(escapeMarkdown).join(", ")})`,
+    );
+  }
+  if (impactReport.testInventory.length > 0) {
+    lines.push(truncNote(Math.min(impactReport.testInventory.length, MAX_COVERAGE_FILES), impactReport.testInventory.length), "");
+  }
   const shownRecs = impactReport.recommendations.slice(0, MAX_RECOMMENDATIONS);
   if (shownRecs.length === 0) {
     lines.push("_No test recommendations._", "");
@@ -152,7 +168,7 @@ export function renderMarkdownReport(input: MarkdownReportInput): string {
   } else {
     for (const gap of impactReport.testGaps) {
       lines.push(
-        `- ${escapeMarkdown(gap.targetPath)} — ${escapeMarkdown(gap.reason)} (coverage: ${escapeMarkdown(gap.coverageState)})`,
+        `- ${escapeMarkdown(gap.targetType)} ${escapeMarkdown(gap.targetPath)} — ${escapeMarkdown(gap.reason)} (coverage: ${escapeMarkdown(gap.coverageState)})`,
       );
     }
     lines.push("");
@@ -203,6 +219,40 @@ export function renderMarkdownReport(input: MarkdownReportInput): string {
       );
     }
     lines.push(truncNote(shownEvidence.length, impactReport.evidence.length), "");
+  }
+
+  // Severity factor evidence references change-report ids (symbol/file
+  // changes), resolved here from the composed change report.
+  const severityRefs = new Set<string>();
+  for (const a of impactReport.riskAssessments) {
+    for (const f of a.factors) {
+      if (f.id === "changeSeverity") {
+        for (const id of f.evidenceIds) severityRefs.add(id);
+      }
+    }
+  }
+  if (severityRefs.size > 0) {
+    lines.push("Referenced change evidence (severity factors):", "");
+    const symbolChangeById = new Map(changeReport.symbolChanges.map((s) => [s.id, s] as const));
+    const fileChangeById = new Map(changeReport.files.map((f) => [f.id, f] as const));
+    for (const id of [...severityRefs].sort()) {
+      const sym = symbolChangeById.get(id);
+      if (sym !== undefined) {
+        lines.push(
+          `- ${escapeMarkdown(id)} — symbol change ${escapeMarkdown(sym.kind)} ${escapeMarkdown(sym.targetPath.display)} (${escapeMarkdown(sym.confidenceBasis)})`,
+        );
+        continue;
+      }
+      const file = fileChangeById.get(id);
+      if (file !== undefined) {
+        lines.push(
+          `- ${escapeMarkdown(id)} — file change ${escapeMarkdown(file.kind)} ${escapeMarkdown((file.newPath ?? file.oldPath)?.display ?? "")}`,
+        );
+        continue;
+      }
+      lines.push(`- ${escapeMarkdown(id)} — (unresolved change evidence)`);
+    }
+    lines.push("");
   }
 
   return `${lines.join("\n")}\n`;

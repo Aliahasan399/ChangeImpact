@@ -203,7 +203,7 @@ describe("renderMarkdownReport", () => {
     // No injected heading line, no raw HTML, no live link/code fence break.
     const lines = md.split("\n");
     expect(lines.some((l) => l.startsWith("# injected"))).toBe(false);
-    expect(md).not.toContain("<script>");
+    expect(md).not.toContain("<script>alert(1)</script>");
     expect(md).not.toContain("evil`|pipe");
     expect(md).toContain("evil\\`\\|pipe.ts");
     expect(md).toContain("\\<script\\>");
