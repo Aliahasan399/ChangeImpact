@@ -109,6 +109,9 @@ function input(overrides: Partial<ImpactReportBuildInput> = {}): ImpactReportBui
       { code: "binary-diff", detail: "binary-marker", count: 1, filePath: "src/b.ts" },
     ],
     impact: impactResult(),
+    testIntelligence: { testFiles: [], recommendations: [], testGaps: [], evidence: [], gaps: [] },
+    riskAssessments: [],
+    coverage: { status: "not-provided", files: [], symbols: [], gaps: [] },
     ...overrides,
   };
 }
@@ -116,6 +119,14 @@ function input(overrides: Partial<ImpactReportBuildInput> = {}): ImpactReportBui
 describe("buildImpactReport", () => {
   it("produces a schema-valid deterministic report with merged gaps", () => {
     const report = buildImpactReport(input());
+    expect(report.schemaVersion).toBe("1.1");
+    expect(report.scan).toMatchObject({
+      recommendationCount: 0,
+      testGapCount: 0,
+      riskAssessmentCount: 0,
+      riskModelMode: "none",
+      coverageStatus: "not-provided",
+    });
     expect(parseImpactReport(report)).toEqual(report);
     expect(report.tool.phase).toBe("impact-analysis");
     expect(report.scan).toMatchObject({

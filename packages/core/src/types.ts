@@ -466,11 +466,7 @@ export interface TestFileInfo {
 }
 
 export type TestMappingTier = 1 | 2 | 4;
-export type TestRecommendationBasis =
-  | "symbol-reference"
-  | "file-import"
-  | "path-convention"
-  | "cochange";
+
 
 export interface TestRecommendation {
   id: string;
@@ -490,14 +486,26 @@ export interface TestRecommendation {
   evidenceRefs?: string[];
 }
 
-export type TestGapReason = "no-mapping" | "weak-mapping-only";
-export type CoverageState =
-  | "not-provided"
-  | "observed-uncovered"
-  | "observed-covered"
-  | "partially-mapped"
-  | "stale"
-  | "no-coverage-data";
+export const TEST_RECOMMENDATION_BASES = [
+  "symbol-reference",
+  "file-import",
+  "path-convention",
+  "cochange",
+] as const;
+export type TestRecommendationBasis = (typeof TEST_RECOMMENDATION_BASES)[number];
+
+export const TEST_GAP_REASONS = ["no-mapping", "weak-mapping-only"] as const;
+export type TestGapReason = (typeof TEST_GAP_REASONS)[number];
+
+export const COVERAGE_STATES = [
+  "not-provided",
+  "observed-uncovered",
+  "observed-covered",
+  "partially-mapped",
+  "stale",
+  "no-coverage-data",
+] as const;
+export type CoverageState = (typeof COVERAGE_STATES)[number];
 
 export interface TestGapFinding {
   id: string;

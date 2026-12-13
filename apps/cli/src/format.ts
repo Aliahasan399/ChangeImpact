@@ -4,6 +4,12 @@ import type {
   ImpactReport,
 } from "@changeimpact/report";
 
+/** Strip terminal control/escape sequences from repository-controlled text. */
+export function sanitizeTerminal(value: string): string {
+  // eslint-disable-next-line no-control-regex -- intentional control stripping
+  return value.replace(/[\u0000-\u001f\u007f]/gu, "�");
+}
+
 export function formatImpactSummary(
   report: ImpactReport,
   outputPath?: string,
@@ -27,9 +33,23 @@ export function formatImpactSummary(
     `Gaps: ${scan.gapCount}${scan.partial ? "  (partial: traversal truncated)" : ""}`,
   ];
 
+  if (report.schemaVersion === "1.1") {
+    const bandCounts = new Map<string, number>();
+    for (const a of report.riskAssessments) {
+      bandCounts.set(a.band, (bandCounts.get(a.band) ?? 0) + 1);
+    }
+    lines.push(
+      `Risk: ${report.scan.riskAssessmentCount} assessment(s) (${[...bandCounts.entries()]
+        .sort(([a], [b]) => (a < b ? -1 : 1))
+        .map(([band, count]) => `${band}=${count}`)
+        .join(" ") || "none"}; ${report.scan.riskModelVersion} ${report.scan.riskModelMode})`,
+      `Coverage: ${report.scan.coverageStatus}  Recommended tests: ${report.scan.recommendationCount}  Test gaps: ${report.scan.testGapCount}`,
+    );
+  }
+
   for (const finding of report.findings.slice(0, 20)) {
     lines.push(
-      `  ${finding.classification} ${finding.targetType} ${finding.targetPath} (depth ${finding.depth}, ${finding.certainty} ${finding.confidence.toFixed(2)})`,
+      `  ${finding.classification} ${finding.targetType} ${sanitizeTerminal(finding.targetPath)} (depth ${finding.depth}, ${finding.certainty} ${finding.confidence.toFixed(2)})`,
     );
   }
   if (report.findings.length > 20) {
@@ -39,8 +59,8 @@ export function formatImpactSummary(
   if (report.gaps.length > 0) {
     lines.push("Top gaps:");
     for (const gap of report.gaps.slice(0, 5)) {
-      const location = gap.filePath === undefined ? "" : ` ${gap.filePath}`;
-      lines.push(`  ${gap.code} (${gap.count})${location}`);
+      const location = gap.filePath === undefined ? "" : ` ${sanitizeTerminal(gap.filePath)}`;
+      lines.push(`  ${sanitizeTerminal(gap.code)} (${gap.count})${location}`);
     }
   }
 
@@ -75,7 +95,7 @@ export function formatChangeSummary(
         ? `${file.oldPath.display} -> ${file.newPath.display}`
         : target;
     const binary = file.binary ? " [binary]" : "";
-    lines.push(`  ${file.kind} ${rename}${binary}`);
+    lines.push(`  ${file.kind} ${sanitizeTerminal(rename)}${binary}`);
   }
 
   if (report.symbolChanges.length > 0) {
@@ -93,8 +113,8 @@ export function formatChangeSummary(
   if (report.gaps.length > 0) {
     lines.push("Top gaps:");
     for (const gap of report.gaps.slice(0, 5)) {
-      const location = gap.filePath === undefined ? "" : ` ${gap.filePath}`;
-      lines.push(`  ${gap.code} (${gap.count})${location}`);
+      const location = gap.filePath === undefined ? "" : ` ${sanitizeTerminal(gap.filePath)}`;
+      lines.push(`  ${sanitizeTerminal(gap.code)} (${gap.count})${location}`);
     }
   }
 
@@ -131,8 +151,8 @@ export function formatSummary(
   if (report.gaps.length > 0) {
     lines.push("Top gaps:");
     for (const gap of report.gaps.slice(0, 5)) {
-      const location = gap.filePath === undefined ? "" : ` ${gap.filePath}`;
-      lines.push(`  ${gap.code} (${gap.count})${location}`);
+      const location = gap.filePath === undefined ? "" : ` ${sanitizeTerminal(gap.filePath)}`;
+      lines.push(`  ${sanitizeTerminal(gap.code)} (${gap.count})${location}`);
     }
   }
 
