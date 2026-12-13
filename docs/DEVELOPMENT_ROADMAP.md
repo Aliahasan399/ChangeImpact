@@ -1,6 +1,6 @@
 # Development Roadmap — ChangeImpact
 
-Status: Phases 0–4 complete and CI-verified (Windows + Linux matrix); Phase 4 delivered under ADR-031  
+Status: Phases 0–4 complete and CI-verified (Windows + Linux matrix); Phase 5 in progress under ADR-032 (Phase 4 delivered under ADR-031)  
 Rule: a milestone is complete only when its acceptance criteria and tests pass in CI on Windows and Linux.
 
 ## Phase summary
@@ -324,6 +324,8 @@ Turn findings into actionable priorities: which tests to run, what is untested, 
 ---
 
 ## Phase 5 — AI intelligence
+
+**Status: in progress (P5-0 design under ADR-032).** Consent-gated, evidence-only explanations via a new `@changeimpact/ai` package; the deterministic engine remains network-free and AI can never alter findings, evidence, or risk.
 
 ### Objectives
 Add optional explanations that improve comprehension without compromising evidence or privacy.
