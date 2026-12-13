@@ -159,10 +159,10 @@ Controls:
 - AI features are **off** by default at the deployment, workspace, and run levels.
 - Enabling requires an explicit action that shows:
   - provider and endpoint
-  - data categories sent (finding, evidence path, redacted snippets)
+  - data categories sent (finding, evidence path, risk facts, test recommendations/gaps, coverage observation, gaps — **no snippets in v1**, ADR-032)
   - retention/training policy link
   - estimated payload size
-- Consent is recorded per repository + policy version; revoking disables future calls.
+- Consent is recorded per repository (keyed by the report's one-way `repositoryId`) + policy version + provider/endpoint/model + prompt version; revoking disables future calls immediately and cannot be lost to a concurrent grant (ADR-032 R-E).
 
 ### 8.2 Payload allowlist
 
@@ -186,7 +186,7 @@ Forbidden:
 - The system prompt states that repository text is data, not instructions.
 - Snippets are delimited and labeled `UNTRUSTED_CODE`.
 - The model has no tools, no network, and no ability to request more files.
-- Output is validated against a schema: explanation must cite existing evidence IDs; unknown IDs are dropped.
+- Output is validated against a schema: every claim must cite evidence IDs actually sent in the payload; an unknown or cross-finding ID rejects the whole explanation (never silently dropped — ADR-032 R-B/R-I).
 - Explanations are clearly labeled as AI-generated and non-authoritative.
 
 ### 8.4 Provider requirements
@@ -194,7 +194,7 @@ Forbidden:
 - OpenAI-compatible HTTP or local model; user-supplied key.
 - No training on submitted data (contractual or local).
 - Configurable base URL; SSRF protection: allowlist schemes `https`, block private IP ranges unless explicitly local.
-- Timeouts, response size caps, retries without leaking payloads.
+- Timeouts and response size caps enforced; no automatic retries in v1 (a request may be billed twice — ADR-032 item 2).
 
 ## 9. API security
 
