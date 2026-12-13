@@ -22,6 +22,7 @@ export {
   type SymbolMappingResult,
 } from "./symbol-mapping.js";
 export {
+  buildEvidenceForEdges,
   buildReverseIndex,
   collectEntryPointPaths,
   computeImpact,

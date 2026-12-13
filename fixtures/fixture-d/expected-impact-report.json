@@ -1,5 +1,21 @@
 {
+  "coverage": {
+    "files": [],
+    "status": "not-provided",
+    "symbols": []
+  },
   "evidence": [
+    {
+      "certainty": "confirmed",
+      "confidence": 0.95,
+      "edgeId": "edge:file:src/index.ts->file:src/feature.ts:re-export:62",
+      "filePath": "src/index.ts",
+      "id": "16c7cae9af101c80b1ac24ef6ea75140097b500a7c41097aa2630d2fb50247ec",
+      "kind": "export-declaration",
+      "spanEnd": 76,
+      "spanStart": 62,
+      "specifier": "./feature.js"
+    },
     {
       "certainty": "confirmed",
       "confidence": 0.95,
@@ -32,6 +48,28 @@
       "spanEnd": 32,
       "spanStart": 21,
       "specifier": "./util.js"
+    },
+    {
+      "certainty": "confirmed",
+      "confidence": 0.95,
+      "edgeId": "edge:symbol:src/app.ts#value@90:variable->symbol:src/feature.ts#feature@35:function:call:107",
+      "filePath": "src/app.ts",
+      "id": "52a518d0075f985de834f59bdf09279f3f0300f8b01061f7244662246d840c96",
+      "kind": "call-expression",
+      "spanEnd": 114,
+      "spanStart": 107,
+      "specifier": "feature"
+    },
+    {
+      "certainty": "confirmed",
+      "confidence": 0.95,
+      "edgeId": "edge:symbol:src/lib/cycle-a.ts#cycleA@74:function->symbol:src/lib/cycle-b.ts#cycleB@40:function:call:127",
+      "filePath": "src/lib/cycle-a.ts",
+      "id": "5f84bed7459c2dd76d4741fde6eb4bb9f332dd9eb0001356ffdac076d67c6e24",
+      "kind": "call-expression",
+      "spanEnd": 133,
+      "spanStart": 127,
+      "specifier": "cycleB"
     },
     {
       "certainty": "probable",
@@ -102,6 +140,17 @@
     {
       "certainty": "confirmed",
       "confidence": 0.95,
+      "edgeId": "edge:file:src/lib/cycle-a.ts->file:src/lib/cycle-b.ts:import:57",
+      "filePath": "src/lib/cycle-a.ts",
+      "id": "b8927a2aa8361603a9a3c55553fb346b39096733a793554b751234e80681b85e",
+      "kind": "import-specifier",
+      "spanEnd": 71,
+      "spanStart": 57,
+      "specifier": "./cycle-b.js"
+    },
+    {
+      "certainty": "confirmed",
+      "confidence": 0.95,
       "edgeId": "edge:symbol:src/lib/util.test.ts#testValue@48:variable->symbol:src/lib/util.ts#util@0:function:call:60",
       "filePath": "src/lib/util.test.ts",
       "id": "b95bcdfc514dad0d358ca55046972df62f0c08211e5e3dd296c6803bdbdb0d34",
@@ -131,6 +180,17 @@
       "spanEnd": 74,
       "spanStart": 60,
       "specifier": "./feature.js"
+    },
+    {
+      "certainty": "confirmed",
+      "confidence": 0.95,
+      "edgeId": "edge:file:src/app.ts->file:src/lib/barrel.ts:import:21",
+      "filePath": "src/app.ts",
+      "id": "f1529b0421b4d11a1e94905ae0caae53510a8040c98e837dbfd59eb297dd700a",
+      "kind": "import-specifier",
+      "spanEnd": 34,
+      "spanStart": 21,
+      "specifier": "@lib/barrel"
     },
     {
       "certainty": "confirmed",
@@ -374,11 +434,705 @@
     }
   ],
   "gaps": [],
+  "recommendations": [],
+  "riskAssessments": [
+    {
+      "band": "medium",
+      "factors": [
+        {
+          "contribution": 0.14,
+          "evidenceIds": [
+            "32dcc06f9e25e5d2ad21fee777ef0eb8aedbbdd0ffca216a433e2e9e2348dce3"
+          ],
+          "id": "changeSeverity",
+          "normalized": 0.5,
+          "rawValue": 0.5,
+          "weight": 0.28
+        },
+        {
+          "contribution": 0.0388,
+          "evidenceIds": [
+            "2fa23111885021c62ba2d1f0588123f42785ee8a784f045ebf00a37dd87a7a54"
+          ],
+          "id": "fanIn",
+          "normalized": 0.1762914343888821,
+          "rawValue": 1,
+          "weight": 0.22
+        },
+        {
+          "contribution": 0.0201,
+          "evidenceIds": [
+            "2fa23111885021c62ba2d1f0588123f42785ee8a784f045ebf00a37dd87a7a54"
+          ],
+          "id": "transitiveReach",
+          "normalized": 0.11149929226479117,
+          "rawValue": 1,
+          "weight": 0.18
+        },
+        {
+          "contribution": 0.17,
+          "evidenceIds": [],
+          "id": "testGap",
+          "normalized": 1,
+          "rawValue": 1,
+          "weight": 0.17
+        },
+        {
+          "contribution": 0,
+          "evidenceIds": [],
+          "id": "publicSurface",
+          "normalized": 0,
+          "rawValue": 0,
+          "weight": 0.1
+        },
+        {
+          "contribution": 0.0114,
+          "evidenceIds": [],
+          "id": "historicalChurn",
+          "normalized": 0.227670248696953,
+          "rawValue": 1,
+          "weight": 0.05
+        }
+      ],
+      "findingId": "04fdc01c3bf86daa4192a5c0509f1e3a874e237c155119e4d360a6e8c39c738a",
+      "id": "82e72ff3d303215c865ab38bc43988aaca9f2b43099f1a48c5107d7245524f66",
+      "mode": "full",
+      "modelVersion": "risk-model/0.1",
+      "score": 38
+    },
+    {
+      "band": "medium",
+      "factors": [
+        {
+          "contribution": 0.14,
+          "evidenceIds": [
+            "32dcc06f9e25e5d2ad21fee777ef0eb8aedbbdd0ffca216a433e2e9e2348dce3"
+          ],
+          "id": "changeSeverity",
+          "normalized": 0.5,
+          "rawValue": 0.5,
+          "weight": 0.28
+        },
+        {
+          "contribution": 0.0388,
+          "evidenceIds": [
+            "52a518d0075f985de834f59bdf09279f3f0300f8b01061f7244662246d840c96"
+          ],
+          "id": "fanIn",
+          "normalized": 0.1762914343888821,
+          "rawValue": 1,
+          "weight": 0.22
+        },
+        {
+          "contribution": 0.0201,
+          "evidenceIds": [
+            "52a518d0075f985de834f59bdf09279f3f0300f8b01061f7244662246d840c96"
+          ],
+          "id": "transitiveReach",
+          "normalized": 0.11149929226479117,
+          "rawValue": 1,
+          "weight": 0.18
+        },
+        {
+          "contribution": 0.17,
+          "evidenceIds": [],
+          "id": "testGap",
+          "normalized": 1,
+          "rawValue": 1,
+          "weight": 0.17
+        },
+        {
+          "contribution": 0,
+          "evidenceIds": [],
+          "id": "publicSurface",
+          "normalized": 0,
+          "rawValue": 0,
+          "weight": 0.1
+        },
+        {
+          "contribution": 0.0114,
+          "evidenceIds": [],
+          "id": "historicalChurn",
+          "normalized": 0.227670248696953,
+          "rawValue": 1,
+          "weight": 0.05
+        }
+      ],
+      "findingId": "14560a5417ea2b339118f14faa7fe12f47ec26832886c498d12266e3bc65a3e6",
+      "id": "2915f3290fc20a5853d48ee96cfa1e8fb953804a2bb50b6081961472428d8d73",
+      "mode": "full",
+      "modelVersion": "risk-model/0.1",
+      "score": 38
+    },
+    {
+      "band": "medium",
+      "factors": [
+        {
+          "contribution": 0.14,
+          "evidenceIds": [
+            "32dcc06f9e25e5d2ad21fee777ef0eb8aedbbdd0ffca216a433e2e9e2348dce3"
+          ],
+          "id": "changeSeverity",
+          "normalized": 0.5,
+          "rawValue": 0.5,
+          "weight": 0.28
+        },
+        {
+          "contribution": 0.0615,
+          "evidenceIds": [
+            "e08ef7642d3c34358ad760ffdde7e1b18c515a7ad2b1af033f62b05c4672c584",
+            "16c7cae9af101c80b1ac24ef6ea75140097b500a7c41097aa2630d2fb50247ec"
+          ],
+          "id": "fanIn",
+          "normalized": 0.27941531270472214,
+          "rawValue": 2,
+          "weight": 0.22
+        },
+        {
+          "contribution": 0.0318,
+          "evidenceIds": [
+            "e08ef7642d3c34358ad760ffdde7e1b18c515a7ad2b1af033f62b05c4672c584",
+            "16c7cae9af101c80b1ac24ef6ea75140097b500a7c41097aa2630d2fb50247ec"
+          ],
+          "id": "transitiveReach",
+          "normalized": 0.17672219709664247,
+          "rawValue": 2,
+          "weight": 0.18
+        },
+        {
+          "contribution": 0.17,
+          "evidenceIds": [],
+          "id": "testGap",
+          "normalized": 1,
+          "rawValue": 1,
+          "weight": 0.17
+        },
+        {
+          "contribution": 0,
+          "evidenceIds": [],
+          "id": "publicSurface",
+          "normalized": 0,
+          "rawValue": 0,
+          "weight": 0.1
+        },
+        {
+          "contribution": 0.0114,
+          "evidenceIds": [],
+          "id": "historicalChurn",
+          "normalized": 0.227670248696953,
+          "rawValue": 1,
+          "weight": 0.05
+        }
+      ],
+      "findingId": "3747732caab5636a3bd99de0c8030a8b9de6c33c8d31fd6e16982ef580ba583a",
+      "id": "f5d092de2e53e642ed0404d4fe4bb9a570de8bf7c13374802b83b4c5c2b537d2",
+      "mode": "full",
+      "modelVersion": "risk-model/0.1",
+      "score": 41
+    },
+    {
+      "band": "medium",
+      "factors": [
+        {
+          "contribution": 0.14,
+          "evidenceIds": [
+            "32dcc06f9e25e5d2ad21fee777ef0eb8aedbbdd0ffca216a433e2e9e2348dce3"
+          ],
+          "id": "changeSeverity",
+          "normalized": 0.5,
+          "rawValue": 0.5,
+          "weight": 0.28
+        },
+        {
+          "contribution": 0,
+          "evidenceIds": [],
+          "id": "fanIn",
+          "normalized": 0,
+          "rawValue": 0,
+          "weight": 0.22
+        },
+        {
+          "contribution": 0,
+          "evidenceIds": [],
+          "id": "transitiveReach",
+          "normalized": 0,
+          "rawValue": 0,
+          "weight": 0.18
+        },
+        {
+          "contribution": 0.17,
+          "evidenceIds": [],
+          "id": "testGap",
+          "normalized": 1,
+          "rawValue": 1,
+          "weight": 0.17
+        },
+        {
+          "contribution": 0,
+          "evidenceIds": [],
+          "id": "publicSurface",
+          "normalized": 0,
+          "rawValue": 0,
+          "weight": 0.1
+        },
+        {
+          "contribution": 0.0114,
+          "evidenceIds": [],
+          "id": "historicalChurn",
+          "normalized": 0.227670248696953,
+          "rawValue": 1,
+          "weight": 0.05
+        }
+      ],
+      "findingId": "449f351d3bc58967df5dc7b8bdac77b4342672bdbb701dc31a122f6a8410e188",
+      "id": "63d6980f8f47298891d5c350e6d18a9c25120e055e09d4ca6fba539430bece17",
+      "mode": "full",
+      "modelVersion": "risk-model/0.1",
+      "score": 32
+    },
+    {
+      "band": "medium",
+      "factors": [
+        {
+          "contribution": 0.14,
+          "evidenceIds": [
+            "32dcc06f9e25e5d2ad21fee777ef0eb8aedbbdd0ffca216a433e2e9e2348dce3"
+          ],
+          "id": "changeSeverity",
+          "normalized": 0.5,
+          "rawValue": 0.5,
+          "weight": 0.28
+        },
+        {
+          "contribution": 0.0388,
+          "evidenceIds": [
+            "d115098ef08b6feb1c9708e021ace50435b7a8c0fd15dde6be043528d61ff65b"
+          ],
+          "id": "fanIn",
+          "normalized": 0.1762914343888821,
+          "rawValue": 1,
+          "weight": 0.22
+        },
+        {
+          "contribution": 0.0201,
+          "evidenceIds": [
+            "d115098ef08b6feb1c9708e021ace50435b7a8c0fd15dde6be043528d61ff65b"
+          ],
+          "id": "transitiveReach",
+          "normalized": 0.11149929226479117,
+          "rawValue": 1,
+          "weight": 0.18
+        },
+        {
+          "contribution": 0.17,
+          "evidenceIds": [],
+          "id": "testGap",
+          "normalized": 1,
+          "rawValue": 1,
+          "weight": 0.17
+        },
+        {
+          "contribution": 0,
+          "evidenceIds": [],
+          "id": "publicSurface",
+          "normalized": 0,
+          "rawValue": 0,
+          "weight": 0.1
+        },
+        {
+          "contribution": 0.0114,
+          "evidenceIds": [],
+          "id": "historicalChurn",
+          "normalized": 0.227670248696953,
+          "rawValue": 1,
+          "weight": 0.05
+        }
+      ],
+      "findingId": "50c2f8293d16bfe7745ddb0f2b584672c6824483817418ad9a9644266573b15d",
+      "id": "56f8a00b269fbb26bd3f71b258d7141ddb4a174192f30b26653e564ca8c26799",
+      "mode": "full",
+      "modelVersion": "risk-model/0.1",
+      "score": 38
+    },
+    {
+      "band": "medium",
+      "factors": [
+        {
+          "contribution": 0.14,
+          "evidenceIds": [
+            "32dcc06f9e25e5d2ad21fee777ef0eb8aedbbdd0ffca216a433e2e9e2348dce3"
+          ],
+          "id": "changeSeverity",
+          "normalized": 0.5,
+          "rawValue": 0.5,
+          "weight": 0.28
+        },
+        {
+          "contribution": 0.0388,
+          "evidenceIds": [
+            "b8927a2aa8361603a9a3c55553fb346b39096733a793554b751234e80681b85e"
+          ],
+          "id": "fanIn",
+          "normalized": 0.1762914343888821,
+          "rawValue": 1,
+          "weight": 0.22
+        },
+        {
+          "contribution": 0.0201,
+          "evidenceIds": [
+            "b8927a2aa8361603a9a3c55553fb346b39096733a793554b751234e80681b85e"
+          ],
+          "id": "transitiveReach",
+          "normalized": 0.11149929226479117,
+          "rawValue": 1,
+          "weight": 0.18
+        },
+        {
+          "contribution": 0.17,
+          "evidenceIds": [],
+          "id": "testGap",
+          "normalized": 1,
+          "rawValue": 1,
+          "weight": 0.17
+        },
+        {
+          "contribution": 0,
+          "evidenceIds": [],
+          "id": "publicSurface",
+          "normalized": 0,
+          "rawValue": 0,
+          "weight": 0.1
+        },
+        {
+          "contribution": 0.0114,
+          "evidenceIds": [],
+          "id": "historicalChurn",
+          "normalized": 0.227670248696953,
+          "rawValue": 1,
+          "weight": 0.05
+        }
+      ],
+      "findingId": "554fd3aef124812a1ad1dbb09671f8f2a920b912b3086d8ebe24279f14348357",
+      "id": "3e4639ef7960e1a481a796d1b1e9d8e6f6af4aaac5b0a3d8b5fdff6ee307330b",
+      "mode": "full",
+      "modelVersion": "risk-model/0.1",
+      "score": 38
+    },
+    {
+      "band": "medium",
+      "factors": [
+        {
+          "contribution": 0.14,
+          "evidenceIds": [
+            "32dcc06f9e25e5d2ad21fee777ef0eb8aedbbdd0ffca216a433e2e9e2348dce3"
+          ],
+          "id": "changeSeverity",
+          "normalized": 0.5,
+          "rawValue": 0.5,
+          "weight": 0.28
+        },
+        {
+          "contribution": 0,
+          "evidenceIds": [],
+          "id": "fanIn",
+          "normalized": 0,
+          "rawValue": 0,
+          "weight": 0.22
+        },
+        {
+          "contribution": 0,
+          "evidenceIds": [],
+          "id": "transitiveReach",
+          "normalized": 0,
+          "rawValue": 0,
+          "weight": 0.18
+        },
+        {
+          "contribution": 0.17,
+          "evidenceIds": [],
+          "id": "testGap",
+          "normalized": 1,
+          "rawValue": 1,
+          "weight": 0.17
+        },
+        {
+          "contribution": 0,
+          "evidenceIds": [],
+          "id": "publicSurface",
+          "normalized": 0,
+          "rawValue": 0,
+          "weight": 0.1
+        },
+        {
+          "contribution": 0.0114,
+          "evidenceIds": [],
+          "id": "historicalChurn",
+          "normalized": 0.227670248696953,
+          "rawValue": 1,
+          "weight": 0.05
+        }
+      ],
+      "findingId": "595267ec5cbe010a57e22c3ec8a5661da4e4776dfff86ab0eba67285c9b9d314",
+      "id": "546d58e8cbdf33d28deede490056fe10600e2cf60a249ba3cbe89bdaa4e40723",
+      "mode": "full",
+      "modelVersion": "risk-model/0.1",
+      "score": 32
+    },
+    {
+      "band": "medium",
+      "factors": [
+        {
+          "contribution": 0.14,
+          "evidenceIds": [
+            "32dcc06f9e25e5d2ad21fee777ef0eb8aedbbdd0ffca216a433e2e9e2348dce3"
+          ],
+          "id": "changeSeverity",
+          "normalized": 0.5,
+          "rawValue": 0.5,
+          "weight": 0.28
+        },
+        {
+          "contribution": 0,
+          "evidenceIds": [],
+          "id": "fanIn",
+          "normalized": 0,
+          "rawValue": 0,
+          "weight": 0.22
+        },
+        {
+          "contribution": 0,
+          "evidenceIds": [],
+          "id": "transitiveReach",
+          "normalized": 0,
+          "rawValue": 0,
+          "weight": 0.18
+        },
+        {
+          "contribution": 0.17,
+          "evidenceIds": [],
+          "id": "testGap",
+          "normalized": 1,
+          "rawValue": 1,
+          "weight": 0.17
+        },
+        {
+          "contribution": 0.1,
+          "evidenceIds": [],
+          "id": "publicSurface",
+          "normalized": 1,
+          "rawValue": 1,
+          "weight": 0.1
+        },
+        {
+          "contribution": 0.0114,
+          "evidenceIds": [],
+          "id": "historicalChurn",
+          "normalized": 0.227670248696953,
+          "rawValue": 1,
+          "weight": 0.05
+        }
+      ],
+      "findingId": "763bf11e8d313453e72da5d9a6cfd04f64e18a4c38792ed5d6c17c621c360a0f",
+      "id": "01d80a1f0e39e4b413e25a89b6c3356f360f73fc531ca55c7b79ef66d0583d71",
+      "mode": "full",
+      "modelVersion": "risk-model/0.1",
+      "score": 42
+    },
+    {
+      "band": "medium",
+      "factors": [
+        {
+          "contribution": 0.14,
+          "evidenceIds": [
+            "32dcc06f9e25e5d2ad21fee777ef0eb8aedbbdd0ffca216a433e2e9e2348dce3"
+          ],
+          "id": "changeSeverity",
+          "normalized": 0.5,
+          "rawValue": 0.5,
+          "weight": 0.28
+        },
+        {
+          "contribution": 0.0388,
+          "evidenceIds": [
+            "5f84bed7459c2dd76d4741fde6eb4bb9f332dd9eb0001356ffdac076d67c6e24"
+          ],
+          "id": "fanIn",
+          "normalized": 0.1762914343888821,
+          "rawValue": 1,
+          "weight": 0.22
+        },
+        {
+          "contribution": 0.0201,
+          "evidenceIds": [
+            "5f84bed7459c2dd76d4741fde6eb4bb9f332dd9eb0001356ffdac076d67c6e24"
+          ],
+          "id": "transitiveReach",
+          "normalized": 0.11149929226479117,
+          "rawValue": 1,
+          "weight": 0.18
+        },
+        {
+          "contribution": 0.17,
+          "evidenceIds": [],
+          "id": "testGap",
+          "normalized": 1,
+          "rawValue": 1,
+          "weight": 0.17
+        },
+        {
+          "contribution": 0,
+          "evidenceIds": [],
+          "id": "publicSurface",
+          "normalized": 0,
+          "rawValue": 0,
+          "weight": 0.1
+        },
+        {
+          "contribution": 0.0114,
+          "evidenceIds": [],
+          "id": "historicalChurn",
+          "normalized": 0.227670248696953,
+          "rawValue": 1,
+          "weight": 0.05
+        }
+      ],
+      "findingId": "9dcf44e17fdee8f8355e27c1e84b068bd049cfc5aa5583a1c840551f124abafc",
+      "id": "0cd53ae045db434e839248465c2a51d9babf6efa458ddb21d32b03fcf2612ca3",
+      "mode": "full",
+      "modelVersion": "risk-model/0.1",
+      "score": 38
+    },
+    {
+      "band": "medium",
+      "factors": [
+        {
+          "contribution": 0.14,
+          "evidenceIds": [
+            "9fe16155da98b43e50a3e15aa4716df9452bdb86d491108e86e080824646a247"
+          ],
+          "id": "changeSeverity",
+          "normalized": 0.5,
+          "rawValue": 0.5,
+          "weight": 0.28
+        },
+        {
+          "contribution": 0,
+          "evidenceIds": [],
+          "id": "fanIn",
+          "normalized": 0,
+          "rawValue": 0,
+          "weight": 0.22
+        },
+        {
+          "contribution": 0,
+          "evidenceIds": [],
+          "id": "transitiveReach",
+          "normalized": 0,
+          "rawValue": 0,
+          "weight": 0.18
+        },
+        {
+          "contribution": 0.17,
+          "evidenceIds": [],
+          "id": "testGap",
+          "normalized": 1,
+          "rawValue": 1,
+          "weight": 0.17
+        },
+        {
+          "contribution": 0,
+          "evidenceIds": [],
+          "id": "publicSurface",
+          "normalized": 0,
+          "rawValue": 0,
+          "weight": 0.1
+        },
+        {
+          "contribution": 0.0114,
+          "evidenceIds": [],
+          "id": "historicalChurn",
+          "normalized": 0.227670248696953,
+          "rawValue": 1,
+          "weight": 0.05
+        }
+      ],
+      "findingId": "a320ec3b5310178a611849925cf9f4d5544c12c8610f4c2a37e2b1e075ffc54a",
+      "id": "fc159feba5faa4af99fb6c15b9e8ab2bda65f70c06c7c8f5161410df51262ce9",
+      "mode": "full",
+      "modelVersion": "risk-model/0.1",
+      "score": 32
+    },
+    {
+      "band": "medium",
+      "factors": [
+        {
+          "contribution": 0.14,
+          "evidenceIds": [
+            "32dcc06f9e25e5d2ad21fee777ef0eb8aedbbdd0ffca216a433e2e9e2348dce3"
+          ],
+          "id": "changeSeverity",
+          "normalized": 0.5,
+          "rawValue": 0.5,
+          "weight": 0.28
+        },
+        {
+          "contribution": 0.0388,
+          "evidenceIds": [
+            "f1529b0421b4d11a1e94905ae0caae53510a8040c98e837dbfd59eb297dd700a"
+          ],
+          "id": "fanIn",
+          "normalized": 0.1762914343888821,
+          "rawValue": 1,
+          "weight": 0.22
+        },
+        {
+          "contribution": 0.0201,
+          "evidenceIds": [
+            "f1529b0421b4d11a1e94905ae0caae53510a8040c98e837dbfd59eb297dd700a"
+          ],
+          "id": "transitiveReach",
+          "normalized": 0.11149929226479117,
+          "rawValue": 1,
+          "weight": 0.18
+        },
+        {
+          "contribution": 0.17,
+          "evidenceIds": [],
+          "id": "testGap",
+          "normalized": 1,
+          "rawValue": 1,
+          "weight": 0.17
+        },
+        {
+          "contribution": 0,
+          "evidenceIds": [],
+          "id": "publicSurface",
+          "normalized": 0,
+          "rawValue": 0,
+          "weight": 0.1
+        },
+        {
+          "contribution": 0.0114,
+          "evidenceIds": [],
+          "id": "historicalChurn",
+          "normalized": 0.227670248696953,
+          "rawValue": 1,
+          "weight": 0.05
+        }
+      ],
+      "findingId": "daadbe73b9f71a0a488b78f7db890c543922cea0c9dc5d1bb61829446c8e6bdf",
+      "id": "914df43a3bc85b63d504e05133412638b7c7143f3158c285de03b581d1231875",
+      "mode": "full",
+      "modelVersion": "risk-model/0.1",
+      "score": 38
+    }
+  ],
   "scan": {
     "analysisId": "ANALYSIS_ID",
     "baseOid": "4790d5b14fa2fef8559f250f108b59f0196d21f9",
     "baseSnapshotId": "f6f727439dff0c52ba15183a2ab3c528a2c8d036ecd98eeb8063322f14a45d07",
     "comparison": "direct",
+    "coverageStatus": "not-provided",
     "effectiveLimits": {
       "maxBlobBytes": 2097152,
       "maxFileBytes": 2097152,
@@ -386,7 +1140,7 @@
       "maxRenameCandidates": 8,
       "maxSymbolMatchesPerHunk": 16
     },
-    "evidenceCount": 13,
+    "evidenceCount": 18,
     "fileChangeCount": 2,
     "findingCount": 13,
     "gapCount": 0,
@@ -394,12 +1148,134 @@
     "headOid": "a52f684d31a90aae966e6837e82a77a28d4c224c",
     "headSnapshotId": "d581984306b136560a0d46073caa3cf5e662cce6ebfc4eeb93d94476b6f94b89",
     "partial": false,
+    "recommendationCount": 0,
     "repositoryId": "REPOSITORY_ID",
+    "riskAssessmentCount": 11,
+    "riskModelMode": "full",
+    "riskModelVersion": "risk-model/0.1",
     "seedCount": 4,
     "symbolChangeCount": 2,
+    "testGapCount": 11,
     "visitedNodes": 17
   },
-  "schemaVersion": "1.0",
+  "schemaVersion": "1.1",
+  "testGaps": [
+    {
+      "coverageState": "not-provided",
+      "findingId": "595267ec5cbe010a57e22c3ec8a5661da4e4776dfff86ab0eba67285c9b9d314",
+      "id": "de48786788438873188529cfb09b9e2c624315d6627a1d1af5be6d1b1afb7cba",
+      "reason": "no-mapping",
+      "targetId": "file:src/app.ts",
+      "targetPath": "src/app.ts",
+      "targetType": "file"
+    },
+    {
+      "coverageState": "not-provided",
+      "findingId": "449f351d3bc58967df5dc7b8bdac77b4342672bdbb701dc31a122f6a8410e188",
+      "id": "edcaeade02ffee538e2ad5dd7096145c7b6fad3f0d3c8aeb78d0ea428225a85c",
+      "reason": "no-mapping",
+      "targetId": "symbol:src/app.ts#value@90:variable",
+      "targetPath": "src/app.ts",
+      "targetType": "symbol"
+    },
+    {
+      "coverageState": "not-provided",
+      "findingId": "a320ec3b5310178a611849925cf9f4d5544c12c8610f4c2a37e2b1e075ffc54a",
+      "id": "e74941785ee4a36645408cf9cf37ad845ac3a2a5d34f32f7a0b87cec910acd4f",
+      "reason": "no-mapping",
+      "targetId": "file:src/dynamic.ts",
+      "targetPath": "src/dynamic.ts",
+      "targetType": "file"
+    },
+    {
+      "coverageState": "not-provided",
+      "findingId": "3747732caab5636a3bd99de0c8030a8b9de6c33c8d31fd6e16982ef580ba583a",
+      "id": "3aedbcb5e510094507cd141c6f3415ef3ef85e2062fb6ae0ddedfe1ae9caed3a",
+      "reason": "no-mapping",
+      "targetId": "file:src/feature.ts",
+      "targetPath": "src/feature.ts",
+      "targetType": "file"
+    },
+    {
+      "coverageState": "not-provided",
+      "findingId": "14560a5417ea2b339118f14faa7fe12f47ec26832886c498d12266e3bc65a3e6",
+      "id": "e47e8366849f1e39bd7aee87a65dcad0b54a2cff05f807e63f5b77d026943464",
+      "reason": "no-mapping",
+      "targetId": "symbol:src/feature.ts#feature@35:function",
+      "targetPath": "src/feature.ts",
+      "targetType": "symbol"
+    },
+    {
+      "coverageState": "not-provided",
+      "findingId": "763bf11e8d313453e72da5d9a6cfd04f64e18a4c38792ed5d6c17c621c360a0f",
+      "id": "9f0f937bbeac4a30833fbdee7d1d75a91e1de8c9b76f16a03dc304eef38f4829",
+      "reason": "no-mapping",
+      "targetId": "file:src/index.ts",
+      "targetPath": "src/index.ts",
+      "targetType": "file"
+    },
+    {
+      "coverageState": "not-provided",
+      "findingId": "daadbe73b9f71a0a488b78f7db890c543922cea0c9dc5d1bb61829446c8e6bdf",
+      "id": "340f665faef52bd08235ed2024037a79ebcc9f5b789f45f99241adf599bf345f",
+      "reason": "no-mapping",
+      "targetId": "file:src/lib/barrel.ts",
+      "targetPath": "src/lib/barrel.ts",
+      "targetType": "file"
+    },
+    {
+      "coverageState": "not-provided",
+      "findingId": "04fdc01c3bf86daa4192a5c0509f1e3a874e237c155119e4d360a6e8c39c738a",
+      "id": "36cca75ab78caa22559ab959df7b24a32d96e064ead7a5a5087dcc8c659632ed",
+      "reason": "no-mapping",
+      "targetId": "file:src/lib/cycle-a.ts",
+      "targetPath": "src/lib/cycle-a.ts",
+      "targetType": "file"
+    },
+    {
+      "coverageState": "not-provided",
+      "findingId": "50c2f8293d16bfe7745ddb0f2b584672c6824483817418ad9a9644266573b15d",
+      "id": "cb67175a6dd544ea6f38c18480cf29c6edcee6e48a502eef36aa6589f3a5f7a6",
+      "reason": "no-mapping",
+      "targetId": "symbol:src/lib/cycle-a.ts#cycleA@74:function",
+      "targetPath": "src/lib/cycle-a.ts",
+      "targetType": "symbol"
+    },
+    {
+      "coverageState": "not-provided",
+      "findingId": "554fd3aef124812a1ad1dbb09671f8f2a920b912b3086d8ebe24279f14348357",
+      "id": "f91ddcfd48c235d8486d50525e58f186a77f725d7e1d8f5f486fbe1f616f48ac",
+      "reason": "no-mapping",
+      "targetId": "file:src/lib/cycle-b.ts",
+      "targetPath": "src/lib/cycle-b.ts",
+      "targetType": "file"
+    },
+    {
+      "coverageState": "not-provided",
+      "findingId": "9dcf44e17fdee8f8355e27c1e84b068bd049cfc5aa5583a1c840551f124abafc",
+      "id": "9ca1f7cec5c00f94264cc3e947e28bf0ba0a87d60f2da0f141a0eb1338558882",
+      "reason": "no-mapping",
+      "targetId": "symbol:src/lib/cycle-b.ts#cycleB@40:function",
+      "targetPath": "src/lib/cycle-b.ts",
+      "targetType": "symbol"
+    }
+  ],
+  "testInventory": [
+    {
+      "declarations": [],
+      "detectionReasons": [
+        "path:test-suffix"
+      ],
+      "fileId": "file:src/lib/util.test.ts",
+      "framework": "unknown",
+      "path": "src/lib/util.test.ts",
+      "rawPath": {
+        "display": "src/lib/util.test.ts",
+        "rawBase64": "c3JjL2xpYi91dGlsLnRlc3QudHM=",
+        "rawDigest": "8c5ac335c2f2523583dd7b15d42f0553a9db15ca819917c416297ba2b6213493"
+      }
+    }
+  ],
   "tool": {
     "name": "changeimpact",
     "phase": "impact-analysis",

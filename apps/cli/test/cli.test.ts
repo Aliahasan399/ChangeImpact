@@ -257,6 +257,118 @@ describe("analyze command (M3-3)", () => {
     }
   });
 
+  it("supports --format md, --coverage, and --fail-on exit codes", { timeout: 120_000 }, async () => {
+    const repo = createChainRepo();
+    try {
+      const out = `${repo.dir}/report.md`;
+      const mdResult = await executeAnalyze(repo.dir, {
+        base: repo.base,
+        head: repo.head,
+        comparison: "direct",
+        format: "md",
+        out,
+      });
+      expect(mdResult.report.schemaVersion).toBe("1.1");
+      const md = readFileSync(out, "utf8");
+      expect(md).toContain("# ChangeImpact analysis");
+      expect(md).toContain("## Risk by finding");
+      expect(md).toContain("## Recommended tests");
+      expect(md).not.toContain(repo.dir);
+
+      const low = await executeAnalyze(repo.dir, {
+        base: repo.base,
+        head: repo.head,
+        comparison: "direct",
+        format: "json",
+        failOn: "low",
+      });
+      expect(low.report.riskAssessments.length).toBeGreaterThan(0);
+      expect(low.exitCode).toBe(1);
+
+      const critical = await executeAnalyze(repo.dir, {
+        base: repo.base,
+        head: repo.head,
+        comparison: "direct",
+        format: "json",
+        failOn: "critical",
+      });
+      expect(critical.exitCode).toBe(
+        critical.report.riskAssessments.some((a) => a.band === "critical") ? 1 : 0,
+      );
+
+      const coveragePath = `${repo.dir}/coverage.json`;
+      writeFileSync(
+        coveragePath,
+        JSON.stringify({
+          [`${repo.dir.replaceAll("\\", "/")}/src/service.ts`]: {
+            statementMap: {
+              "0": { start: { line: 3, column: 0 }, end: { line: 3, column: 8 } },
+              "1": { start: { line: 4, column: 0 }, end: { line: 4, column: 12 } },
+            },
+            s: { "0": 1, "1": 1 },
+            fnMap: {},
+            f: {},
+            branchMap: {},
+            b: {},
+          },
+        }),
+      );
+      const covered = await executeAnalyze(repo.dir, {
+        base: repo.base,
+        head: repo.head,
+        comparison: "direct",
+        format: "json",
+        coverage: coveragePath,
+      });
+      expect(covered.report.coverage.status).toBe("valid");
+      expect(covered.report.scan.coverageStatus).toBe("valid");
+
+      await expect(
+        executeAnalyze(repo.dir, { base: repo.base, coverage: `${repo.dir}/nope.json` }),
+      ).rejects.toMatchObject({ code: "E_REPO_NOT_FOUND" });
+      await expect(
+        executeAnalyze(repo.dir, { base: repo.base, failOn: "severe" }),
+      ).rejects.toMatchObject({ code: "E_USAGE" });
+    } finally {
+      rmSync(repo.dir, { recursive: true, force: true });
+    }
+  });
+
+  it("propagates --fail-on exit 1 through the spawned binary", { timeout: 120_000 }, async () => {
+    const repo = createChainRepo();
+    try {
+      const cliPath = path.resolve(process.cwd(), "apps/cli/dist/index.js");
+      const spawnAnalyze = (extra: string[]) =>
+        spawnSync(
+          process.execPath,
+          [
+            cliPath,
+            "analyze",
+            repo.dir,
+            "--base",
+            repo.base,
+            "--head",
+            repo.head,
+            "--comparison",
+            "direct",
+            "--format",
+            "json",
+            ...extra,
+          ],
+          { shell: false, encoding: "utf8" },
+        );
+      const met = spawnAnalyze(["--fail-on", "low"]);
+      expect(met.status).toBe(1);
+      expect(met.stderr).toContain("Risk threshold met");
+      const plain = spawnAnalyze([]);
+      expect(plain.status).toBe(0);
+      const proto = spawnAnalyze(["--fail-on", "constructor"]);
+      expect(proto.status).toBe(2);
+    } finally {
+      rmSync(repo.dir, { recursive: true, force: true });
+    }
+  });
+
   it("validates options before running analysis", async () => {
     await expect(executeAnalyze(fixturePath("basic"), {})).rejects.toMatchObject({
       code: "E_USAGE",

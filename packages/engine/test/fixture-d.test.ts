@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { runChangeAnalysis } from "@changeimpact/engine";
+import { evidenceId } from "@changeimpact/core";
+import { buildEvidenceForEdges, runChangeAnalysis } from "@changeimpact/engine";
 import {
   buildImpactReport,
   parseImpactReport,
@@ -40,6 +41,10 @@ async function analyze(fixture?: FixtureDRepo): Promise<ImpactReport> {
     head: repo.head,
     comparison: "direct",
   });
+  const referenced = new Set<string>();
+  for (const a of result.riskAssessments) {
+    for (const f of a.factors) for (const id of f.evidenceIds) referenced.add(id);
+  }
   return buildImpactReport({
     analysisId: result.analysisId,
     baseSnapshot: result.baseSnapshot,
@@ -53,6 +58,13 @@ async function analyze(fixture?: FixtureDRepo): Promise<ImpactReport> {
     symbolChanges: result.symbolChanges,
     symbolMappingGaps: result.symbolMappingGaps,
     impact: result.impact,
+    testIntelligence: result.testIntelligence,
+    riskAssessments: result.riskAssessments,
+    coverage: result.coverage,
+    additionalEvidence: buildEvidenceForEdges(
+      result.headArtifacts.edges.filter((e) => referenced.has(evidenceId(e.id))),
+      result.headArtifacts,
+    ),
   });
 }
 

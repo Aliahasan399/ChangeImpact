@@ -31,7 +31,10 @@ export {
   type ImpactReport,
   type ImpactReportEvidence,
   type ImpactReportFinding,
+  type ImpactReportV10,
+  type ImpactReportV11,
 } from "./impact-schema.js";
+export { escapeMarkdown, renderMarkdownReport } from "./markdown.js";
 export {
   buildImpactReport,
   stringifyImpactReport,

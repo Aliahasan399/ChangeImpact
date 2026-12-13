@@ -4,17 +4,24 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   ChangeImpactError,
+  evidenceId,
   isChangeImpactError,
+  RISK_BANDS,
   type ScanConfigInput,
 } from "@changeimpact/core";
-import { runChangeAnalysis, runScan } from "@changeimpact/engine";
+import {
+  buildEvidenceForEdges,
+  runChangeAnalysis,
+  runScan,
+} from "@changeimpact/engine";
 import {
   buildChangeReport,
   buildImpactReport,
+  renderMarkdownReport,
   stringifyChangeReport,
   stringifyImpactReport,
   type ChangeReport,
-  type ImpactReport,
+  type ImpactReportV11,
 } from "@changeimpact/report";
 import { Command, CommanderError } from "commander";
 import {
@@ -119,7 +126,17 @@ export interface ChangesCommandOptions {
   /** Shorthand for `--head WORKING_TREE`. */
   worktree?: boolean;
   includeUntracked?: boolean;
+  /** Fails (exit 1) when any assessed finding is at/above this risk band. */
+  failOn?: string;
+  /** Path to a supplied Istanbul/V8 coverage JSON artifact. */
+  coverage?: string;
 }
+
+const BAND_RANK = new Map<string, number>(
+  RISK_BANDS.map((band, index) => [band, index] as const),
+);
+
+const COVERAGE_HARD_MAX_BYTES = 256 * 1024 * 1024;
 
 export interface ChangesExecutionResult {
   readonly report: ChangeReport;
@@ -136,12 +153,13 @@ interface ResolvedRevisionOptions {
 function resolveRevisionOptions(
   options: ChangesCommandOptions,
   commandName: string,
+  allowedFormats: readonly string[] = ["text", "json"],
 ): ResolvedRevisionOptions {
   const format = options.format ?? "text";
-  if (format !== "text" && format !== "json") {
+  if (!allowedFormats.includes(format)) {
     throw new ChangeImpactError(
       "E_USAGE",
-      `Unsupported format "${format}". Use "text" or "json".`,
+      `Unsupported format "${format}". Use ${allowedFormats.map((f) => `"${f}"`).join(" or ")}.`,
     );
   }
   if (options.base === undefined || options.base.length === 0) {
@@ -175,6 +193,7 @@ async function runRevisionAnalysis(
   root: string,
   options: ChangesCommandOptions,
   resolved: ResolvedRevisionOptions,
+  coverageBytes?: Uint8Array,
 ) {
   return runChangeAnalysis({
     root,
@@ -184,7 +203,60 @@ async function runRevisionAnalysis(
     ...(options.includeUntracked === true
       ? { gitConfig: { includeUntracked: true } }
       : {}),
+    ...(coverageBytes !== undefined ? { coverage: { bytes: coverageBytes } } : {}),
   });
+}
+
+async function readCoverageFile(coveragePath: string): Promise<Uint8Array> {
+  const resolvedPath = path.resolve(coveragePath);
+  // Pre-check before open: opening a FIFO/device can block indefinitely.
+  const preStat = await fs.stat(resolvedPath).catch(() => undefined);
+  if (preStat === undefined) {
+    throw new ChangeImpactError(
+      "E_REPO_NOT_FOUND",
+      `Coverage file is not accessible: ${coveragePath}`,
+    );
+  }
+  if (!preStat.isFile()) {
+    throw new ChangeImpactError("E_USAGE", `Coverage path is not a file: ${coveragePath}`);
+  }
+  let handle;
+  try {
+    handle = await fs.open(resolvedPath, "r");
+  } catch {
+    throw new ChangeImpactError(
+      "E_REPO_NOT_FOUND",
+      `Coverage file is not accessible: ${coveragePath}`,
+    );
+  }
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile()) {
+      throw new ChangeImpactError("E_USAGE", `Coverage path is not a file: ${coveragePath}`);
+    }
+    if (stat.size > COVERAGE_HARD_MAX_BYTES) {
+      throw new ChangeImpactError(
+        "E_LIMIT_EXCEEDED",
+        `Coverage artifact size ${stat.size} exceeds the ${COVERAGE_HARD_MAX_BYTES}-byte hard cap.`,
+      );
+    }
+    const bytes = await handle.readFile();
+    if (bytes.length > COVERAGE_HARD_MAX_BYTES) {
+      throw new ChangeImpactError(
+        "E_LIMIT_EXCEEDED",
+        `Coverage artifact size ${bytes.length} exceeds the ${COVERAGE_HARD_MAX_BYTES}-byte hard cap.`,
+      );
+    }
+    return bytes;
+  } catch (error) {
+    if (isChangeImpactError(error)) throw error;
+    throw new ChangeImpactError(
+      "E_REPO_NOT_FOUND",
+      `Coverage file is not accessible: ${coveragePath}`,
+    );
+  } finally {
+    await handle.close().catch(() => undefined);
+  }
 }
 
 /** Thin surface (ADR-023): parse options, run engine, build report, format. */
@@ -224,17 +296,43 @@ export async function executeChanges(
 }
 
 export interface AnalyzeExecutionResult {
-  readonly report: ImpactReport;
+  readonly report: ImpactReportV11;
   readonly json: string;
+  /** 1 when --fail-on threshold is met (after output is written), else 0. */
+  readonly exitCode: number;
 }
 
-/** `analyze` surface (M3-3): same revision resolution, impact report out. */
+/** `analyze` surface (M3-3/P4-4): revision resolution, impact report out. */
 export async function executeAnalyze(
   root: string,
   options: ChangesCommandOptions = {},
 ): Promise<AnalyzeExecutionResult> {
-  const resolved = resolveRevisionOptions(options, "analyze");
-  const result = await runRevisionAnalysis(root, options, resolved);
+  const resolved = resolveRevisionOptions(options, "analyze", ["text", "json", "md"]);
+  let failOnRank: number | undefined;
+  if (options.failOn !== undefined) {
+    failOnRank = BAND_RANK.get(options.failOn);
+    if (failOnRank === undefined) {
+      throw new ChangeImpactError(
+        "E_USAGE",
+        `Unsupported --fail-on "${options.failOn}". Use "low", "medium", "high", or "critical".`,
+      );
+    }
+  }
+  const coverageBytes =
+    options.coverage !== undefined ? await readCoverageFile(options.coverage) : undefined;
+  const result = await runRevisionAnalysis(root, options, resolved, coverageBytes);
+
+  // Resolve risk factor edge evidence (fan-in edges) into evidence rows.
+  const referencedEvidenceIds = new Set<string>();
+  for (const assessment of result.riskAssessments) {
+    for (const factor of assessment.factors) {
+      for (const id of factor.evidenceIds) referencedEvidenceIds.add(id);
+    }
+  }
+  const additionalEvidence = buildEvidenceForEdges(
+    result.headArtifacts.edges.filter((e) => referencedEvidenceIds.has(evidenceId(e.id))),
+    result.headArtifacts,
+  );
 
   const report = buildImpactReport({
     analysisId: result.analysisId,
@@ -249,20 +347,55 @@ export async function executeAnalyze(
     symbolChanges: result.symbolChanges,
     symbolMappingGaps: result.symbolMappingGaps,
     impact: result.impact,
+    testIntelligence: result.testIntelligence,
+    riskAssessments: result.riskAssessments,
+    coverage: result.coverage,
+    additionalEvidence,
   });
   const json = stringifyImpactReport(report);
 
-  const output =
-    resolved.format === "json"
-      ? `${json}\n`
-      : `${formatImpactSummary(report, options.out)}\n`;
+  let output: string;
+  if (resolved.format === "json") {
+    output = `${json}\n`;
+  } else if (resolved.format === "md") {
+    const changeReport = buildChangeReport({
+      analysisId: result.analysisId,
+      baseSnapshot: result.baseSnapshot,
+      headSnapshot: result.headSnapshot,
+      effectiveBaseOid: result.effectiveBaseOid,
+      headOid: result.headOid,
+      gitVersion: result.gitVersion,
+      comparison: result.comparison,
+      effectiveLimits: result.effectiveLimits,
+      changeSet: result.changeSet,
+      symbolChanges: result.symbolChanges,
+      symbolMappingGaps: result.symbolMappingGaps,
+    });
+    output = renderMarkdownReport({ changeReport, impactReport: report });
+  } else {
+    output = `${formatImpactSummary(report, options.out)}\n`;
+  }
   if (options.out !== undefined) {
     await fs.writeFile(path.resolve(options.out), output, "utf8");
     process.stderr.write(`Wrote ${options.out}\n`);
   } else {
     process.stdout.write(output);
   }
-  return { report, json };
+
+  // Policy threshold evaluated only after output is written (ADR-031 R10).
+  let exitCode = 0;
+  if (failOnRank !== undefined) {
+    const met = result.riskAssessments.filter(
+      (a) => (BAND_RANK.get(a.band) ?? -1) >= failOnRank,
+    );
+    if (met.length > 0) {
+      exitCode = 1;
+      process.stderr.write(
+        `Risk threshold met: --fail-on ${options.failOn} (${met.length} finding(s) at or above ${options.failOn}).\n`,
+      );
+    }
+  }
+  return { report, json, exitCode };
 }
 
 function exitCodeFor(error: unknown): number {
@@ -282,6 +415,7 @@ function exitCodeFor(error: unknown): number {
 export async function main(
   argv: readonly string[] = process.argv,
 ): Promise<number> {
+  let policyExitCode = 0;
   const program = new Command();
   program
     .name("changeimpact")
@@ -349,16 +483,22 @@ export async function main(
       "comparison mode: merge-base or direct",
       "merge-base",
     )
-    .option("--format <format>", "output format: text or json", "text")
+    .option("--format <format>", "output format: text, json, or md", "text")
     .option("--out <file>", "write the report to a file")
     .option("--include-untracked", "include untracked files for worktree head")
+    .option("--coverage <file>", "supplied Istanbul/V8 coverage JSON artifact")
+    .option(
+      "--fail-on <band>",
+      "exit 1 when any assessed finding is at or above this risk band (low|medium|high|critical)",
+    )
     .action(async (root: string, options: ChangesCommandOptions) => {
-      await executeAnalyze(root, options);
+      const outcome = await executeAnalyze(root, options);
+      policyExitCode = outcome.exitCode;
     });
 
   try {
     await program.parseAsync([...argv]);
-    return 0;
+    return policyExitCode;
   } catch (error) {
     if (error instanceof CommanderError) {
       if (error.exitCode === 0) {
