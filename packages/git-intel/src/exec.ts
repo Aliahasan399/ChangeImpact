@@ -320,6 +320,11 @@ export function revParseShallowArgs(): string[] {
   return ["rev-parse", "--is-shallow-repository"];
 }
 
+/** Parent-existence probe for the shallow boundary commit (ADR-031 R12). */
+export function revParseParentArgs(oid: string): string[] {
+  return ["rev-parse", "--verify", "--end-of-options", `${validateOid(oid)}^`];
+}
+
 /**
  * Bounded commit-history transport (ADR-031 R7): record-separator-framed
  * `%H` headers plus `-z` raw records, newest-first topo order, validated
@@ -547,6 +552,10 @@ function assertAllowedArgs(args: readonly string[]): void {
       }
       if (target.endsWith("^{tree}")) {
         validateOid(target.slice(0, -"^{tree}".length));
+        return;
+      }
+      if (target.endsWith("^")) {
+        validateOid(target.slice(0, -1));
         return;
       }
     }

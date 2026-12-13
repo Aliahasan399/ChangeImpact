@@ -321,7 +321,9 @@ describe.skipIf(!available)("Git repository and snapshot resolution", () => {
     expect(cloneHead).toBe(commit3);
     const shallowHistory = await cloneRepo.readCommitHistory(cloneHead, config, 200);
     expect(shallowHistory.shallow).toBe(true);
-    expect(shallowHistory.commits.map((c) => c.oid)).toEqual([commit3]);
+    // Depth-1 clone: the only shown commit is the grafted boundary
+    // (parent absent) and is excluded — an explicit empty window.
+    expect(shallowHistory.commits).toEqual([]);
   });
 
   it("never spawns a repo-configured GPG program while reading history", async () => {

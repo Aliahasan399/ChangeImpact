@@ -95,14 +95,12 @@ export function discoverTests(
 }
 
 /**
- * Commits countable for co-change/churn: on shallow history the oldest
- * (boundary) commit diffs against the empty tree, fabricating counts for
- * every path — it is excluded (ADR-031 R11).
+ * Commits countable for co-change/churn. The shallow boundary commit is
+ * already excluded by git-intel (parent-absence detection, ADR-031 R12);
+ * the engine trusts the provided window as-is.
  */
 function countableCommits(history: CommitHistory): CommitHistory["commits"] {
-  return history.shallow && history.commits.length > 0
-    ? history.commits.slice(0, -1)
-    : history.commits;
+  return history.commits;
 }
 
 /** Per-path commit counts over a bounded history window (churn input, P4-3). */

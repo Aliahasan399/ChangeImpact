@@ -593,7 +593,9 @@ export async function runChangeAnalysis(
         options.testIntelligenceOptions?.maxCommits ?? 200,
       );
     } catch (error) {
-      if (!isChangeImpactError(error)) throw error;
+      // Caller config errors (E_USAGE) stay loud; history transport/state
+      // failures degrade to the explicit history-unavailable gap.
+      if (!isChangeImpactError(error) || error.code === "E_USAGE") throw error;
       history = undefined;
     }
   }

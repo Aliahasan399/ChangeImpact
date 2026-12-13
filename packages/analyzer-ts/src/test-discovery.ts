@@ -90,7 +90,8 @@ interface Binding {
 
 function collectBindings(sourceFile: ts.SourceFile): Map<string, Binding> {
   const bindings = new Map<string, Binding>();
-  const shadowed = new Set<string>();
+  const varShadowed = new Set<string>();
+  const otherShadowed = new Set<string>();
   const requireDeclarators = new Set<string>();
 
   const visit = (node: ts.Node): void => {
@@ -181,34 +182,36 @@ function collectBindings(sourceFile: ts.SourceFile): Map<string, Binding> {
       }
     }
 
-    // Shadow tracking: any non-import declaration reusing a binding name
-    // drops that binding (precision over recall for evidence).
-    const collectNames = (name: ts.BindingName): void => {
+    // Shadow tracking (order-independent, two-pass by construction):
+    // variable declarations go to varShadowed, parameters/functions/
+    // classes to otherShadowed. A binding is dropped when shadowed by
+    // any non-variable declaration, or by a variable declaration that is
+    // not its own framework require() declarator. Precision over recall.
+    const collectNames = (name: ts.BindingName, into: Set<string>): void => {
       if (ts.isIdentifier(name)) {
-        shadowed.add(name.text);
+        into.add(name.text);
         return;
       }
       for (const element of name.elements) {
-        if (ts.isBindingElement(element)) collectNames(element.name);
+        if (ts.isBindingElement(element)) collectNames(element.name, into);
       }
     };
-    if (ts.isVariableDeclaration(node) && !bindings.has(
-      ts.isIdentifier(node.name) ? node.name.text : "",
-    )) {
-      collectNames(node.name);
+    if (ts.isVariableDeclaration(node)) {
+      collectNames(node.name, varShadowed);
     }
     if (ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node)) {
-      if (node.name !== undefined) shadowed.add(node.name.text);
+      if (node.name !== undefined) otherShadowed.add(node.name.text);
     }
     if (ts.isParameter(node)) {
-      collectNames(node.name);
+      collectNames(node.name, otherShadowed);
     }
 
     ts.forEachChild(node, visit);
   };
   visit(sourceFile);
 
-  for (const name of shadowed) {
+  for (const name of otherShadowed) bindings.delete(name);
+  for (const name of varShadowed) {
     if (!requireDeclarators.has(name)) bindings.delete(name);
   }
   return bindings;

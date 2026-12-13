@@ -400,7 +400,7 @@ describe("computeTestIntelligence", () => {
     ]);
   });
 
-  it("excludes the shallow boundary commit from co-change counting", () => {
+  it("uses the provided shallow window as-is (boundary excluded upstream)", () => {
     const mid = symbol("src/mid.ts", "mid");
     const arts = artifacts(
       [file("src/mid.ts"), file("tests/cochange.test.ts", true)],
@@ -419,13 +419,14 @@ describe("computeTestIntelligence", () => {
       classification: "transitive",
       depth: 2,
     });
-    // Two co-changes but the oldest is the shallow boundary (fabricated
-    // full-tree diff) → effective count 1 → no Tier 4.
+    // git-intel already excluded the grafted boundary commit; the engine
+    // counts the provided window as-is (2 genuine co-changes → Tier 4)
+    // and surfaces the shallow gap.
     const history: CommitHistory = {
       shallow: true,
       commits: historyOf([
         ["src/mid.ts", "tests/cochange.test.ts"],
-        ["src/mid.ts", "tests/cochange.test.ts", "src/everything.ts"],
+        ["src/mid.ts", "tests/cochange.test.ts"],
       ]).commits,
     };
     const result = computeTestIntelligence({
@@ -434,7 +435,9 @@ describe("computeTestIntelligence", () => {
       findings: [target],
       history,
     });
-    expect(result.recommendations).toEqual([]);
+    expect(result.recommendations).toEqual([
+      expect.objectContaining({ tier: 4, cochangeCount: 2 }),
+    ]);
     expect(result.gaps).toEqual([
       expect.objectContaining({ code: "history-shallow" }),
     ]);

@@ -24,6 +24,7 @@ import {
   catFileBatchArgs,
   catFileBlobArgs,
   logHistoryArgs,
+  revParseParentArgs,
   revParseShallowArgs,
   catFileSizeArgs,
   catFileTypeArgs,
@@ -112,12 +113,18 @@ function parseCommitHistory(stdout: Buffer, maxPathBytes: number): CommitHistory
       const text = recordHeader.bytes.toString("ascii");
       const fields = text.split(" ");
       const status = fields[4] ?? "";
+      const validStatus =
+        /^[AMDTUX]$/u.test(status) ||
+        /^R(100|[1-9]?[0-9])$/u.test(status) ||
+        /^C(100|[1-9]?[0-9])$/u.test(status);
       if (
         !text.startsWith(":") ||
         fields.length !== 5 ||
+        !/^[0-9]{6}$/u.test((fields[0] as string).slice(1)) ||
+        !/^[0-9]{6}$/u.test(fields[1] ?? "") ||
         !/^[0-9a-f]{40}$/u.test(fields[2] ?? "") ||
         !/^[0-9a-f]{40}$/u.test(fields[3] ?? "") ||
-        !/^[A-Z][0-9]*$/u.test(status)
+        !validStatus
       ) {
         throw new ChangeImpactError("E_GIT", "Malformed raw record in commit history.");
       }
@@ -695,7 +702,21 @@ static async open(root: string, options: GitRunnerOptions = {}): Promise<GitRepo
     }
     const result = await this.runner.run(logHistoryArgs(maxCommits, head));
     const commits = parseCommitHistory(result.stdout, config.rawPathBytes);
-    if (commits.length === 0) {
+    if (shallowText === "true" && commits.length > 0) {
+      // Drop the grafted boundary commit (its diff is against the empty
+      // tree and would fabricate co-change/churn counts). Detected by
+      // parent absence, not by window position.
+      const oldest = commits[commits.length - 1] as CommitHistoryEntry;
+      let hasParent = true;
+      try {
+        await this.runner.run(revParseParentArgs(oldest.oid));
+      } catch (error) {
+        if ((error as { code?: string }).code !== "E_GIT") throw error;
+        hasParent = false;
+      }
+      if (!hasParent) commits.pop();
+    }
+    if (commits.length === 0 && shallowText !== "true") {
       throw new ChangeImpactError("E_GIT", "Empty commit history for a pinned head OID.");
     }
     if (commits.length > maxCommits) {
