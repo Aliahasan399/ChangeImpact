@@ -279,13 +279,15 @@ export function computeRiskAssessments(input: {
   const sortedEdges = [...headArtifacts.edges].sort((a, b) =>
     a.id < b.id ? -1 : a.id > b.id ? 1 : 0,
   );
+  const seenPairs = new Set<string>();
   for (const edge of sortedEdges) {
     if (edge.certainty !== "confirmed" && edge.certainty !== "probable") continue;
     if (!knownNodes.has(edge.fromId) || !knownNodes.has(edge.toId)) continue;
+    const pairKey = `${edge.toId}\u0001${edge.fromId}`;
+    if (seenPairs.has(pairKey)) continue;
+    seenPairs.add(pairKey);
     const list = reverse.get(edge.toId) ?? [];
-    if (!list.some((n) => n.fromId === edge.fromId)) {
-      list.push({ fromId: edge.fromId, edgeId: edge.id });
-    }
+    list.push({ fromId: edge.fromId, edgeId: edge.id });
     reverse.set(edge.toId, list);
   }
 
