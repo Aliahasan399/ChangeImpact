@@ -1,6 +1,6 @@
 # Analysis Engine — ChangeImpact
 
-Status: living architecture record — Phases 1–3 implemented; Phase 4 in progress (ADR-031)  
+Status: living architecture record — Phases 1–4 implemented (Phase 4 under ADR-031)  
 Scope: JavaScript/TypeScript, static analysis only  
 Related: [DATA_MODEL.md](DATA_MODEL.md), [SECURITY.md](SECURITY.md)
 
