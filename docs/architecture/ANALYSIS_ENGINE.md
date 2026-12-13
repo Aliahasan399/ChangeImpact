@@ -478,6 +478,8 @@ Until these are resolved, risk remains provisional, versioned as `risk-model/0.x
 
 **P4-0 resolution (ADR-031):** all ten questions are decided for `risk-model/0.1` — fixed caps (fan-in 50, reach 500, churn 20), independent public-surface factor, strong/weak/none test-gap semantics, package-entry public surface, bounded 200-commit history window with shallow/reduced behavior, proportional reduced-model redistribution, fixed 25-point bands, and round-once scoring with 4-decimal contributions (tolerance ≤1). Fixture E (P4-5) validates discrimination/monotonicity; changes require a successor ADR.
 
+**Implementation status (P4-3):** implemented in the engine (`computeRiskAssessments`, exposed as `runChangeAnalysis().riskAssessments`): seed-anchored severity matrix (incl. defaultExport direction), target-anchored fan-in/reach (shared node-visit budget, memoized per target), testGap from Tier 1/2/4 mappings + stale-excluded coverage fractions, package-entry public surface, bounded-window churn (omitted → reduced on shallow/unavailable), proportional renormalization, round-once scoring. Assessments exist only for scored, non-test-only, non-unknown findings; impact confidence is never multiplied in.
+
 ## 12. Gaps and unknowns
 
 Gap codes (initial):

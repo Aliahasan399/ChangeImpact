@@ -41,6 +41,12 @@ export {
   parseCoverage,
   type CoverageInput,
 } from "./coverage.js";
+export {
+  computeRiskAssessments,
+  RISK_MODEL_VERSION,
+  severityForSymbolChange,
+  type RiskOptions,
+} from "./risk.js";
 
 export interface RunScanOptions extends ScanConfigInput {
   root: string;

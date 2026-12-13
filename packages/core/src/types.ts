@@ -554,6 +554,43 @@ export interface CoverageResult {
   gaps: AnalysisGap[];
 }
 
+export const RISK_BANDS = ["low", "medium", "high", "critical"] as const;
+export type RiskBand = (typeof RISK_BANDS)[number];
+
+export const RISK_FACTOR_IDS = [
+  "changeSeverity",
+  "fanIn",
+  "transitiveReach",
+  "testGap",
+  "publicSurface",
+  "historicalChurn",
+] as const;
+export type RiskFactorId = (typeof RISK_FACTOR_IDS)[number];
+
+export interface RiskFactorAssessment {
+  id: RiskFactorId;
+  rawValue: number;
+  normalized: number;
+  weight: number;
+  contribution: number;
+  evidenceIds: string[];
+}
+
+/**
+ * One provisional per-finding risk assessment (`risk-model/0.1`, ADR-031).
+ * Scores are relative explainability aids — not failure probabilities,
+ * not security severities, not cross-repository benchmarks.
+ */
+export interface RiskAssessment {
+  id: string;
+  findingId: string;
+  score: number;
+  band: RiskBand;
+  modelVersion: string;
+  mode: "full" | "reduced";
+  factors: RiskFactorAssessment[];
+}
+
 /** One commit's touched paths in bounded history (no messages/authors). */
 export interface CommitHistoryEntry {
   oid: string;
