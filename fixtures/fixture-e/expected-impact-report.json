@@ -1,0 +1,1551 @@
+{
+  "coverage": {
+    "artifactDigest": "ARTIFACT_DIGEST",
+    "files": [
+      {
+        "format": "istanbul",
+        "fraction": 1,
+        "path": "src/core.ts",
+        "stale": false
+      },
+      {
+        "format": "istanbul",
+        "fraction": 0.5,
+        "path": "src/lib/util.ts",
+        "stale": false
+      },
+      {
+        "format": "istanbul",
+        "fraction": 0,
+        "path": "src/service.ts",
+        "stale": false
+      }
+    ],
+    "format": "istanbul",
+    "status": "valid",
+    "symbols": [
+      {
+        "fraction": 1,
+        "path": "src/core.ts",
+        "provenance": "runtime-observed",
+        "state": "observed-covered",
+        "symbolId": "symbol:src/core.ts#core@39:function"
+      },
+      {
+        "fraction": 0.5,
+        "path": "src/lib/util.ts",
+        "provenance": "runtime-observed",
+        "state": "partially-mapped",
+        "symbolId": "symbol:src/lib/util.ts#util@0:function"
+      },
+      {
+        "fraction": 0,
+        "path": "src/service.ts",
+        "provenance": "runtime-observed",
+        "state": "observed-uncovered",
+        "symbolId": "symbol:src/service.ts#service@39:function"
+      }
+    ]
+  },
+  "evidence": [
+    {
+      "certainty": "confirmed",
+      "confidence": 0.95,
+      "edgeId": "edge:file:src/core.ts->file:src/lib/util.ts:import:21",
+      "filePath": "src/core.ts",
+      "id": "02cf6c89796d354ebfc61cddf7ec427a7a909a61b04a8cf38a9fba1d4bfc60bf",
+      "kind": "import-specifier",
+      "spanEnd": 36,
+      "spanStart": 21,
+      "specifier": "./lib/util.js"
+    },
+    {
+      "certainty": "confirmed",
+      "confidence": 0.95,
+      "edgeId": "edge:file:src/service.test.ts->symbol:src/service.ts#service@39:function:call:154",
+      "filePath": "src/service.test.ts",
+      "id": "05218a50aac8b07a9fa25bd2d19a48719dde77ad10eefebe762f441847ac1302",
+      "kind": "call-expression",
+      "spanEnd": 161,
+      "spanStart": 154,
+      "specifier": "service"
+    },
+    {
+      "certainty": "confirmed",
+      "confidence": 0.95,
+      "edgeId": "edge:file:src/app.ts->file:src/feature.ts:import:64",
+      "filePath": "src/app.ts",
+      "id": "0d8465177f32e6eabb915951ceebcd11350d58d37685f6dc7dda8574feb6aac6",
+      "kind": "import-specifier",
+      "spanEnd": 78,
+      "spanStart": 64,
+      "specifier": "./feature.js"
+    },
+    {
+      "certainty": "confirmed",
+      "confidence": 0.95,
+      "edgeId": "edge:file:src/service.test.ts->file:src/service.ts:import:71",
+      "filePath": "src/service.test.ts",
+      "id": "1bc251a1d0adfc674578de18b36da2a417eae0f9f0faa4fad7f67a74adbdda02",
+      "kind": "import-specifier",
+      "spanEnd": 85,
+      "spanStart": 71,
+      "specifier": "./service.js"
+    },
+    {
+      "certainty": "confirmed",
+      "confidence": 0.95,
+      "edgeId": "edge:file:src/index.ts->file:src/core.ts:re-export:21",
+      "filePath": "src/index.ts",
+      "id": "3d22e85379ecafe9b76429a2b7dc65f70d3b84a687a20f551ef8c4348ac4c916",
+      "kind": "export-declaration",
+      "spanEnd": 32,
+      "spanStart": 21,
+      "specifier": "./core.js"
+    },
+    {
+      "certainty": "confirmed",
+      "confidence": 0.95,
+      "edgeId": "edge:file:src/service.ts->file:src/lib/util.ts:import:21",
+      "filePath": "src/service.ts",
+      "id": "3dc15408f8a9fe48c5872da8fad87dbd3d11d68d3a894cebd19b9880643c5be6",
+      "kind": "import-specifier",
+      "spanEnd": 36,
+      "spanStart": 21,
+      "specifier": "./lib/util.js"
+    },
+    {
+      "certainty": "confirmed",
+      "confidence": 0.95,
+      "edgeId": "edge:symbol:src/feature.test.ts#featureMarker@58:variable->symbol:src/unrelated.ts#unrelated@0:function:call:74",
+      "filePath": "src/feature.test.ts",
+      "id": "420718840e57b50241666de14a9133e6221a0dcf3a363f560c3441e06738201e",
+      "kind": "call-expression",
+      "spanEnd": 83,
+      "spanStart": 74,
+      "specifier": "unrelated"
+    },
+    {
+      "certainty": "confirmed",
+      "confidence": 0.95,
+      "edgeId": "edge:symbol:src/feature.ts#feature@35:function->symbol:src/core.ts#core@39:function:call:80",
+      "filePath": "src/feature.ts",
+      "id": "4380ec648055b94a633c5f1ada670d36d19299128c64d31d489111364e97d3f0",
+      "kind": "call-expression",
+      "spanEnd": 84,
+      "spanStart": 80,
+      "specifier": "core"
+    },
+    {
+      "certainty": "confirmed",
+      "confidence": 0.95,
+      "edgeId": "edge:file:src/feature.test.ts->file:src/unrelated.ts:import:26",
+      "filePath": "src/feature.test.ts",
+      "id": "4647b754498c1b97e434952369bb2e87cf147e785475f6b32c90cdfeb5d9c388",
+      "kind": "import-specifier",
+      "spanEnd": 42,
+      "spanStart": 26,
+      "specifier": "./unrelated.js"
+    },
+    {
+      "certainty": "confirmed",
+      "confidence": 0.95,
+      "edgeId": "edge:file:src/legacy-user.ts->file:src/legacy.ts:import:21",
+      "filePath": "src/legacy-user.ts",
+      "id": "527c3c4a2e4541e2a17458664e321393a63fb145b722550f2fd602606bbda707",
+      "kind": "import-specifier",
+      "spanEnd": 34,
+      "spanStart": 21,
+      "specifier": "./legacy.js"
+    },
+    {
+      "certainty": "confirmed",
+      "confidence": 0.95,
+      "edgeId": "edge:file:src/app.ts->file:src/service.ts:import:24",
+      "filePath": "src/app.ts",
+      "id": "557c01c44fac0d4ae851238fa9f5bc5b26f777def84031c6f214fbec6b479ead",
+      "kind": "import-specifier",
+      "spanEnd": 38,
+      "spanStart": 24,
+      "specifier": "./service.js"
+    },
+    {
+      "certainty": "confirmed",
+      "confidence": 0.95,
+      "edgeId": "edge:symbol:src/app.ts#value@94:variable->symbol:src/feature.ts#feature@35:function:call:114",
+      "filePath": "src/app.ts",
+      "id": "77ad5a3f0397b98e5bc27652fbc6548d3834191827be2b4704dbfe83a935bf95",
+      "kind": "call-expression",
+      "spanEnd": 121,
+      "spanStart": 114,
+      "specifier": "feature"
+    },
+    {
+      "certainty": "confirmed",
+      "confidence": 0.95,
+      "edgeId": "edge:symbol:src/app.ts#value@94:variable->symbol:src/service.ts#service@39:function:call:102",
+      "filePath": "src/app.ts",
+      "id": "80f050be659f44d426e155069ca342328610511d03af949274a42c1604ae6628",
+      "kind": "call-expression",
+      "spanEnd": 109,
+      "spanStart": 102,
+      "specifier": "service"
+    },
+    {
+      "certainty": "confirmed",
+      "confidence": 0.95,
+      "edgeId": "edge:symbol:src/unrelated.test.ts#unrelatedMarker@58:variable->symbol:src/unrelated.ts#unrelated@0:function:call:76",
+      "filePath": "src/unrelated.test.ts",
+      "id": "87c26de52cba443190aecbaf5829a2f77c624bcd648a691d69ab5e88eece4d5f",
+      "kind": "call-expression",
+      "spanEnd": 85,
+      "spanStart": 76,
+      "specifier": "unrelated"
+    },
+    {
+      "certainty": "confirmed",
+      "confidence": 0.95,
+      "edgeId": "edge:file:src/unrelated.test.ts->file:src/unrelated.ts:import:26",
+      "filePath": "src/unrelated.test.ts",
+      "id": "98cf85010aa507134b47ac3cf52fedfcda64b8548ec40cef10c120c3051984c8",
+      "kind": "import-specifier",
+      "spanEnd": 42,
+      "spanStart": 26,
+      "specifier": "./unrelated.js"
+    },
+    {
+      "certainty": "confirmed",
+      "confidence": 0.95,
+      "edgeId": "edge:file:src/core.test.ts->file:src/core.ts:import:53",
+      "filePath": "src/core.test.ts",
+      "id": "a4a9e7bd585c12f6991b1920ad4a9f79f1feae8ce43722ea6568cfb89b20ab3a",
+      "kind": "import-specifier",
+      "spanEnd": 64,
+      "spanStart": 53,
+      "specifier": "./core.js"
+    },
+    {
+      "certainty": "confirmed",
+      "confidence": 0.95,
+      "edgeId": "edge:file:src/index.ts->file:src/feature.ts:re-export:58",
+      "filePath": "src/index.ts",
+      "id": "a5945df572ea471f9c7fd9329d95b81e31da86cc1aac0a190f36024b17e9ed87",
+      "kind": "export-declaration",
+      "spanEnd": 72,
+      "spanStart": 58,
+      "specifier": "./feature.js"
+    },
+    {
+      "certainty": "confirmed",
+      "confidence": 0.95,
+      "edgeId": "edge:symbol:src/core.ts#core@39:function->symbol:src/lib/util.ts#util@0:function:call:81",
+      "filePath": "src/core.ts",
+      "id": "a8f8e26a5992f57131dcd3fd22f78fd9fe64f3ea095006317b4d7b1f3240c9b9",
+      "kind": "call-expression",
+      "spanEnd": 85,
+      "spanStart": 81,
+      "specifier": "util"
+    },
+    {
+      "certainty": "confirmed",
+      "confidence": 0.95,
+      "edgeId": "edge:file:src/feature.ts->file:src/core.ts:import:21",
+      "filePath": "src/feature.ts",
+      "id": "b2a5c2a740eb937d50cb67e7b0a70afdf024063540e01051431abe968f2df2d6",
+      "kind": "import-specifier",
+      "spanEnd": 32,
+      "spanStart": 21,
+      "specifier": "./core.js"
+    },
+    {
+      "certainty": "confirmed",
+      "confidence": 0.95,
+      "edgeId": "edge:symbol:src/service.ts#service@39:function->symbol:src/lib/util.ts#util@0:function:call:84",
+      "filePath": "src/service.ts",
+      "id": "e6735560440a5d1c87d9d8b841a5daa11ad976ba6a8c3479937b720ab2ae2127",
+      "kind": "call-expression",
+      "spanEnd": 88,
+      "spanStart": 84,
+      "specifier": "util"
+    }
+  ],
+  "findings": [
+    {
+      "certainty": "confirmed",
+      "classification": "transitive",
+      "confidence": 0.95,
+      "depth": 2,
+      "evidencePath": [
+        "edge:file:src/service.ts->file:src/lib/util.ts:import:21",
+        "edge:file:src/app.ts->file:src/service.ts:import:24"
+      ],
+      "evidenceRefs": [
+        "3dc15408f8a9fe48c5872da8fad87dbd3d11d68d3a894cebd19b9880643c5be6",
+        "557c01c44fac0d4ae851238fa9f5bc5b26f777def84031c6f214fbec6b479ead"
+      ],
+      "id": "6fa62bef72ebcf14819299e744b6571fcd6844c9a17680fc38890c546f253c9a",
+      "seedId": "file:src/lib/util.ts",
+      "targetId": "file:src/app.ts",
+      "targetPath": "src/app.ts",
+      "targetType": "file"
+    },
+    {
+      "certainty": "confirmed",
+      "classification": "transitive",
+      "confidence": 0.95,
+      "depth": 2,
+      "evidencePath": [
+        "edge:symbol:src/service.ts#service@39:function->symbol:src/lib/util.ts#util@0:function:call:84",
+        "edge:symbol:src/app.ts#value@94:variable->symbol:src/service.ts#service@39:function:call:102"
+      ],
+      "evidenceRefs": [
+        "e6735560440a5d1c87d9d8b841a5daa11ad976ba6a8c3479937b720ab2ae2127",
+        "80f050be659f44d426e155069ca342328610511d03af949274a42c1604ae6628"
+      ],
+      "id": "459232c6591b9cbf7e25525124da880f6c80d1ae72560ab561edb199553b7a7c",
+      "seedId": "symbol:src/lib/util.ts#util@0:function",
+      "targetId": "symbol:src/app.ts#value@94:variable",
+      "targetPath": "src/app.ts",
+      "targetType": "symbol"
+    },
+    {
+      "certainty": "confirmed",
+      "classification": "test-only",
+      "confidence": 0.95,
+      "depth": 2,
+      "evidencePath": [
+        "edge:file:src/core.ts->file:src/lib/util.ts:import:21",
+        "edge:file:src/core.test.ts->file:src/core.ts:import:53"
+      ],
+      "evidenceRefs": [
+        "02cf6c89796d354ebfc61cddf7ec427a7a909a61b04a8cf38a9fba1d4bfc60bf",
+        "a4a9e7bd585c12f6991b1920ad4a9f79f1feae8ce43722ea6568cfb89b20ab3a"
+      ],
+      "id": "8901053607ca4809e3af0f7032cbe0a8fb8097e25f53131a070ee6b42cd78b37",
+      "seedId": "file:src/lib/util.ts",
+      "targetId": "file:src/core.test.ts",
+      "targetPath": "src/core.test.ts",
+      "targetType": "file"
+    },
+    {
+      "certainty": "confirmed",
+      "classification": "direct",
+      "confidence": 0.95,
+      "depth": 1,
+      "evidencePath": [
+        "edge:file:src/core.ts->file:src/lib/util.ts:import:21"
+      ],
+      "evidenceRefs": [
+        "02cf6c89796d354ebfc61cddf7ec427a7a909a61b04a8cf38a9fba1d4bfc60bf"
+      ],
+      "id": "88c43bd2459beffc5764aae113199d9cccb8ae58b4641fedec72f6fe7904408f",
+      "seedId": "file:src/lib/util.ts",
+      "targetId": "file:src/core.ts",
+      "targetPath": "src/core.ts",
+      "targetType": "file"
+    },
+    {
+      "certainty": "confirmed",
+      "classification": "direct",
+      "confidence": 0.95,
+      "depth": 1,
+      "evidencePath": [
+        "edge:symbol:src/core.ts#core@39:function->symbol:src/lib/util.ts#util@0:function:call:81"
+      ],
+      "evidenceRefs": [
+        "a8f8e26a5992f57131dcd3fd22f78fd9fe64f3ea095006317b4d7b1f3240c9b9"
+      ],
+      "id": "345fee8501a0ae346ba73e2189f7d052d0ddc6aaae08fc407078e358511b690e",
+      "seedId": "symbol:src/lib/util.ts#util@0:function",
+      "targetId": "symbol:src/core.ts#core@39:function",
+      "targetPath": "src/core.ts",
+      "targetType": "symbol"
+    },
+    {
+      "certainty": "confirmed",
+      "classification": "test-only",
+      "confidence": 0.95,
+      "depth": 1,
+      "evidencePath": [
+        "edge:file:src/feature.test.ts->file:src/unrelated.ts:import:26"
+      ],
+      "evidenceRefs": [
+        "4647b754498c1b97e434952369bb2e87cf147e785475f6b32c90cdfeb5d9c388"
+      ],
+      "id": "cb25ab32dad20b6a6e2993020ee0675da750684cbfa317ab711ae1f1e7c06fd4",
+      "seedId": "file:src/unrelated.ts",
+      "targetId": "file:src/feature.test.ts",
+      "targetPath": "src/feature.test.ts",
+      "targetType": "file"
+    },
+    {
+      "certainty": "confirmed",
+      "classification": "test-only",
+      "confidence": 0.95,
+      "depth": 1,
+      "evidencePath": [
+        "edge:symbol:src/feature.test.ts#featureMarker@58:variable->symbol:src/unrelated.ts#unrelated@0:function:call:74"
+      ],
+      "evidenceRefs": [
+        "420718840e57b50241666de14a9133e6221a0dcf3a363f560c3441e06738201e"
+      ],
+      "id": "5c923f8dbf68c3fc70d9fab999226951f6618a9c0884e4afcd2b6beaab6da839",
+      "seedId": "symbol:src/unrelated.ts#unrelated@0:function",
+      "targetId": "symbol:src/feature.test.ts#featureMarker@58:variable",
+      "targetPath": "src/feature.test.ts",
+      "targetType": "symbol"
+    },
+    {
+      "certainty": "confirmed",
+      "classification": "transitive",
+      "confidence": 0.95,
+      "depth": 2,
+      "evidencePath": [
+        "edge:file:src/core.ts->file:src/lib/util.ts:import:21",
+        "edge:file:src/feature.ts->file:src/core.ts:import:21"
+      ],
+      "evidenceRefs": [
+        "02cf6c89796d354ebfc61cddf7ec427a7a909a61b04a8cf38a9fba1d4bfc60bf",
+        "b2a5c2a740eb937d50cb67e7b0a70afdf024063540e01051431abe968f2df2d6"
+      ],
+      "id": "cd9b2581063a3e1e0ed6af99d78af6fe230841199de50a870b5256d15633459e",
+      "seedId": "file:src/lib/util.ts",
+      "targetId": "file:src/feature.ts",
+      "targetPath": "src/feature.ts",
+      "targetType": "file"
+    },
+    {
+      "certainty": "confirmed",
+      "classification": "transitive",
+      "confidence": 0.95,
+      "depth": 2,
+      "evidencePath": [
+        "edge:symbol:src/core.ts#core@39:function->symbol:src/lib/util.ts#util@0:function:call:81",
+        "edge:symbol:src/feature.ts#feature@35:function->symbol:src/core.ts#core@39:function:call:80"
+      ],
+      "evidenceRefs": [
+        "a8f8e26a5992f57131dcd3fd22f78fd9fe64f3ea095006317b4d7b1f3240c9b9",
+        "4380ec648055b94a633c5f1ada670d36d19299128c64d31d489111364e97d3f0"
+      ],
+      "id": "a31682282bc92cf5ce0edbbb56026ce9367c0bc8bdff4a5b37e9ec5f7d8972d0",
+      "seedId": "symbol:src/lib/util.ts#util@0:function",
+      "targetId": "symbol:src/feature.ts#feature@35:function",
+      "targetPath": "src/feature.ts",
+      "targetType": "symbol"
+    },
+    {
+      "certainty": "confirmed",
+      "classification": "public-surface",
+      "confidence": 0.95,
+      "depth": 2,
+      "evidencePath": [
+        "edge:file:src/core.ts->file:src/lib/util.ts:import:21",
+        "edge:file:src/index.ts->file:src/core.ts:re-export:21"
+      ],
+      "evidenceRefs": [
+        "02cf6c89796d354ebfc61cddf7ec427a7a909a61b04a8cf38a9fba1d4bfc60bf",
+        "3d22e85379ecafe9b76429a2b7dc65f70d3b84a687a20f551ef8c4348ac4c916"
+      ],
+      "id": "6d17dd61d3c338b5eecacc3ffe3236ba913dcc50c43759dd3883b846edb17c84",
+      "seedId": "file:src/lib/util.ts",
+      "targetId": "file:src/index.ts",
+      "targetPath": "src/index.ts",
+      "targetType": "file"
+    },
+    {
+      "certainty": "confirmed",
+      "classification": "direct",
+      "confidence": 0.95,
+      "depth": 1,
+      "evidencePath": [
+        "edge:file:src/legacy-user.ts->file:src/legacy.ts:import:21"
+      ],
+      "evidenceRefs": [
+        "527c3c4a2e4541e2a17458664e321393a63fb145b722550f2fd602606bbda707"
+      ],
+      "id": "b83707fa9a243f3dadf6e852be140a9e7e20060d3fe5e1b1878deca1ba17238b",
+      "seedId": "file:src/legacy.ts",
+      "targetId": "file:src/legacy-user.ts",
+      "targetPath": "src/legacy-user.ts",
+      "targetType": "file"
+    },
+    {
+      "certainty": "confirmed",
+      "classification": "test-only",
+      "confidence": 0.95,
+      "depth": 2,
+      "evidencePath": [
+        "edge:file:src/service.ts->file:src/lib/util.ts:import:21",
+        "edge:file:src/service.test.ts->file:src/service.ts:import:71"
+      ],
+      "evidenceRefs": [
+        "3dc15408f8a9fe48c5872da8fad87dbd3d11d68d3a894cebd19b9880643c5be6",
+        "1bc251a1d0adfc674578de18b36da2a417eae0f9f0faa4fad7f67a74adbdda02"
+      ],
+      "id": "969c17a8075c09210d1c7765e9d59775dfbf4b1ef867cf03df75e862f4ed245c",
+      "seedId": "file:src/lib/util.ts",
+      "targetId": "file:src/service.test.ts",
+      "targetPath": "src/service.test.ts",
+      "targetType": "file"
+    },
+    {
+      "certainty": "confirmed",
+      "classification": "direct",
+      "confidence": 0.95,
+      "depth": 1,
+      "evidencePath": [
+        "edge:file:src/service.ts->file:src/lib/util.ts:import:21"
+      ],
+      "evidenceRefs": [
+        "3dc15408f8a9fe48c5872da8fad87dbd3d11d68d3a894cebd19b9880643c5be6"
+      ],
+      "id": "aece2558d8cb29761e183672485a54184367504a849e224eaea87619ad774e64",
+      "seedId": "file:src/lib/util.ts",
+      "targetId": "file:src/service.ts",
+      "targetPath": "src/service.ts",
+      "targetType": "file"
+    },
+    {
+      "certainty": "confirmed",
+      "classification": "direct",
+      "confidence": 0.95,
+      "depth": 1,
+      "evidencePath": [
+        "edge:symbol:src/service.ts#service@39:function->symbol:src/lib/util.ts#util@0:function:call:84"
+      ],
+      "evidenceRefs": [
+        "e6735560440a5d1c87d9d8b841a5daa11ad976ba6a8c3479937b720ab2ae2127"
+      ],
+      "id": "c6bb9cdee035d97d79a6a212b97857297696cf807a77ce79d5d4e8bca1d05b05",
+      "seedId": "symbol:src/lib/util.ts#util@0:function",
+      "targetId": "symbol:src/service.ts#service@39:function",
+      "targetPath": "src/service.ts",
+      "targetType": "symbol"
+    },
+    {
+      "certainty": "confirmed",
+      "classification": "test-only",
+      "confidence": 0.95,
+      "depth": 1,
+      "evidencePath": [
+        "edge:file:src/unrelated.test.ts->file:src/unrelated.ts:import:26"
+      ],
+      "evidenceRefs": [
+        "98cf85010aa507134b47ac3cf52fedfcda64b8548ec40cef10c120c3051984c8"
+      ],
+      "id": "b219cf18433f56883f35d9db2cf9a80f698a2f335b79a9bad3671e1b6dc25732",
+      "seedId": "file:src/unrelated.ts",
+      "targetId": "file:src/unrelated.test.ts",
+      "targetPath": "src/unrelated.test.ts",
+      "targetType": "file"
+    },
+    {
+      "certainty": "confirmed",
+      "classification": "test-only",
+      "confidence": 0.95,
+      "depth": 1,
+      "evidencePath": [
+        "edge:symbol:src/unrelated.test.ts#unrelatedMarker@58:variable->symbol:src/unrelated.ts#unrelated@0:function:call:76"
+      ],
+      "evidenceRefs": [
+        "87c26de52cba443190aecbaf5829a2f77c624bcd648a691d69ab5e88eece4d5f"
+      ],
+      "id": "07cfcc322afca3896a1df5d8b0513622fda67471a415c51d9edf3ab78802e671",
+      "seedId": "symbol:src/unrelated.ts#unrelated@0:function",
+      "targetId": "symbol:src/unrelated.test.ts#unrelatedMarker@58:variable",
+      "targetPath": "src/unrelated.test.ts",
+      "targetType": "symbol"
+    }
+  ],
+  "gaps": [
+    {
+      "code": "unstable-symbol-match",
+      "count": 1,
+      "detail": "same-name-kind-only",
+      "filePath": "src/lib/util.ts"
+    },
+    {
+      "code": "unstable-symbol-match",
+      "count": 1,
+      "detail": "same-name-kind-only",
+      "filePath": "tests/cochange.test.ts"
+    }
+  ],
+  "recommendations": [
+    {
+      "basis": "file-import",
+      "certainty": "confirmed",
+      "confidence": 0.95,
+      "evidenceRefs": [
+        "a4a9e7bd585c12f6991b1920ad4a9f79f1feae8ce43722ea6568cfb89b20ab3a"
+      ],
+      "findingId": "88c43bd2459beffc5764aae113199d9cccb8ae58b4641fedec72f6fe7904408f",
+      "graphDistance": 1,
+      "id": "fc1165a119451805319475ceed32fdcbf509a1fdfae720c3dfb3ef6ebfb897bb",
+      "targetId": "file:src/core.ts",
+      "targetPath": "src/core.ts",
+      "targetType": "file",
+      "testFileId": "file:src/core.test.ts",
+      "testPath": "src/core.test.ts",
+      "tier": 1
+    },
+    {
+      "basis": "file-import",
+      "certainty": "confirmed",
+      "confidence": 0.95,
+      "evidenceRefs": [
+        "a4a9e7bd585c12f6991b1920ad4a9f79f1feae8ce43722ea6568cfb89b20ab3a"
+      ],
+      "findingId": "345fee8501a0ae346ba73e2189f7d052d0ddc6aaae08fc407078e358511b690e",
+      "graphDistance": 1,
+      "id": "4501734ce359eaa9426ec067836078d1af41b2611a7693c4e3e52059a409c551",
+      "targetId": "symbol:src/core.ts#core@39:function",
+      "targetPath": "src/core.ts",
+      "targetType": "symbol",
+      "testFileId": "file:src/core.test.ts",
+      "testPath": "src/core.test.ts",
+      "tier": 1
+    },
+    {
+      "basis": "path-convention",
+      "certainty": "inferred",
+      "confidence": 0.7,
+      "findingId": "cd9b2581063a3e1e0ed6af99d78af6fe230841199de50a870b5256d15633459e",
+      "graphDistance": 2,
+      "id": "7541f0a096b16940b1032b79f48bd2722012a0ca9d3a3d4889dd0e4f773cd411",
+      "targetId": "file:src/feature.ts",
+      "targetPath": "src/feature.ts",
+      "targetType": "file",
+      "testFileId": "file:src/feature.test.ts",
+      "testPath": "src/feature.test.ts",
+      "tier": 2
+    },
+    {
+      "basis": "cochange",
+      "certainty": "inferred",
+      "cochangeCount": 3,
+      "confidence": 0.4,
+      "findingId": "cd9b2581063a3e1e0ed6af99d78af6fe230841199de50a870b5256d15633459e",
+      "graphDistance": 2,
+      "id": "77717da2ca8151f6bc42bb6ac615f642b7a5b97fd894069a862220860147d902",
+      "targetId": "file:src/feature.ts",
+      "targetPath": "src/feature.ts",
+      "targetType": "file",
+      "testFileId": "file:tests/cochange.test.ts",
+      "testPath": "tests/cochange.test.ts",
+      "tier": 4
+    },
+    {
+      "basis": "path-convention",
+      "certainty": "inferred",
+      "confidence": 0.7,
+      "findingId": "a31682282bc92cf5ce0edbbb56026ce9367c0bc8bdff4a5b37e9ec5f7d8972d0",
+      "graphDistance": 2,
+      "id": "eb16233e0acb926db754975f881f16287e6e2a6655a1efb6f1a0b4693264c4d5",
+      "targetId": "symbol:src/feature.ts#feature@35:function",
+      "targetPath": "src/feature.ts",
+      "targetType": "symbol",
+      "testFileId": "file:src/feature.test.ts",
+      "testPath": "src/feature.test.ts",
+      "tier": 2
+    },
+    {
+      "basis": "cochange",
+      "certainty": "inferred",
+      "cochangeCount": 3,
+      "confidence": 0.4,
+      "findingId": "a31682282bc92cf5ce0edbbb56026ce9367c0bc8bdff4a5b37e9ec5f7d8972d0",
+      "graphDistance": 2,
+      "id": "f46d7f635c2cab3bcc9941ac9cb38544985b581cda44250d032ca3d1dcbd6cf2",
+      "targetId": "symbol:src/feature.ts#feature@35:function",
+      "targetPath": "src/feature.ts",
+      "targetType": "symbol",
+      "testFileId": "file:tests/cochange.test.ts",
+      "testPath": "tests/cochange.test.ts",
+      "tier": 4
+    },
+    {
+      "basis": "file-import",
+      "certainty": "confirmed",
+      "confidence": 0.95,
+      "evidenceRefs": [
+        "1bc251a1d0adfc674578de18b36da2a417eae0f9f0faa4fad7f67a74adbdda02"
+      ],
+      "findingId": "aece2558d8cb29761e183672485a54184367504a849e224eaea87619ad774e64",
+      "graphDistance": 1,
+      "id": "373890cddf722329fea3334280f5591b12d0e5d5343c024b2dd5604b8c70c0c1",
+      "targetId": "file:src/service.ts",
+      "targetPath": "src/service.ts",
+      "targetType": "file",
+      "testFileId": "file:src/service.test.ts",
+      "testPath": "src/service.test.ts",
+      "tier": 1
+    },
+    {
+      "basis": "symbol-reference",
+      "certainty": "confirmed",
+      "confidence": 0.95,
+      "evidenceRefs": [
+        "05218a50aac8b07a9fa25bd2d19a48719dde77ad10eefebe762f441847ac1302"
+      ],
+      "findingId": "c6bb9cdee035d97d79a6a212b97857297696cf807a77ce79d5d4e8bca1d05b05",
+      "graphDistance": 1,
+      "id": "5d735b715582295c72663548d5710355fb21338fddc7ed1d0e03a63ec30b1c55",
+      "targetId": "symbol:src/service.ts#service@39:function",
+      "targetPath": "src/service.ts",
+      "targetType": "symbol",
+      "testFileId": "file:src/service.test.ts",
+      "testPath": "src/service.test.ts",
+      "tier": 1
+    }
+  ],
+  "riskAssessments": [
+    {
+      "band": "medium",
+      "factors": [
+        {
+          "contribution": 0.252,
+          "evidenceIds": [
+            "29439dc0305aa2f12f0e96cf1cda917831030b7cfe95b9233797d61f50671616"
+          ],
+          "id": "changeSeverity",
+          "normalized": 0.9,
+          "rawValue": 0.9,
+          "weight": 0.28
+        },
+        {
+          "contribution": 0.0388,
+          "evidenceIds": [
+            "4380ec648055b94a633c5f1ada670d36d19299128c64d31d489111364e97d3f0"
+          ],
+          "id": "fanIn",
+          "normalized": 0.1762914343888821,
+          "rawValue": 1,
+          "weight": 0.22
+        },
+        {
+          "contribution": 0.0318,
+          "evidenceIds": [
+            "77ad5a3f0397b98e5bc27652fbc6548d3834191827be2b4704dbfe83a935bf95",
+            "4380ec648055b94a633c5f1ada670d36d19299128c64d31d489111364e97d3f0"
+          ],
+          "id": "transitiveReach",
+          "normalized": 0.17672219709664247,
+          "rawValue": 2,
+          "weight": 0.18
+        },
+        {
+          "contribution": 0.085,
+          "evidenceIds": [
+            "a4a9e7bd585c12f6991b1920ad4a9f79f1feae8ce43722ea6568cfb89b20ab3a"
+          ],
+          "id": "testGap",
+          "normalized": 0.5,
+          "rawValue": 0.5,
+          "weight": 0.17
+        },
+        {
+          "contribution": 0,
+          "evidenceIds": [],
+          "id": "publicSurface",
+          "normalized": 0,
+          "rawValue": 0,
+          "weight": 0.1
+        },
+        {
+          "contribution": 0.0114,
+          "evidenceIds": [],
+          "id": "historicalChurn",
+          "normalized": 0.227670248696953,
+          "rawValue": 1,
+          "weight": 0.05
+        }
+      ],
+      "findingId": "345fee8501a0ae346ba73e2189f7d052d0ddc6aaae08fc407078e358511b690e",
+      "id": "d09a8be18d81e9d6cb53f1a4166c6206fba06f7a3154908cc23095e08b5743e6",
+      "mode": "full",
+      "modelVersion": "risk-model/0.1",
+      "score": 42
+    },
+    {
+      "band": "medium",
+      "factors": [
+        {
+          "contribution": 0.252,
+          "evidenceIds": [
+            "29439dc0305aa2f12f0e96cf1cda917831030b7cfe95b9233797d61f50671616"
+          ],
+          "id": "changeSeverity",
+          "normalized": 0.9,
+          "rawValue": 0.9,
+          "weight": 0.28
+        },
+        {
+          "contribution": 0,
+          "evidenceIds": [],
+          "id": "fanIn",
+          "normalized": 0,
+          "rawValue": 0,
+          "weight": 0.22
+        },
+        {
+          "contribution": 0,
+          "evidenceIds": [],
+          "id": "transitiveReach",
+          "normalized": 0,
+          "rawValue": 0,
+          "weight": 0.18
+        },
+        {
+          "contribution": 0.17,
+          "evidenceIds": [],
+          "id": "testGap",
+          "normalized": 1,
+          "rawValue": 1,
+          "weight": 0.17
+        },
+        {
+          "contribution": 0,
+          "evidenceIds": [],
+          "id": "publicSurface",
+          "normalized": 0,
+          "rawValue": 0,
+          "weight": 0.1
+        },
+        {
+          "contribution": 0.0114,
+          "evidenceIds": [],
+          "id": "historicalChurn",
+          "normalized": 0.227670248696953,
+          "rawValue": 1,
+          "weight": 0.05
+        }
+      ],
+      "findingId": "459232c6591b9cbf7e25525124da880f6c80d1ae72560ab561edb199553b7a7c",
+      "id": "0c4507f2cd8670af24598c83de48f018cfd992eac4eb1c285acb5399b29f621d",
+      "mode": "full",
+      "modelVersion": "risk-model/0.1",
+      "score": 43
+    },
+    {
+      "band": "high",
+      "factors": [
+        {
+          "contribution": 0.252,
+          "evidenceIds": [
+            "29439dc0305aa2f12f0e96cf1cda917831030b7cfe95b9233797d61f50671616"
+          ],
+          "id": "changeSeverity",
+          "normalized": 0.9,
+          "rawValue": 0.9,
+          "weight": 0.28
+        },
+        {
+          "contribution": 0,
+          "evidenceIds": [],
+          "id": "fanIn",
+          "normalized": 0,
+          "rawValue": 0,
+          "weight": 0.22
+        },
+        {
+          "contribution": 0,
+          "evidenceIds": [],
+          "id": "transitiveReach",
+          "normalized": 0,
+          "rawValue": 0,
+          "weight": 0.18
+        },
+        {
+          "contribution": 0.17,
+          "evidenceIds": [],
+          "id": "testGap",
+          "normalized": 1,
+          "rawValue": 1,
+          "weight": 0.17
+        },
+        {
+          "contribution": 0.1,
+          "evidenceIds": [],
+          "id": "publicSurface",
+          "normalized": 1,
+          "rawValue": 1,
+          "weight": 0.1
+        },
+        {
+          "contribution": 0.0114,
+          "evidenceIds": [],
+          "id": "historicalChurn",
+          "normalized": 0.227670248696953,
+          "rawValue": 1,
+          "weight": 0.05
+        }
+      ],
+      "findingId": "6d17dd61d3c338b5eecacc3ffe3236ba913dcc50c43759dd3883b846edb17c84",
+      "id": "df89d01374b3533fffe6d7057d560fef9b0810c66cd12cfdd7ce33bb1ae87f09",
+      "mode": "full",
+      "modelVersion": "risk-model/0.1",
+      "score": 53
+    },
+    {
+      "band": "medium",
+      "factors": [
+        {
+          "contribution": 0.252,
+          "evidenceIds": [
+            "29439dc0305aa2f12f0e96cf1cda917831030b7cfe95b9233797d61f50671616"
+          ],
+          "id": "changeSeverity",
+          "normalized": 0.9,
+          "rawValue": 0.9,
+          "weight": 0.28
+        },
+        {
+          "contribution": 0,
+          "evidenceIds": [],
+          "id": "fanIn",
+          "normalized": 0,
+          "rawValue": 0,
+          "weight": 0.22
+        },
+        {
+          "contribution": 0,
+          "evidenceIds": [],
+          "id": "transitiveReach",
+          "normalized": 0,
+          "rawValue": 0,
+          "weight": 0.18
+        },
+        {
+          "contribution": 0.17,
+          "evidenceIds": [],
+          "id": "testGap",
+          "normalized": 1,
+          "rawValue": 1,
+          "weight": 0.17
+        },
+        {
+          "contribution": 0,
+          "evidenceIds": [],
+          "id": "publicSurface",
+          "normalized": 0,
+          "rawValue": 0,
+          "weight": 0.1
+        },
+        {
+          "contribution": 0.0114,
+          "evidenceIds": [],
+          "id": "historicalChurn",
+          "normalized": 0.227670248696953,
+          "rawValue": 1,
+          "weight": 0.05
+        }
+      ],
+      "findingId": "6fa62bef72ebcf14819299e744b6571fcd6844c9a17680fc38890c546f253c9a",
+      "id": "9a208c29072d5aa5c9ebe2d27c2c8fa333000ad1ea0d0b4008065aeb9d5db1a0",
+      "mode": "full",
+      "modelVersion": "risk-model/0.1",
+      "score": 43
+    },
+    {
+      "band": "medium",
+      "factors": [
+        {
+          "contribution": 0.252,
+          "evidenceIds": [
+            "29439dc0305aa2f12f0e96cf1cda917831030b7cfe95b9233797d61f50671616"
+          ],
+          "id": "changeSeverity",
+          "normalized": 0.9,
+          "rawValue": 0.9,
+          "weight": 0.28
+        },
+        {
+          "contribution": 0.0776,
+          "evidenceIds": [
+            "a4a9e7bd585c12f6991b1920ad4a9f79f1feae8ce43722ea6568cfb89b20ab3a",
+            "b2a5c2a740eb937d50cb67e7b0a70afdf024063540e01051431abe968f2df2d6",
+            "3d22e85379ecafe9b76429a2b7dc65f70d3b84a687a20f551ef8c4348ac4c916"
+          ],
+          "id": "fanIn",
+          "normalized": 0.3525828687777642,
+          "rawValue": 3,
+          "weight": 0.22
+        },
+        {
+          "contribution": 0.0466,
+          "evidenceIds": [
+            "0d8465177f32e6eabb915951ceebcd11350d58d37685f6dc7dda8574feb6aac6",
+            "a4a9e7bd585c12f6991b1920ad4a9f79f1feae8ce43722ea6568cfb89b20ab3a",
+            "b2a5c2a740eb937d50cb67e7b0a70afdf024063540e01051431abe968f2df2d6",
+            "3d22e85379ecafe9b76429a2b7dc65f70d3b84a687a20f551ef8c4348ac4c916"
+          ],
+          "id": "transitiveReach",
+          "normalized": 0.2588933392696758,
+          "rawValue": 4,
+          "weight": 0.18
+        },
+        {
+          "contribution": 0.085,
+          "evidenceIds": [
+            "a4a9e7bd585c12f6991b1920ad4a9f79f1feae8ce43722ea6568cfb89b20ab3a"
+          ],
+          "id": "testGap",
+          "normalized": 0.5,
+          "rawValue": 0.5,
+          "weight": 0.17
+        },
+        {
+          "contribution": 0,
+          "evidenceIds": [],
+          "id": "publicSurface",
+          "normalized": 0,
+          "rawValue": 0,
+          "weight": 0.1
+        },
+        {
+          "contribution": 0.0114,
+          "evidenceIds": [],
+          "id": "historicalChurn",
+          "normalized": 0.227670248696953,
+          "rawValue": 1,
+          "weight": 0.05
+        }
+      ],
+      "findingId": "88c43bd2459beffc5764aae113199d9cccb8ae58b4641fedec72f6fe7904408f",
+      "id": "00797eb49282aecf81e27536d02f40c19f447aa307140260a3e57c82ebe4c888",
+      "mode": "full",
+      "modelVersion": "risk-model/0.1",
+      "score": 47
+    },
+    {
+      "band": "medium",
+      "factors": [
+        {
+          "contribution": 0.252,
+          "evidenceIds": [
+            "29439dc0305aa2f12f0e96cf1cda917831030b7cfe95b9233797d61f50671616"
+          ],
+          "id": "changeSeverity",
+          "normalized": 0.9,
+          "rawValue": 0.9,
+          "weight": 0.28
+        },
+        {
+          "contribution": 0.0388,
+          "evidenceIds": [
+            "77ad5a3f0397b98e5bc27652fbc6548d3834191827be2b4704dbfe83a935bf95"
+          ],
+          "id": "fanIn",
+          "normalized": 0.1762914343888821,
+          "rawValue": 1,
+          "weight": 0.22
+        },
+        {
+          "contribution": 0.0201,
+          "evidenceIds": [
+            "77ad5a3f0397b98e5bc27652fbc6548d3834191827be2b4704dbfe83a935bf95"
+          ],
+          "id": "transitiveReach",
+          "normalized": 0.11149929226479117,
+          "rawValue": 1,
+          "weight": 0.18
+        },
+        {
+          "contribution": 0.085,
+          "evidenceIds": [],
+          "id": "testGap",
+          "normalized": 0.5,
+          "rawValue": 0.5,
+          "weight": 0.17
+        },
+        {
+          "contribution": 0,
+          "evidenceIds": [],
+          "id": "publicSurface",
+          "normalized": 0,
+          "rawValue": 0,
+          "weight": 0.1
+        },
+        {
+          "contribution": 0.0228,
+          "evidenceIds": [],
+          "id": "historicalChurn",
+          "normalized": 0.455340497393906,
+          "rawValue": 3,
+          "weight": 0.05
+        }
+      ],
+      "findingId": "a31682282bc92cf5ce0edbbb56026ce9367c0bc8bdff4a5b37e9ec5f7d8972d0",
+      "id": "c7711536977dafeff7af41213a55241fc14b8073dfa8beb2a8601ce07edeb018",
+      "mode": "full",
+      "modelVersion": "risk-model/0.1",
+      "score": 42
+    },
+    {
+      "band": "medium",
+      "factors": [
+        {
+          "contribution": 0.252,
+          "evidenceIds": [
+            "29439dc0305aa2f12f0e96cf1cda917831030b7cfe95b9233797d61f50671616"
+          ],
+          "id": "changeSeverity",
+          "normalized": 0.9,
+          "rawValue": 0.9,
+          "weight": 0.28
+        },
+        {
+          "contribution": 0.0615,
+          "evidenceIds": [
+            "557c01c44fac0d4ae851238fa9f5bc5b26f777def84031c6f214fbec6b479ead",
+            "1bc251a1d0adfc674578de18b36da2a417eae0f9f0faa4fad7f67a74adbdda02"
+          ],
+          "id": "fanIn",
+          "normalized": 0.27941531270472214,
+          "rawValue": 2,
+          "weight": 0.22
+        },
+        {
+          "contribution": 0.0318,
+          "evidenceIds": [
+            "557c01c44fac0d4ae851238fa9f5bc5b26f777def84031c6f214fbec6b479ead",
+            "1bc251a1d0adfc674578de18b36da2a417eae0f9f0faa4fad7f67a74adbdda02"
+          ],
+          "id": "transitiveReach",
+          "normalized": 0.17672219709664247,
+          "rawValue": 2,
+          "weight": 0.18
+        },
+        {
+          "contribution": 0.085,
+          "evidenceIds": [
+            "1bc251a1d0adfc674578de18b36da2a417eae0f9f0faa4fad7f67a74adbdda02"
+          ],
+          "id": "testGap",
+          "normalized": 0.5,
+          "rawValue": 0.5,
+          "weight": 0.17
+        },
+        {
+          "contribution": 0,
+          "evidenceIds": [],
+          "id": "publicSurface",
+          "normalized": 0,
+          "rawValue": 0,
+          "weight": 0.1
+        },
+        {
+          "contribution": 0.0114,
+          "evidenceIds": [],
+          "id": "historicalChurn",
+          "normalized": 0.227670248696953,
+          "rawValue": 1,
+          "weight": 0.05
+        }
+      ],
+      "findingId": "aece2558d8cb29761e183672485a54184367504a849e224eaea87619ad774e64",
+      "id": "6cd91110e5441984e123dcf1e410eaec52b383ad344df2410fb2661f28b378b0",
+      "mode": "full",
+      "modelVersion": "risk-model/0.1",
+      "score": 44
+    },
+    {
+      "band": "medium",
+      "factors": [
+        {
+          "contribution": 0.28,
+          "evidenceIds": [
+            "c0dad56d758f8bc515dad996551d90c5c46dc9a86e095f4948ee95235f1257b6"
+          ],
+          "id": "changeSeverity",
+          "normalized": 1,
+          "rawValue": 1,
+          "weight": 0.28
+        },
+        {
+          "contribution": 0,
+          "evidenceIds": [],
+          "id": "fanIn",
+          "normalized": 0,
+          "rawValue": 0,
+          "weight": 0.22
+        },
+        {
+          "contribution": 0,
+          "evidenceIds": [],
+          "id": "transitiveReach",
+          "normalized": 0,
+          "rawValue": 0,
+          "weight": 0.18
+        },
+        {
+          "contribution": 0.17,
+          "evidenceIds": [],
+          "id": "testGap",
+          "normalized": 1,
+          "rawValue": 1,
+          "weight": 0.17
+        },
+        {
+          "contribution": 0,
+          "evidenceIds": [],
+          "id": "publicSurface",
+          "normalized": 0,
+          "rawValue": 0,
+          "weight": 0.1
+        },
+        {
+          "contribution": 0.0114,
+          "evidenceIds": [],
+          "id": "historicalChurn",
+          "normalized": 0.227670248696953,
+          "rawValue": 1,
+          "weight": 0.05
+        }
+      ],
+      "findingId": "b83707fa9a243f3dadf6e852be140a9e7e20060d3fe5e1b1878deca1ba17238b",
+      "id": "07a0a8e6f923adced361680656e1bd6ba9079b88250d6822e816b84f1a4864c5",
+      "mode": "full",
+      "modelVersion": "risk-model/0.1",
+      "score": 46
+    },
+    {
+      "band": "medium",
+      "factors": [
+        {
+          "contribution": 0.252,
+          "evidenceIds": [
+            "29439dc0305aa2f12f0e96cf1cda917831030b7cfe95b9233797d61f50671616"
+          ],
+          "id": "changeSeverity",
+          "normalized": 0.9,
+          "rawValue": 0.9,
+          "weight": 0.28
+        },
+        {
+          "contribution": 0.0615,
+          "evidenceIds": [
+            "05218a50aac8b07a9fa25bd2d19a48719dde77ad10eefebe762f441847ac1302",
+            "80f050be659f44d426e155069ca342328610511d03af949274a42c1604ae6628"
+          ],
+          "id": "fanIn",
+          "normalized": 0.27941531270472214,
+          "rawValue": 2,
+          "weight": 0.22
+        },
+        {
+          "contribution": 0.0318,
+          "evidenceIds": [
+            "05218a50aac8b07a9fa25bd2d19a48719dde77ad10eefebe762f441847ac1302",
+            "80f050be659f44d426e155069ca342328610511d03af949274a42c1604ae6628"
+          ],
+          "id": "transitiveReach",
+          "normalized": 0.17672219709664247,
+          "rawValue": 2,
+          "weight": 0.18
+        },
+        {
+          "contribution": 0,
+          "evidenceIds": [
+            "05218a50aac8b07a9fa25bd2d19a48719dde77ad10eefebe762f441847ac1302"
+          ],
+          "id": "testGap",
+          "normalized": 0,
+          "rawValue": 0,
+          "weight": 0.17
+        },
+        {
+          "contribution": 0,
+          "evidenceIds": [],
+          "id": "publicSurface",
+          "normalized": 0,
+          "rawValue": 0,
+          "weight": 0.1
+        },
+        {
+          "contribution": 0.0114,
+          "evidenceIds": [],
+          "id": "historicalChurn",
+          "normalized": 0.227670248696953,
+          "rawValue": 1,
+          "weight": 0.05
+        }
+      ],
+      "findingId": "c6bb9cdee035d97d79a6a212b97857297696cf807a77ce79d5d4e8bca1d05b05",
+      "id": "a12d4ee52d3e107cddc5d8e2663a8dd0573def205ee5b82b2d71bbc0a4f0d900",
+      "mode": "full",
+      "modelVersion": "risk-model/0.1",
+      "score": 36
+    },
+    {
+      "band": "medium",
+      "factors": [
+        {
+          "contribution": 0.252,
+          "evidenceIds": [
+            "29439dc0305aa2f12f0e96cf1cda917831030b7cfe95b9233797d61f50671616"
+          ],
+          "id": "changeSeverity",
+          "normalized": 0.9,
+          "rawValue": 0.9,
+          "weight": 0.28
+        },
+        {
+          "contribution": 0.0615,
+          "evidenceIds": [
+            "0d8465177f32e6eabb915951ceebcd11350d58d37685f6dc7dda8574feb6aac6",
+            "a5945df572ea471f9c7fd9329d95b81e31da86cc1aac0a190f36024b17e9ed87"
+          ],
+          "id": "fanIn",
+          "normalized": 0.27941531270472214,
+          "rawValue": 2,
+          "weight": 0.22
+        },
+        {
+          "contribution": 0.0318,
+          "evidenceIds": [
+            "0d8465177f32e6eabb915951ceebcd11350d58d37685f6dc7dda8574feb6aac6",
+            "a5945df572ea471f9c7fd9329d95b81e31da86cc1aac0a190f36024b17e9ed87"
+          ],
+          "id": "transitiveReach",
+          "normalized": 0.17672219709664247,
+          "rawValue": 2,
+          "weight": 0.18
+        },
+        {
+          "contribution": 0.085,
+          "evidenceIds": [],
+          "id": "testGap",
+          "normalized": 0.5,
+          "rawValue": 0.5,
+          "weight": 0.17
+        },
+        {
+          "contribution": 0,
+          "evidenceIds": [],
+          "id": "publicSurface",
+          "normalized": 0,
+          "rawValue": 0,
+          "weight": 0.1
+        },
+        {
+          "contribution": 0.0228,
+          "evidenceIds": [],
+          "id": "historicalChurn",
+          "normalized": 0.455340497393906,
+          "rawValue": 3,
+          "weight": 0.05
+        }
+      ],
+      "findingId": "cd9b2581063a3e1e0ed6af99d78af6fe230841199de50a870b5256d15633459e",
+      "id": "34da82a66f1a8c706bb7efd853f353af703ff05672620ef92a5069c0fc9fe28a",
+      "mode": "full",
+      "modelVersion": "risk-model/0.1",
+      "score": 45
+    }
+  ],
+  "scan": {
+    "analysisId": "ANALYSIS_ID",
+    "baseOid": "4e4801133ecd010462175d187e85720d42edead8",
+    "baseSnapshotId": "9ceaca62df0f75590d93929ed22ac9c5f4bedeba3a786140fb3bd2b70514e7fc",
+    "comparison": "direct",
+    "coverageStatus": "valid",
+    "effectiveLimits": {
+      "maxBlobBytes": 2097152,
+      "maxFileBytes": 2097152,
+      "maxGaps": 500,
+      "maxRenameCandidates": 8,
+      "maxSymbolMatchesPerHunk": 16
+    },
+    "evidenceCount": 20,
+    "fileChangeCount": 4,
+    "findingCount": 16,
+    "gapCount": 2,
+    "gitVersion": "GIT_VERSION",
+    "headOid": "815dd19b4f1bc2cdff723abac1e0ab741db0f49a",
+    "headSnapshotId": "0f2cb7fc3d885148e0363a79737f701112e487034eb384f67930ce24d940203f",
+    "partial": false,
+    "recommendationCount": 8,
+    "repositoryId": "REPOSITORY_ID",
+    "riskAssessmentCount": 10,
+    "riskModelMode": "full",
+    "riskModelVersion": "risk-model/0.1",
+    "seedCount": 7,
+    "symbolChangeCount": 4,
+    "testGapCount": 9,
+    "visitedNodes": 23
+  },
+  "schemaVersion": "1.1",
+  "testGaps": [
+    {
+      "coverageState": "no-coverage-data",
+      "findingId": "6fa62bef72ebcf14819299e744b6571fcd6844c9a17680fc38890c546f253c9a",
+      "id": "66e544c3e68a6829f8ab9866e06ec10077733b19544493da21400501239b2dd5",
+      "reason": "no-mapping",
+      "targetId": "file:src/app.ts",
+      "targetPath": "src/app.ts",
+      "targetType": "file"
+    },
+    {
+      "coverageState": "no-coverage-data",
+      "findingId": "459232c6591b9cbf7e25525124da880f6c80d1ae72560ab561edb199553b7a7c",
+      "id": "cbddc2510df1e40f7e32ecc89b7d19cc9808350d40f7ac91b3a9002bc829b4aa",
+      "reason": "no-mapping",
+      "targetId": "symbol:src/app.ts#value@94:variable",
+      "targetPath": "src/app.ts",
+      "targetType": "symbol"
+    },
+    {
+      "coverageState": "observed-covered",
+      "findingId": "88c43bd2459beffc5764aae113199d9cccb8ae58b4641fedec72f6fe7904408f",
+      "id": "56737c1737312a47a4ce5bace88937b3ca5c238356744c4c6da71d3201a95ee7",
+      "reason": "weak-mapping-only",
+      "targetId": "file:src/core.ts",
+      "targetPath": "src/core.ts",
+      "targetType": "file"
+    },
+    {
+      "coverageState": "observed-covered",
+      "findingId": "345fee8501a0ae346ba73e2189f7d052d0ddc6aaae08fc407078e358511b690e",
+      "id": "6e86bbd8d2a0c310a752f0e946dee5bee2d8798f230d6d53105076a6cca7b738",
+      "reason": "weak-mapping-only",
+      "targetId": "symbol:src/core.ts#core@39:function",
+      "targetPath": "src/core.ts",
+      "targetType": "symbol"
+    },
+    {
+      "coverageState": "no-coverage-data",
+      "findingId": "cd9b2581063a3e1e0ed6af99d78af6fe230841199de50a870b5256d15633459e",
+      "id": "4201d07708f8bf673ca1107293bf03874e037f3dcb51a561b83607db0155a42c",
+      "reason": "weak-mapping-only",
+      "targetId": "file:src/feature.ts",
+      "targetPath": "src/feature.ts",
+      "targetType": "file"
+    },
+    {
+      "coverageState": "no-coverage-data",
+      "findingId": "a31682282bc92cf5ce0edbbb56026ce9367c0bc8bdff4a5b37e9ec5f7d8972d0",
+      "id": "4ec9d7ad5bc49e1a47752ff1ff92ab1566c2b3d3d744fa809c09ef6cc54dcd1f",
+      "reason": "weak-mapping-only",
+      "targetId": "symbol:src/feature.ts#feature@35:function",
+      "targetPath": "src/feature.ts",
+      "targetType": "symbol"
+    },
+    {
+      "coverageState": "no-coverage-data",
+      "findingId": "6d17dd61d3c338b5eecacc3ffe3236ba913dcc50c43759dd3883b846edb17c84",
+      "id": "1664b213d36f76ae27f6e6de7da37ae971f7e7457471d99e59aa99a2f1ad0407",
+      "reason": "no-mapping",
+      "targetId": "file:src/index.ts",
+      "targetPath": "src/index.ts",
+      "targetType": "file"
+    },
+    {
+      "coverageState": "no-coverage-data",
+      "findingId": "b83707fa9a243f3dadf6e852be140a9e7e20060d3fe5e1b1878deca1ba17238b",
+      "id": "02ff12eada8009eb25e13fd3c37b5157bb08e6df6908afcf2c5e28fcbe969f53",
+      "reason": "no-mapping",
+      "targetId": "file:src/legacy-user.ts",
+      "targetPath": "src/legacy-user.ts",
+      "targetType": "file"
+    },
+    {
+      "coverageState": "observed-uncovered",
+      "findingId": "aece2558d8cb29761e183672485a54184367504a849e224eaea87619ad774e64",
+      "id": "7ed4f8f36a63f7dfee9793c6418bef268c1b1fc5f4908e176c04755edd501db9",
+      "reason": "weak-mapping-only",
+      "targetId": "file:src/service.ts",
+      "targetPath": "src/service.ts",
+      "targetType": "file"
+    }
+  ],
+  "testInventory": [
+    {
+      "declarations": [
+        "core",
+        "loads"
+      ],
+      "detectionReasons": [
+        "path:test-suffix",
+        "import:@jest/globals+call:describe",
+        "import:@jest/globals+call:it"
+      ],
+      "fileId": "file:src/core.test.ts",
+      "framework": "jest",
+      "path": "src/core.test.ts",
+      "rawPath": {
+        "display": "src/core.test.ts",
+        "rawBase64": "c3JjL2NvcmUudGVzdC50cw==",
+        "rawDigest": "0e3eae2263601d04586af990c8eb74cbac8d976eca161f2ca646c3258dc5027e"
+      }
+    },
+    {
+      "declarations": [],
+      "detectionReasons": [
+        "path:test-suffix"
+      ],
+      "fileId": "file:src/feature.test.ts",
+      "framework": "unknown",
+      "path": "src/feature.test.ts",
+      "rawPath": {
+        "display": "src/feature.test.ts",
+        "rawBase64": "c3JjL2ZlYXR1cmUudGVzdC50cw==",
+        "rawDigest": "1bcc47ba6a97fc121f33e1c02e24d2ead51d9dd03a2d9d226ec7a1d80884c31b"
+      }
+    },
+    {
+      "declarations": [
+        "service",
+        "adds utils"
+      ],
+      "detectionReasons": [
+        "path:test-suffix",
+        "import:vitest+call:describe",
+        "import:vitest+call:it"
+      ],
+      "fileId": "file:src/service.test.ts",
+      "framework": "vitest",
+      "path": "src/service.test.ts",
+      "rawPath": {
+        "display": "src/service.test.ts",
+        "rawBase64": "c3JjL3NlcnZpY2UudGVzdC50cw==",
+        "rawDigest": "293b14acbb4dab4cb88a3650a1f7e4355767277be3e297a6d28552e5357416c4"
+      }
+    },
+    {
+      "declarations": [],
+      "detectionReasons": [
+        "path:test-suffix"
+      ],
+      "fileId": "file:src/unrelated.test.ts",
+      "framework": "unknown",
+      "path": "src/unrelated.test.ts",
+      "rawPath": {
+        "display": "src/unrelated.test.ts",
+        "rawBase64": "c3JjL3VucmVsYXRlZC50ZXN0LnRz",
+        "rawDigest": "9b9467022f9e8b32b5b462a48ac3790a7658232153f5698909ae36c90896ab41"
+      }
+    },
+    {
+      "declarations": [],
+      "detectionReasons": [
+        "path:test-suffix",
+        "path:test-directory"
+      ],
+      "fileId": "file:tests/cochange.test.ts",
+      "framework": "unknown",
+      "path": "tests/cochange.test.ts",
+      "rawPath": {
+        "display": "tests/cochange.test.ts",
+        "rawBase64": "dGVzdHMvY29jaGFuZ2UudGVzdC50cw==",
+        "rawDigest": "b6f1d8569d39948fcbeb9da0729fb91127ce61cb03d714b98eaadbc9fe99a6fc"
+      }
+    }
+  ],
+  "tool": {
+    "name": "changeimpact",
+    "phase": "impact-analysis",
+    "version": "0.1.0"
+  }
+}

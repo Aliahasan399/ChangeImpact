@@ -20,6 +20,10 @@ Host: Windows x64, Node v26.5.0 (local; CI uses Node 24), Git 2.55.0.windows.3.
 Phase 3 acceptance targets: 1k files < 60 s (met: 8.02 s); 5k measured
 and recorded (20.84 s; PRD target ≤ 180 s).
 
+Phase 4 re-measure (same host/methodology, now including test discovery,
+bounded history, coverage-free mapping, and risk computation):
+1,000 files 17.18 s; 5,000 files 41.23 s — both still within targets.
+
 Notes:
 
 - Before batched blob retrieval (M3-4), the same 200-file run took

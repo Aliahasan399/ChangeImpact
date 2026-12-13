@@ -1,0 +1,60 @@
+{
+  "description": "Hand-authored ground truth for Fixture Repo E (Phase 4). Written from the fixture design before running the implementation; the test asserts these expectations independently of generated goldens.",
+  "discovery": [
+    { "path": "src/service.test.ts", "framework": "vitest" },
+    { "path": "src/core.test.ts", "framework": "jest" },
+    { "path": "src/feature.test.ts", "framework": "unknown" },
+    { "path": "src/unrelated.test.ts", "framework": "unknown" },
+    { "path": "tests/cochange.test.ts", "framework": "unknown" }
+  ],
+  "notDiscovered": ["src/plain.ts (local test()/describe() helpers with no framework import — bare names are never framework evidence)"],
+  "tier1Symbol": [
+    {
+      "testPath": "src/service.test.ts",
+      "targetPath": "src/service.ts",
+      "note": "vitest test calls service() — symbol-reference edge; strong mapping for the service symbol finding"
+    }
+  ],
+  "tier1File": [
+    {
+      "testPath": "src/core.test.ts",
+      "targetPath": "src/core.ts",
+      "note": "jest import of core without any symbol reference; file-level only, weak"
+    }
+  ],
+  "tier2": [
+    {
+      "testPath": "src/feature.test.ts",
+      "targetPath": "src/feature.ts",
+      "note": "src/feature.test.ts sits beside src/feature.ts; its unrelated import does not create a Tier 1 mapping to feature"
+    }
+  ],
+  "tier4": [
+    {
+      "testPath": "tests/cochange.test.ts",
+      "targetPath": "src/feature.ts",
+      "note": "co-changed in c1, c2, c3 history commits; no static import and no path convention to feature"
+    }
+  ],
+  "negativeControls": [
+    "src/unrelated.test.ts must never be recommended for util/core/service/feature findings",
+    "src/feature.test.ts must not produce a Tier 1 mapping to src/unrelated.ts findings (unrelated has no dependents, hence no findings at all)",
+    "tests/cochange.test.ts must not appear as Tier 1 or Tier 2 for any target"
+  ],
+  "seedSeverities": {
+    "utilSignatureExported": 0.9,
+    "legacyDeletedExportedViaFileSeed": 1.0,
+    "unrelatedBodyExported": 0.5
+  },
+  "coverageExpectations": {
+    "src/core.ts": "all statements covered (fraction 1)",
+    "src/service.ts": "no statements covered (fraction 0)",
+    "src/lib/util.ts": "partial (some statements covered)"
+  },
+  "workedRiskExample": {
+    "finding": "symbol src/service.ts (direct dependent of changed util signature)",
+    "changeSeverity": 0.9,
+    "testGap": 0,
+    "note": "Tier 1 symbol-strong via src/service.test.ts; severity anchored at the util seed (signature-changed exported = 0.9). Full-model score is asserted in the test by independent recomputation from raw factor counts, not copied from implementation output."
+  }
+}
