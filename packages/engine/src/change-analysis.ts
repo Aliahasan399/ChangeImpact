@@ -53,6 +53,7 @@ import {
   type GitConfigInput,
   type ImpactResult,
   type RawPath,
+  type RiskAssessment,
   type ScanConfig,
   type ScanConfigInput,
   type Snapshot,
@@ -96,6 +97,7 @@ import {
   parseCoverage,
   type CoverageInput,
 } from "./coverage.js";
+import { computeRiskAssessments } from "./risk.js";
 import { TOOL_VERSION } from "@changeimpact/report";
 
 export interface RunChangeAnalysisOptions {
@@ -160,6 +162,8 @@ export interface RunChangeAnalysisResult {
   readonly testIntelligence: TestIntelligenceResult;
   /** Normalized supplied-coverage observations (`not-provided` when absent). */
   readonly coverage: CoverageResult;
+  /** Provisional per-finding risk assessments (`risk-model/0.1`, ADR-031). */
+  readonly riskAssessments: RiskAssessment[];
 }
 
 /** `change-report@1.0` schema version (ADR-028), hashed into analysisId. */
@@ -631,6 +635,21 @@ export async function runChangeAnalysis(
       : {}),
   });
 
+  // Phase 4 risk (P4-3): one provisional assessment per eligible finding.
+  const riskAssessments = computeRiskAssessments({
+    baseArtifacts,
+    headArtifacts,
+    changeSet,
+    symbolChanges: mapping.symbolChanges,
+    findings: impact.findings,
+    testIntelligence,
+    coverage,
+    history,
+    ...(options.impactOptions?.maxTraversalNodes !== undefined
+      ? { options: { maxTraversalNodes: options.impactOptions.maxTraversalNodes } }
+      : {}),
+  });
+
   // Phase 4 inputs digest (ADR-031 R4/R11): content-affecting Phase 4
   // inputs are hashed into analysisId (v3); hard-failure caps are excluded.
   const phase4Digest = canonicalHash("changeimpact.phase4.v1", [
@@ -688,5 +707,6 @@ export async function runChangeAnalysis(
     impact,
     testIntelligence,
     coverage,
+    riskAssessments,
   };
 }

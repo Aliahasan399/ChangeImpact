@@ -280,6 +280,10 @@ export function testRecommendationId(
   ]);
 }
 
+export function riskAssessmentId(findingId: string, modelVersion: string): string {
+  return canonicalHash("changeimpact.risk-assessment.v1", [findingId, modelVersion]);
+}
+
 export function testGapId(findingId: string, reason: string): string {
   return canonicalHash("changeimpact.test-gap.v1", [findingId, reason]);
 }
