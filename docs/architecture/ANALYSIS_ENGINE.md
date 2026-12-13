@@ -500,6 +500,8 @@ Gap codes (initial):
 | `edge-limit` | graph edge budget hit |
 | `gap-limit` | additional gaps were omitted after the gap cap |
 | `traversal-truncated` | depth/node impact limit hit (Phase 3) |
+| `history-unavailable` | bounded Git history could not be read; Tier 4/churn unavailable (Phase 4) |
+| `history-shallow` | repository history is shallow; window truncated at the boundary (Phase 4) |
 | `git-error` | Git command failed (Phase 2) |
 | `dirty-worktree` | analyzed working tree, not a commit (Phase 2) |
 

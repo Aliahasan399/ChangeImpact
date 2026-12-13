@@ -112,6 +112,64 @@ describe("detectTestFiles", () => {
     expect(result[0]?.detectionReasons).not.toContain("path:test-suffix");
   });
 
+  it("detects modifier chains, each-call forms, and tagged templates", () => {
+    const result = detectTestFiles(
+      manifest({
+        "a.test.ts":
+          "import { test, describe } from \"vitest\";\n" +
+          "test.only(\"only case\", () => {});\n" +
+          "test.skip(\"skipped\", () => {});\n" +
+          "describe.parallel(\"par\", () => {});\n",
+        "b.test.ts":
+          "import { test } from \"vitest\";\n" +
+          "test.each([[1], [2]])(\"each case\", () => {});\n" +
+          "test.each`tagged case`;\n",
+        "c.test.ts":
+          "import { it } from \"jest\";\n" +
+          "it.concurrent(\"conc\", () => {});\n",
+      }),
+    );
+    const byPath = new Map(result.map((r) => [r.path, r]));
+    expect(byPath.get("a.test.ts")?.framework).toBe("vitest");
+    expect(byPath.get("a.test.ts")?.declarations).toEqual(["only case", "skipped", "par"]);
+    expect(byPath.get("b.test.ts")?.declarations).toEqual(["each case", "tagged case"]);
+    expect(byPath.get("c.test.ts")?.detectionReasons).toContain("import:jest+call:it");
+  });
+
+  it("detects CJS require bindings (destructured, direct, and member)", () => {
+    const result = detectTestFiles(
+      manifest({
+        "a.cjs":
+          "const { test, describe } = require(\"node:test\");\n" +
+          "describe(\"suite\", () => { test(\"case\", () => {}); });\n",
+        "b.cjs":
+          "const { describe } = require(\"mocha\");\n" +
+          "describe(\"mocha suite\", () => {});\n",
+        "c.cjs":
+          "const { test } = require(\"@playwright/test\");\n" +
+          "test(\"pw\", async () => {});\n",
+        "d.cjs":
+          "const describe = require(\"mocha\").describe;\n" +
+          "describe(\"member suite\", () => {});\n",
+      }),
+    );
+    const byPath = new Map(result.map((r) => [r.path, r]));
+    expect(byPath.get("a.cjs")?.framework).toBe("node-test");
+    expect(byPath.get("b.cjs")?.framework).toBe("mocha");
+    expect(byPath.get("c.cjs")?.framework).toBe("playwright");
+    expect(byPath.get("d.cjs")?.framework).toBe("mocha");
+  });
+
+  it("matches scanner case-insensitive test directories", () => {
+    const result = detectTestFiles(
+      manifest({
+        "src/Tests/Widget.ts": "export const w = 1;\n",
+        "src/__TESTS__/thing.ts": "export const t = 1;\n",
+      }),
+    );
+    expect(result.map((r) => r.path)).toEqual(["src/Tests/Widget.ts", "src/__TESTS__/thing.ts"]);
+  });
+
   it("is deterministic and sorted by path", () => {
     const files = {
       "z.test.ts": "import { it } from \"jest\";\nit(\"z\", () => {});\n",

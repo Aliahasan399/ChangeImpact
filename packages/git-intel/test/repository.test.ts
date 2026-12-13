@@ -324,6 +324,53 @@ describe.skipIf(!available)("Git repository and snapshot resolution", () => {
     expect(shallowHistory.commits.map((c) => c.oid)).toEqual([commit3]);
   });
 
+  it("never spawns a repo-configured GPG program while reading history", async () => {
+    const root = await fixture({ files: { "a.txt": "hello\n" } });
+    const config = resolveGitConfig();
+    const repository = await GitRepository.open(root);
+    const baseCommit = await repository.resolveCommit("HEAD");
+    const tree = await repository.resolveTree(baseCommit);
+    const rawCommit =
+      `tree ${tree}\n` +
+      `author Fixture <fixture@example.com> 1704067200 +0000\n` +
+      `committer Fixture <fixture@example.com> 1704067200 +0000\n` +
+      `gpgsig -----BEGIN PGP SIGNATURE-----\n` +
+      ` fake-signature\n` +
+      ` -----END PGP SIGNATURE-----\n` +
+      `\nsigned\n`;
+    const signedOid = (await gitWithInput(root, ["hash-object", "-t", "commit", "-w", "--stdin"], rawCommit)).trim();
+    await git(root, ["update-ref", "HEAD", signedOid]);
+    await git(root, ["config", "log.showSignature", "true"]);
+    await git(root, ["config", "gpg.program", "E:/nonexistent/changeimpact-evil-gpg-xyz"]);
+
+    const history = await repository.readCommitHistory(signedOid, config, 10);
+    expect(history.commits.map((c) => c.oid)).toEqual([signedOid]);
+    // Root commit (no parent in the crafted object): full-tree diff.
+    expect(history.commits[0]?.paths.map((p) => p.display)).toEqual(["a.txt"]);
+  });
+
+  it("reads merge-commit history with empty merge path lists", async () => {
+    const root = await fixture({ files: { "a.txt": "one\n" } });
+    const config = resolveGitConfig();
+    await git(root, ["checkout", "-qb", "feature"]);
+    await writeFile(path.join(root, "b.txt"), "two\n", "utf8");
+    await git(root, ["add", "-A"]);
+    await git(root, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "-qm", "feature"]);
+    await git(root, ["checkout", "-q", "-"]);
+    await writeFile(path.join(root, "c.txt"), "three\n", "utf8");
+    await git(root, ["add", "-A"]);
+    await git(root, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "-qm", "main"])
+    await git(root, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "merge", "-q", "--no-ff", "-m", "merge feature", "feature"]);
+
+    const repository = await GitRepository.open(root);
+    const head = await repository.resolveCommit("HEAD");
+    const history = await repository.readCommitHistory(head, config, 10);
+    expect(history.commits).toHaveLength(4);
+    expect(history.commits[0]?.paths).toEqual([]);
+    const allPaths = history.commits.flatMap((c) => c.paths.map((p) => p.display)).sort();
+    expect(allPaths).toEqual(["a.txt", "b.txt", "c.txt"]);
+  });
+
   it("exposes submodule and unsupported tree modes without leaking content", async () => {
     const root = await fixture({ files: { "a.txt": "hello\n" } });
     const repository = await GitRepository.open(root);

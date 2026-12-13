@@ -345,6 +345,101 @@ describe("computeTestIntelligence", () => {
     ]);
   });
 
+  it("treats inferred symbol-level Tier 1 as weak, unknown as no mapping", () => {
+    const util = symbol("src/util.ts", "util");
+    const testSym = symbol("src/util.test.ts", "testValue");
+    const inferredEdge: DependencyEdge = {
+      ...edge("e-inf", testSym.id, util.id),
+      certainty: "inferred",
+      confidence: 0.5,
+    };
+    const man = manifest({
+      "src/util.ts": UTIL,
+      "src/util.test.ts": "export const testValue = 1;\n",
+    });
+    const inferredResult = computeTestIntelligence({
+      artifacts: artifacts(
+        [file("src/util.ts"), file("src/util.test.ts", true)],
+        [util, testSym],
+        [inferredEdge],
+      ),
+      manifest: man,
+      findings: [finding()],
+      history: historyOf([]),
+    });
+    expect(inferredResult.recommendations).toEqual([
+      expect.objectContaining({ tier: 1, basis: "symbol-reference", certainty: "inferred" }),
+    ]);
+    expect(inferredResult.testGaps).toEqual([
+      expect.objectContaining({ reason: "weak-mapping-only" }),
+    ]);
+
+    const unknownEdge: DependencyEdge = {
+      ...edge("e-unk", testSym.id, util.id),
+      certainty: "unknown",
+      confidence: 0,
+      resolved: false,
+    };
+    const unknownResult = computeTestIntelligence({
+      artifacts: artifacts(
+        [file("src/util.ts"), file("src/util.test.ts", true)],
+        [util, testSym],
+        [unknownEdge],
+      ),
+      manifest: man,
+      findings: [finding()],
+      history: historyOf([]),
+    });
+    // Unknown Tier 1 edge is ignored entirely; the Tier 2 path
+    // convention for the same test file still applies (weak).
+    expect(unknownResult.recommendations).toEqual([
+      expect.objectContaining({ tier: 2, basis: "path-convention" }),
+    ]);
+    expect(unknownResult.testGaps).toEqual([
+      expect.objectContaining({ reason: "weak-mapping-only" }),
+    ]);
+  });
+
+  it("excludes the shallow boundary commit from co-change counting", () => {
+    const mid = symbol("src/mid.ts", "mid");
+    const arts = artifacts(
+      [file("src/mid.ts"), file("tests/cochange.test.ts", true)],
+      [mid],
+      [],
+    );
+    const man = manifest({
+      "src/mid.ts": "export function mid(): void {}\n",
+      "tests/cochange.test.ts": "export const marker = 1;\n",
+    });
+    const target = finding({
+      id: "finding-mid",
+      targetType: "file",
+      targetId: "file:src/mid.ts",
+      targetPath: "src/mid.ts",
+      classification: "transitive",
+      depth: 2,
+    });
+    // Two co-changes but the oldest is the shallow boundary (fabricated
+    // full-tree diff) → effective count 1 → no Tier 4.
+    const history: CommitHistory = {
+      shallow: true,
+      commits: historyOf([
+        ["src/mid.ts", "tests/cochange.test.ts"],
+        ["src/mid.ts", "tests/cochange.test.ts", "src/everything.ts"],
+      ]).commits,
+    };
+    const result = computeTestIntelligence({
+      artifacts: arts,
+      manifest: man,
+      findings: [target],
+      history,
+    });
+    expect(result.recommendations).toEqual([]);
+    expect(result.gaps).toEqual([
+      expect.objectContaining({ code: "history-shallow" }),
+    ]);
+  });
+
   it("is deterministic under edge/file permutation", () => {
     const util = symbol("src/util.ts", "util");
     const testSym = symbol("src/util.test.ts", "testValue");

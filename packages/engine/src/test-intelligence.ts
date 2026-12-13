@@ -26,6 +26,7 @@ import {
   type AnalysisArtifacts,
   type AnalysisGap,
   type CommitHistory,
+  type DependencyEdge,
   type ImpactFinding,
   type ScanManifest,
   type Snapshot,
@@ -35,6 +36,7 @@ import {
   type TestRecommendation,
 } from "@changeimpact/core";
 import { detectTestFiles } from "@changeimpact/analyzer-ts";
+import { buildEvidenceForEdges } from "./impact.js";
 
 export interface TestIntelligenceOptions {
   /** Per-finding recommendation cap (default 20, deterministic truncation). */
@@ -67,6 +69,23 @@ export function discoverTests(
   snapshot?: Snapshot,
 ): TestFileInfo[] {
   const detected = detectTestFiles(manifest);
+  const seen = new Set(detected.map((d) => d.path));
+  // Union with scanner classification: files repo-intel marked as tests
+  // (case-insensitive conventions) are candidates even if analyzer
+  // path regexes missed them (ADR-031 R11 parity).
+  for (const file of manifest.files) {
+    if (file.isTest && !seen.has(file.path)) {
+      detected.push({
+        fileId: `file:${file.path}`,
+        path: file.path,
+        framework: "unknown",
+        detectionReasons: ["path:scanner-is-test"],
+        declarations: [],
+      });
+      seen.add(file.path);
+    }
+  }
+  detected.sort((a, b) => compareCodeUnits(a.path, b.path));
   if (snapshot === undefined) return detected;
   const rawByDisplay = new Map(snapshot.tree.map((e) => [e.path.display, e.path] as const));
   return detected.map((info) => {
@@ -75,10 +94,21 @@ export function discoverTests(
   });
 }
 
+/**
+ * Commits countable for co-change/churn: on shallow history the oldest
+ * (boundary) commit diffs against the empty tree, fabricating counts for
+ * every path — it is excluded (ADR-031 R11).
+ */
+function countableCommits(history: CommitHistory): CommitHistory["commits"] {
+  return history.shallow && history.commits.length > 0
+    ? history.commits.slice(0, -1)
+    : history.commits;
+}
+
 /** Per-path commit counts over a bounded history window (churn input, P4-3). */
 export function computePathChurn(history: CommitHistory): Map<string, number> {
   const counts = new Map<string, number>();
-  for (const commit of history.commits) {
+  for (const commit of countableCommits(history)) {
     for (const path of commit.paths) {
       counts.set(path.display, (counts.get(path.display) ?? 0) + 1);
     }
@@ -91,7 +121,7 @@ function cochangeCounts(
   testPaths: ReadonlySet<string>,
 ): Map<string, Map<string, number>> {
   const bySource = new Map<string, Map<string, number>>();
-  for (const commit of history.commits) {
+  for (const commit of countableCommits(history)) {
     const displays = [...new Set(commit.paths.map((p) => p.display))];
     const testsHere = displays.filter((d) => testPaths.has(d));
     if (testsHere.length === 0) continue;
@@ -132,8 +162,7 @@ export function tier2CandidatePaths(targetPath: string): string[] {
     join("tests", relParts.dir, `${relParts.stem}.test${relParts.ext}`),
     join("test", relParts.dir, `${relParts.stem}.spec${relParts.ext}`),
     join("tests", relParts.dir, `${relParts.stem}.spec${relParts.ext}`),
-    join("test", `${stem}.test${ext}`),
-    join("tests", `${stem}.test${ext}`),
+    join("__tests__", relParts.dir, `${relParts.stem}.test${relParts.ext}`),
   ];
   return [...new Set(candidates)].filter((c) => c !== targetPath).sort(compareCodeUnits);
 }
@@ -144,10 +173,12 @@ interface Candidate {
   testFileId: string;
   testPath: string;
   tier: 1 | 2 | 4;
-  basis: string;
+  basis: TestRecommendation["basis"];
   certainty: TestRecommendation["certainty"];
   confidence: number;
+  edgeId: string;
   evidenceRefs: string[];
+  evidenceEdges: DependencyEdge[];
   cochangeCount?: number;
 }
 
@@ -162,7 +193,7 @@ export function computeTestIntelligence(input: {
   readonly manifest: ScanManifest;
   readonly snapshot?: Snapshot;
   readonly findings: readonly ImpactFinding[];
-  readonly history?: CommitHistory;
+  readonly history?: CommitHistory | undefined;
   readonly options?: TestIntelligenceOptions;
 }): TestIntelligenceResult {
   const resolved = resolveOptions(input.options);
@@ -173,9 +204,7 @@ export function computeTestIntelligence(input: {
   const gaps: AnalysisGap[] = [];
 
   let cochange: Map<string, Map<string, number>> | undefined;
-  if (input.history === undefined) {
-    gaps.push({ code: "history-unavailable", detail: "cochange-unavailable", count: 1 });
-  } else {
+  if (input.history !== undefined) {
     cochange = cochangeCounts(input.history, testPaths);
     if (input.history.shallow) {
       gaps.push({ code: "history-shallow", detail: "shallow-window", count: 1 });
@@ -191,6 +220,7 @@ export function computeTestIntelligence(input: {
 
   const recommendations: TestRecommendation[] = [];
   const testGaps: TestGapFinding[] = [];
+  const keptEvidenceEdges: DependencyEdge[] = [];
   let droppedByCap = 0;
 
   const eligible = input.findings.filter(
@@ -199,6 +229,9 @@ export function computeTestIntelligence(input: {
       f.classification !== "test-only" &&
       f.classification !== "unknown",
   );
+  if (input.history === undefined && eligible.length > 0) {
+    gaps.push({ code: "history-unavailable", detail: "cochange-unavailable", count: 1 });
+  }
 
   for (const finding of eligible) {
     const targetFileId =
@@ -217,10 +250,27 @@ export function computeTestIntelligence(input: {
       const b = candidateRank(existing);
       if (a[0] < b[0] || (a[0] === b[0] && a[1] < b[1])) {
         candidates.set(candidate.testFileId, candidate);
+      } else if (a[0] === b[0] && a[1] === b[1]) {
+        // Equal rank: merge evidence deterministically (winner by
+        // confidence, then smallest edge id) regardless of edge order.
+        const mergedRefs = [...new Set([...existing.evidenceRefs, ...candidate.evidenceRefs])].sort(compareCodeUnits);
+        const mergedEdges = [...existing.evidenceEdges, ...candidate.evidenceEdges.filter((e) => !existing.evidenceEdges.some((x) => x.id === e.id))];
+        const winner =
+          candidate.confidence > existing.confidence ||
+          (candidate.confidence === existing.confidence && candidate.edgeId < existing.edgeId)
+            ? candidate
+            : existing;
+        candidates.set(candidate.testFileId, {
+          ...winner,
+          evidenceRefs: mergedRefs,
+          evidenceEdges: mergedEdges,
+        });
       }
     };
 
     for (const edge of artifacts.edges) {
+      // Unknown/unresolved edges never support a Tier 1 mapping (R9/R11).
+      if (!edge.resolved || edge.certainty === "unknown") continue;
       if (!isTestNode(edge.fromId)) continue;
       const testFile = testFileById.get(
         symbolById.get(edge.fromId)?.fileId ?? edge.fromId,
@@ -234,7 +284,9 @@ export function computeTestIntelligence(input: {
           basis: "symbol-reference",
           certainty: edge.certainty,
           confidence: edge.confidence,
+          edgeId: edge.id,
           evidenceRefs: [evidenceId(edge.id)],
+          evidenceEdges: [edge],
         });
       } else if (
         targetFileId !== undefined &&
@@ -249,7 +301,9 @@ export function computeTestIntelligence(input: {
           basis: "file-import",
           certainty: edge.certainty,
           confidence: edge.confidence,
+          edgeId: edge.id,
           evidenceRefs: [evidenceId(edge.id)],
+          evidenceEdges: [edge],
         });
       }
     }
@@ -264,7 +318,9 @@ export function computeTestIntelligence(input: {
         basis: "path-convention",
         certainty: "inferred",
         confidence: 0.7,
+        edgeId: "",
         evidenceRefs: [],
+        evidenceEdges: [],
       });
     }
 
@@ -282,7 +338,9 @@ export function computeTestIntelligence(input: {
             basis: "cochange",
             certainty: "inferred",
             confidence: 0.4,
+            edgeId: "",
             evidenceRefs: [],
+            evidenceEdges: [],
             cochangeCount: count,
           });
         }
@@ -299,7 +357,16 @@ export function computeTestIntelligence(input: {
 
     let hasStrong = false;
     for (const candidate of kept) {
-      if (candidate.tier === 1 && candidate.basis === "symbol-reference") hasStrong = true;
+      // Strong (R9/R11): symbol-level Tier 1 with confirmed/probable
+      // certainty. Inferred symbol-level Tier 1 stays weak.
+      if (
+        candidate.tier === 1 &&
+        candidate.basis === "symbol-reference" &&
+        (candidate.certainty === "confirmed" || candidate.certainty === "probable")
+      ) {
+        hasStrong = true;
+      }
+      keptEvidenceEdges.push(...candidate.evidenceEdges);
       recommendations.push({
         id: testRecommendationId(finding.id, candidate.testFileId, candidate.tier, candidate.basis),
         findingId: finding.id,
@@ -357,5 +424,11 @@ export function computeTestIntelligence(input: {
       compareCodeUnits(a.detail, b.detail),
   );
 
-  return { testFiles, recommendations, testGaps, gaps };
+  return {
+    testFiles,
+    recommendations,
+    testGaps,
+    evidence: buildEvidenceForEdges(keptEvidenceEdges, artifacts),
+    gaps,
+  };
 }

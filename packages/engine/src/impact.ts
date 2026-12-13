@@ -258,6 +258,21 @@ const EDGE_EVIDENCE_KIND: Record<DependencyEdge["kind"], EvidenceKind> = {
   "package-dep": "package-dependency",
 };
 
+/** Evidence records for a set of edges (deduped by evidence id, sorted). */
+export function buildEvidenceForEdges(
+  edges: readonly DependencyEdge[],
+  artifacts: AnalysisArtifacts,
+): Evidence[] {
+  const nodes = buildNodeMap(artifacts);
+  const byId = new Map<string, Evidence>();
+  for (const edge of edges) {
+    if (!nodes.has(edge.fromId) || !nodes.has(edge.toId)) continue;
+    const evidence = toEvidence(edge, nodes);
+    byId.set(evidence.id, evidence);
+  }
+  return [...byId.values()].sort((a, b) => compareCodeUnits(a.id, b.id));
+}
+
 function toEvidence(edge: DependencyEdge, nodes: ReadonlyMap<string, NodeInfo>): Evidence {
   const from = nodes.get(edge.fromId) as NodeInfo;
   return {

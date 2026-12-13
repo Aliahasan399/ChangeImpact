@@ -27,6 +27,8 @@ export const GLOBAL_GIT_CONFIG = [
   "pager.diff=false",
   "core.fsmonitor=false",
   "diff.external=",
+  // `git log` must never spawn a repo-configured signature verifier (C1).
+  "log.showSignature=false",
 ] as const;
 
 export const GLOBAL_GIT_FLAGS = ["--no-pager", "--no-optional-locks"] as const;
@@ -324,12 +326,18 @@ export function revParseShallowArgs(): string[] {
  * `-n` bound, pinned head OID, trailing `--`.
  */
 export function logHistoryArgs(maxCommits: number, headOid: string): string[] {
+  if (!Number.isSafeInteger(maxCommits) || maxCommits < 1 || maxCommits > 1000) {
+    throw new ChangeImpactError("E_USAGE", "Invalid maxCommits bound for commit history.");
+  }
   return [
     "log",
     "--format=%x1e%H",
     "--raw",
     "-z",
     "--no-abbrev",
+    "--no-renames",
+    "--root",
+    "--no-show-signature",
     "--topo-order",
     "-n",
     String(maxCommits),
@@ -500,16 +508,19 @@ function assertAllowedArgs(args: readonly string[]): void {
   if (command === "rev-parse" && exact("rev-parse", "--is-shallow-repository")) return;
   if (
     command === "log" &&
-    args.length === 10 &&
+    args.length === 13 &&
     args[1] === "--format=%x1e%H" &&
     args[2] === "--raw" &&
     args[3] === "-z" &&
     args[4] === "--no-abbrev" &&
-    args[5] === "--topo-order" &&
-    args[6] === "-n" &&
-    /^[0-9]{1,4}$/u.test(args[7] as string) &&
-    /^[0-9a-f]{40}$/u.test(args[8] as string) &&
-    args[9] === "--"
+    args[5] === "--no-renames" &&
+    args[6] === "--root" &&
+    args[7] === "--no-show-signature" &&
+    args[8] === "--topo-order" &&
+    args[9] === "-n" &&
+    /^[0-9]{1,4}$/u.test(args[10] as string) &&
+    /^[0-9a-f]{40}$/u.test(args[11] as string) &&
+    args[12] === "--"
   ) {
     return;
   }

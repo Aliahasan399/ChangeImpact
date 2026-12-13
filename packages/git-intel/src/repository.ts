@@ -66,54 +66,69 @@ const HISTORY_RS = 0x1e;
 const OID_HEADER = /^[0-9a-f]{40}$/u;
 
 /**
- * Parse `--format=%x1e%H --raw -z` output: RS-separated segments of
- * `<oid>\0\n<raw records>`. Records are parsed count-based by the raw-diff
- * parser; rename/copy contribute both paths. Any framing mismatch is
- * `E_GIT` (no partial history).
+ * Sequentially parse `--format=%x1e%H --raw -z` output: RS byte, 40-hex
+ * header + NUL, optional LF, then count-based raw records (each record is
+ * a `:mode mode oid oid status` header token NUL-terminated followed by
+ * one path, or two for R/C-detected records — renames are disabled by
+ * `--no-renames`, but the two-path form is still consumed correctly).
+ * Path bytes are consumed by length regardless of content (a filename
+ * containing RS/NUL-adjacent bytes cannot desync the scan). Any framing
+ * mismatch is `E_GIT` (no partial history).
  */
 function parseCommitHistory(stdout: Buffer, maxPathBytes: number): CommitHistoryEntry[] {
-  if (stdout.length === 0 || stdout[0] !== HISTORY_RS) {
-    throw new ChangeImpactError("E_GIT", "Malformed commit history framing.");
-  }
-  const segments: Buffer[] = [];
-  let start = 1;
-  for (let i = 1; i < stdout.length; i += 1) {
-    if (stdout[i] === HISTORY_RS) {
-      segments.push(stdout.subarray(start, i));
-      start = i + 1;
+  const readToken = (from: number): { bytes: Buffer; next: number } => {
+    const nul = stdout.indexOf(0, from);
+    if (nul < 0) {
+      throw new ChangeImpactError("E_GIT", "Truncated token in commit history.");
     }
-  }
-  segments.push(stdout.subarray(start));
+    return { bytes: stdout.subarray(from, nul), next: nul + 1 };
+  };
 
   const commits: CommitHistoryEntry[] = [];
-  for (const segment of segments) {
-    const nul = segment.indexOf(0);
-    if (nul !== 40) {
-      throw new ChangeImpactError("E_GIT", "Malformed commit history header.");
+  let offset = 0;
+  let totalRecords = 0;
+  while (offset < stdout.length) {
+    if (stdout[offset] !== HISTORY_RS) {
+      throw new ChangeImpactError("E_GIT", "Malformed commit history framing.");
     }
-    const oid = segment.subarray(0, nul).toString("ascii");
+    offset += 1;
+    const header = readToken(offset);
+    offset = header.next;
+    const oid = header.bytes.toString("ascii");
     if (!OID_HEADER.test(oid)) {
       throw new ChangeImpactError("E_GIT", "Malformed commit history OID.");
     }
-    let rest = segment.subarray(nul + 1);
-    if (rest.length > 0 && rest[0] === 0x0a) {
-      rest = rest.subarray(1);
-    }
-    const parsed = parseRawDiff(rest, { maxRecords: 250_000, maxPathBytes });
-    if (parsed.incomplete) {
-      throw new ChangeImpactError("E_GIT", "Incomplete raw records in commit history.");
-    }
+    if (stdout[offset] === 0x0a) offset += 1;
+
     const paths: RawPath[] = [];
     const seenPaths = new Set<string>();
-    for (const record of parsed.records) {
-      const sides =
-        record.kind === "rename" || record.kind === "copy"
-          ? [record.oldPath, record.newPath]
-          : [record.path];
-      for (const side of sides) {
-        if (!seenPaths.has(side.rawBase64)) {
-          seenPaths.add(side.rawBase64);
-          paths.push(side);
+    while (offset < stdout.length && stdout[offset] !== HISTORY_RS) {
+      totalRecords += 1;
+      if (totalRecords > 1_000_000) {
+        throw new ChangeImpactError("E_GIT", "Commit history record bound exceeded.");
+      }
+      const recordHeader = readToken(offset);
+      offset = recordHeader.next;
+      const text = recordHeader.bytes.toString("ascii");
+      const fields = text.split(" ");
+      const status = fields[4] ?? "";
+      if (
+        !text.startsWith(":") ||
+        fields.length !== 5 ||
+        !/^[0-9a-f]{40}$/u.test(fields[2] ?? "") ||
+        !/^[0-9a-f]{40}$/u.test(fields[3] ?? "") ||
+        !/^[A-Z][0-9]*$/u.test(status)
+      ) {
+        throw new ChangeImpactError("E_GIT", "Malformed raw record in commit history.");
+      }
+      const pathCount = status.startsWith("R") || status.startsWith("C") ? 2 : 1;
+      for (let i = 0; i < pathCount; i += 1) {
+        const token = readToken(offset);
+        offset = token.next;
+        const rawPath = rawPathFromBytes(token.bytes, maxPathBytes);
+        if (!seenPaths.has(rawPath.rawBase64)) {
+          seenPaths.add(rawPath.rawBase64);
+          paths.push(rawPath);
         }
       }
     }
@@ -661,8 +676,8 @@ static async open(root: string, options: GitRunnerOptions = {}): Promise<GitRepo
    * path lists from the explicitly pinned head OID. Framing is
    * RS-separated `%H` headers with count-based `-z` raw records parsed by
    * the raw-diff parser into RawPath values — never line-split names.
-   * Residual: a filename containing the 0x1e separator byte would break
-   * segment framing and fail typed `E_GIT` (documented limitation).
+   * Parsing is sequential and count-based: path bytes are consumed by
+   * their NUL terminator regardless of content.
    * Merge commits contribute no paths under default log diff reporting.
    */
   async readCommitHistory(

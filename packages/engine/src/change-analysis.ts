@@ -57,7 +57,7 @@ import {
   type SymbolChange,
   type TestIntelligenceResult,
 } from "@changeimpact/core";
-import { ChangeImpactError } from "@changeimpact/core";
+import { ChangeImpactError, isChangeImpactError } from "@changeimpact/core";
 import {
   assembleGitChangeSet,
   classifyRawRecords,
@@ -575,13 +575,28 @@ export async function runChangeAnalysis(
   });
 
   // Phase 4 test intelligence (P4-1): bounded history from the pinned head
-  // OID plus discovery/mapping over eligible findings. History errors are
-  // typed and atomic (no partial result), per ADR-031 R7.
-  const history = await repo.readCommitHistory(
-    headOid,
-    gitConfig,
-    options.testIntelligenceOptions?.maxCommits ?? 200,
+  // OID plus discovery/mapping over eligible findings. Typed history
+  // failures degrade to the explicit history-unavailable gap (Tier 1/2
+  // continue); non-typed errors propagate. No eligible findings → no fetch.
+  const hasEligibleFindings = impact.findings.some(
+    (f) =>
+      (f.certainty === "confirmed" || f.certainty === "probable") &&
+      f.classification !== "test-only" &&
+      f.classification !== "unknown",
   );
+  let history: Awaited<ReturnType<GitRepository["readCommitHistory"]>> | undefined;
+  if (hasEligibleFindings) {
+    try {
+      history = await repo.readCommitHistory(
+        headOid,
+        gitConfig,
+        options.testIntelligenceOptions?.maxCommits ?? 200,
+      );
+    } catch (error) {
+      if (!isChangeImpactError(error)) throw error;
+      history = undefined;
+    }
+  }
   const testIntelligence = computeTestIntelligence({
     artifacts: headArtifacts,
     manifest: headManifest,

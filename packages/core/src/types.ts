@@ -466,6 +466,11 @@ export interface TestFileInfo {
 }
 
 export type TestMappingTier = 1 | 2 | 4;
+export type TestRecommendationBasis =
+  | "symbol-reference"
+  | "file-import"
+  | "path-convention"
+  | "cochange";
 
 export interface TestRecommendation {
   id: string;
@@ -478,8 +483,7 @@ export interface TestRecommendation {
   tier: TestMappingTier;
   certainty: Certainty;
   confidence: number;
-  /** `symbol-reference` | `file-import` | `path-convention` | `cochange`. */
-  basis: string;
+  basis: TestRecommendationBasis;
   /** Finding depth (ranking distance, ADR-031 R11). */
   graphDistance: number;
   cochangeCount?: number;
@@ -509,6 +513,8 @@ export interface TestIntelligenceResult {
   testFiles: TestFileInfo[];
   recommendations: TestRecommendation[];
   testGaps: TestGapFinding[];
+  /** Evidence rows for Tier 1 edges referenced by recommendations. */
+  evidence: Evidence[];
   gaps: AnalysisGap[];
 }
 

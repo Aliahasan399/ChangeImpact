@@ -204,6 +204,8 @@ describe("hardened Git runner", () => {
       "core.fsmonitor=false",
       "-c",
       "diff.external=",
+      "-c",
+      "log.showSignature=false",
       "--no-pager",
       "--no-optional-locks",
     ]);
