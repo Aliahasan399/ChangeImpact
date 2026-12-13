@@ -522,7 +522,7 @@ Reports show gaps prominently and include counts in the summary. A run with gaps
 - IDs derive from content/paths, not database sequences.
 - JSON serialization uses a stable key order (schema-defined), 2-space indent for files.
 - Golden tests assert byte equality.
-- AI text is stored outside the deterministic report hash and flagged `nonDeterministic: true`.
+- AI text is stored outside the deterministic report hash as a separate `ai-explanation@1.0` artifact whose `status` (`ai-generated` vs `deterministic-fallback`) distinguishes model prose from the deterministic fallback (ADR-032).
 
 ## 14. Error handling
 
@@ -530,7 +530,7 @@ Typed errors with codes:
 
 - `E_REPO_INVALID`, `E_REPO_NOT_GIT`, `E_PATH_ESCAPE`, `E_BASE_NOT_FOUND`
 - `E_PROJECT_LOAD`, `E_PARSE`, `E_LIMIT_EXCEEDED`, `E_GIT`, `E_CANCELLED`
-- `E_SCHEMA`, `E_AI_CONSENT_REQUIRED`, `E_AI_PROVIDER`
+- `E_SCHEMA`, and the Phase 5 AI codes (`E_AI_DISABLED`, `E_AI_CONSENT_REQUIRED`, `E_AI_PROVIDER_CONFIG`, `E_AI_PROVIDER_UNSUPPORTED`, `E_AI_ENDPOINT_REJECTED`, `E_AI_NETWORK`, `E_AI_TIMEOUT`, `E_AI_ABORTED`, `E_AI_RESPONSE_INVALID`, `E_AI_RESPONSE_TOO_LARGE`, `E_AI_PAYLOAD_LIMIT`, `E_AI_PAYLOAD_INVALID`, `E_AI_CITATION_INVALID`, `E_AI_POLICY_UNVERIFIED` — ADR-032 item 9)
 
 Rule: fail the stage with a code, or succeed with explicit gaps. Never return partial data labeled complete.
 

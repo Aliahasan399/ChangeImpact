@@ -15,7 +15,7 @@ ChangeImpact is a local-first, evidence-based change impact analysis tool for Ja
 **Phase 2 — Git intelligence: implemented.** Hardened Git execution (ADR-030 floors/ABI), snapshots and ADR-025 identity, span-retaining diff/patch pipeline, working-tree capture with consistency retries, virtual scanning of snapshot blobs, deterministic changed-symbol mapping, strict `change-report@1.0`, and the `changes` CLI (`changeimpact changes <path> --base <ref> [--head <ref>|--worktree] --format json|text`) with Fixture Repo C golden coverage.**\
 **Phase 3 — Dependency and impact engine: implemented.** Deterministic reverse impact traversal, strict `impact-report@1.0`, and the `analyze` CLI (`changeimpact analyze <path> --base <ref> [--head <ref>|--worktree] --format json|text`), with Fixture Repo D golden coverage and tracked benchmarks (`docs/PERFORMANCE.md`: 1k files in ~8s local).**\
 **Phase 4 — Test intelligence and risk: implemented.** Evidence-based test discovery (framework detection), Tier 1/2/4 mapping, optional Istanbul/V8 coverage ingestion (`--coverage`, runtime-observed), provisional per-finding risk (`risk-model/0.1`, ADR-031), deterministic Markdown reports (`analyze --format md`), and risk gating (`--fail-on`, exit 1) — with Fixture Repo E ground truth/goldens.**\
-AI, API, database, queue, and dashboard are not implemented (Phase 5+).
+**Phase 5 — Consent-gated AI explanations: in progress** (ADR-032; `@changeimpact/ai` provider interface, recorded per-repository consent, allowlisted single-finding payloads, citation validation, deterministic fallback — AI never changes findings/evidence/risk). API, database, queue, and dashboard are not implemented (Phase 6+).
 
 ## Phase 1 usage
 
