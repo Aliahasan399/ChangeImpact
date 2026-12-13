@@ -71,9 +71,7 @@ function normalizeSegments(path: string): string[] | undefined {
 function normalizeCoveragePath(raw: string, root: string): NormalizedPath {
   let candidate = raw.trim();
   if (candidate.length === 0) return { kind: "escape" };
-  let wasFileScheme = false;
   if (/^file:/iu.test(candidate)) {
-    wasFileScheme = true;
     candidate = candidate.slice("file:".length);
     if (candidate.startsWith("//")) {
       candidate = candidate.slice(2);
@@ -86,6 +84,13 @@ function normalizeCoveragePath(raw: string, root: string): NormalizedPath {
         candidate = slash >= 0 ? candidate.slice(slash) : "/";
       }
     }
+    // Percent-decode file: URLs before drive handling so encoded
+    // drives (`file:///%44%3A/...`) normalize correctly.
+    try {
+      candidate = decodeURIComponent(candidate);
+    } catch {
+      return { kind: "escape" };
+    }
     // file:///D:/... — strip the slash before a drive letter.
     candidate = candidate.replace(/^\/([A-Za-z]:)/u, "$1");
   } else {
@@ -95,15 +100,9 @@ function normalizeCoveragePath(raw: string, root: string): NormalizedPath {
       return { kind: "unmatched-format" };
     }
   }
-  // Percent-decoding applies only to file: URLs — Istanbul keys are
-  // literal filesystem paths where "%20" may be a real filename byte.
-  if (wasFileScheme) {
-    try {
-      candidate = decodeURIComponent(candidate);
-    } catch {
-      return { kind: "escape" };
-    }
-  }
+  // Percent-decoding applies only to file: URLs (handled above) —
+  // Istanbul keys are literal filesystem paths where "%20" may be a
+  // real filename byte.
   candidate = candidate.replaceAll("\\", "/");
   // Collapse drive-letter double slashes (C://repo/...) to C:/...
   candidate = candidate.replace(/^([A-Za-z]:)\/+$/u, "$1/").replace(/^([A-Za-z]:)\/{2,}/u, "$1/");
@@ -134,6 +133,7 @@ interface IstanbulStatement {
 interface IstanbulFileData {
   /** Statements sorted by startLine; `coveredPrefix[i]` counts covered in [0,i). */
   readonly statements: IstanbulStatement[];
+  readonly lines: number[];
   readonly coveredPrefix: number[];
   readonly stale: boolean;
 }
@@ -210,7 +210,10 @@ function parseIstanbul(
     if (!isPlainObject(statementMap) || !isPlainObject(statementCounts)) {
       invalid(`Coverage entry for ${rawPath} lacks statementMap/s.`);
     }
-    if (value.fnMap !== undefined && !isPlainObject(value.fnMap)) invalid("fnMap is not an object.");
+    if (value.fnMap !== undefined) {
+      if (!isPlainObject(value.fnMap)) invalid("fnMap is not an object.");
+      bump(Object.keys(value.fnMap).length);
+    }
     if (value.f !== undefined) {
       if (!isPlainObject(value.f)) invalid("f is not an object.");
       for (const [k, v] of Object.entries(value.f)) {
@@ -218,7 +221,10 @@ function parseIstanbul(
         bump();
       }
     }
-    if (value.branchMap !== undefined && !isPlainObject(value.branchMap)) invalid("branchMap is not an object.");
+    if (value.branchMap !== undefined) {
+      if (!isPlainObject(value.branchMap)) invalid("branchMap is not an object.");
+      bump(Object.keys(value.branchMap).length);
+    }
     if (value.b !== undefined) {
       if (!isPlainObject(value.b)) invalid("b is not an object.");
       for (const [k, v] of Object.entries(value.b)) {
@@ -283,7 +289,12 @@ function parseIstanbul(
     statements.forEach((s, i) => {
       coveredPrefix.push((coveredPrefix[i] as number) + (s.count > 0 ? 1 : 0));
     });
-    files.set(canonicalPath, { statements, coveredPrefix, stale });
+    files.set(canonicalPath, {
+      statements,
+      lines: statements.map((s) => s.startLine),
+      coveredPrefix,
+      stale,
+    });
   }
   return files;
 }
@@ -293,7 +304,7 @@ function istanbulFractionInSpan(
   startLine: number,
   endLine: number,
 ): number | null {
-  const lines = data.statements.map((s) => s.startLine);
+  const lines = data.lines;
   const lowerBound = (target: number): number => {
     let lo = 0;
     let hi = lines.length;
@@ -381,42 +392,54 @@ function parseV8(
   return files;
 }
 
-/** Covered ranges merged once per file (sorted, non-overlapping). */
-function mergeCoveredRanges(ranges: readonly V8Range[]): { start: number; end: number }[] {
+interface MergedCovered {
+  readonly intervals: readonly { start: number; end: number }[];
+  /** prefix[i] = total covered length of intervals[0..i). */
+  readonly prefix: readonly number[];
+}
+
+/** Covered ranges merged once per file (sorted, non-overlapping) + prefix sums. */
+function mergeCoveredRanges(ranges: readonly V8Range[]): MergedCovered {
   const covered = ranges
     .filter((r) => r.count > 0 && r.end > r.start)
     .map((r) => ({ start: r.start, end: r.end }))
     .sort((a, b) => a.start - b.start || a.end - b.end);
-  const merged: { start: number; end: number }[] = [];
+  const intervals: { start: number; end: number }[] = [];
   for (const r of covered) {
-    const last = merged[merged.length - 1];
+    const last = intervals[intervals.length - 1];
     if (last !== undefined && r.start <= last.end) {
       if (r.end > last.end) last.end = r.end;
     } else {
-      merged.push({ ...r });
+      intervals.push({ ...r });
     }
   }
-  return merged;
+  const prefix = [0];
+  intervals.forEach((r, i) => {
+    prefix.push((prefix[i] as number) + (r.end - r.start));
+  });
+  return { intervals, prefix };
 }
 
-function coveredWithin(
-  merged: readonly { start: number; end: number }[],
-  lo: number,
-  hi: number,
-): number {
-  let total = 0;
-  let a = 0;
-  let b = merged.length;
-  while (a < b) {
-    const mid = (a + b) >> 1;
-    if ((merged[mid] as { end: number }).end <= lo) a = mid + 1;
-    else b = mid;
-  }
-  for (let i = a; i < merged.length; i += 1) {
-    const r = merged[i] as { start: number; end: number };
-    if (r.start >= hi) break;
-    total += Math.min(r.end, hi) - Math.max(r.start, lo);
-  }
+function coveredWithin(merged: MergedCovered, lo: number, hi: number): number {
+  const { intervals, prefix } = merged;
+  const bound = (pred: (r: { start: number; end: number }) => boolean): number => {
+    let a = 0;
+    let b = intervals.length;
+    while (a < b) {
+      const mid = (a + b) >> 1;
+      if (pred(intervals[mid] as { start: number; end: number })) a = mid + 1;
+      else b = mid;
+    }
+    return a;
+  };
+  const first = bound((r) => r.end <= lo);
+  const pastLast = bound((r) => r.start < hi);
+  if (pastLast <= first) return 0;
+  let total = (prefix[pastLast] as number) - (prefix[first] as number);
+  const left = intervals[first] as { start: number; end: number };
+  if (left.start < lo) total -= lo - left.start;
+  const right = intervals[pastLast - 1] as { start: number; end: number };
+  if (right.end > hi) total -= right.end - hi;
   return total;
 }
 
@@ -451,6 +474,8 @@ export function parseCoverage(
   let parsed: unknown;
   try {
     const text = new TextDecoder("utf-8", { fatal: true }).decode(input.bytes);
+    // Note: exact-duplicate JSON keys are last-wins under JSON.parse
+    // (deterministic); normalized-path duplicates are gapped downstream.
     parsed = JSON.parse(text) as unknown;
   } catch {
     invalid("Coverage artifact is not valid UTF-8 JSON.");
