@@ -209,6 +209,17 @@ async function runRevisionAnalysis(
 
 async function readCoverageFile(coveragePath: string): Promise<Uint8Array> {
   const resolvedPath = path.resolve(coveragePath);
+  // Pre-check before open: opening a FIFO/device can block indefinitely.
+  const preStat = await fs.stat(resolvedPath).catch(() => undefined);
+  if (preStat === undefined) {
+    throw new ChangeImpactError(
+      "E_REPO_NOT_FOUND",
+      `Coverage file is not accessible: ${coveragePath}`,
+    );
+  }
+  if (!preStat.isFile()) {
+    throw new ChangeImpactError("E_USAGE", `Coverage path is not a file: ${coveragePath}`);
+  }
   let handle;
   try {
     handle = await fs.open(resolvedPath, "r");

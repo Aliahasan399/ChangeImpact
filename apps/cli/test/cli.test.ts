@@ -334,6 +334,41 @@ describe("analyze command (M3-3)", () => {
     }
   });
 
+  it("propagates --fail-on exit 1 through the spawned binary", { timeout: 120_000 }, async () => {
+    const repo = createChainRepo();
+    try {
+      const cliPath = path.resolve(process.cwd(), "apps/cli/dist/index.js");
+      const spawnAnalyze = (extra: string[]) =>
+        spawnSync(
+          process.execPath,
+          [
+            cliPath,
+            "analyze",
+            repo.dir,
+            "--base",
+            repo.base,
+            "--head",
+            repo.head,
+            "--comparison",
+            "direct",
+            "--format",
+            "json",
+            ...extra,
+          ],
+          { shell: false, encoding: "utf8" },
+        );
+      const met = spawnAnalyze(["--fail-on", "low"]);
+      expect(met.status).toBe(1);
+      expect(met.stderr).toContain("Risk threshold met");
+      const plain = spawnAnalyze([]);
+      expect(plain.status).toBe(0);
+      const proto = spawnAnalyze(["--fail-on", "constructor"]);
+      expect(proto.status).toBe(2);
+    } finally {
+      rmSync(repo.dir, { recursive: true, force: true });
+    }
+  });
+
   it("validates options before running analysis", async () => {
     await expect(executeAnalyze(fixturePath("basic"), {})).rejects.toMatchObject({
       code: "E_USAGE",

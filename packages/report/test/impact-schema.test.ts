@@ -94,6 +94,71 @@ describe("impact-report@1.0", () => {
     expect(ImpactReportSchema.safeParse(nestedScan).success).toBe(false);
   });
 
+  it("rejects internally inconsistent 1.1 documents (counts, refs, mode)", () => {
+    const v11 = {
+      ...validReport(),
+      schemaVersion: "1.1",
+      scan: {
+        ...validReport().scan,
+        findingCount: 1,
+        evidenceCount: 1,
+        gapCount: 0,
+        seedCount: 1,
+        visitedNodes: 2,
+        partial: false,
+        recommendationCount: 0,
+        testGapCount: 0,
+        riskAssessmentCount: 1,
+        riskModelVersion: "risk-model/0.1",
+        riskModelMode: "full",
+        coverageStatus: "not-provided",
+      },
+      testInventory: [],
+      recommendations: [],
+      testGaps: [],
+      coverage: { status: "not-provided", files: [], symbols: [] },
+      riskAssessments: [
+        {
+          id: "ra-1",
+          findingId: "finding-1",
+          score: 10,
+          band: "low",
+          modelVersion: "risk-model/0.1",
+          mode: "full",
+          factors: [
+            { id: "testGap", rawValue: 0, normalized: 0, weight: 0.17, contribution: 0, evidenceIds: [] },
+          ],
+        },
+      ],
+    };
+    expect(ImpactReportSchema.safeParse(v11).success).toBe(true);
+
+    const badCount = clone(v11);
+    badCount.scan.recommendationCount = 99;
+    expect(ImpactReportSchema.safeParse(badCount).success).toBe(false);
+
+    const badMode = clone(v11);
+    badMode.scan.riskModelMode = "reduced";
+    expect(ImpactReportSchema.safeParse(badMode).success).toBe(false);
+
+    const badStatus = clone(v11);
+    badStatus.scan.coverageStatus = "valid";
+    expect(ImpactReportSchema.safeParse(badStatus).success).toBe(false);
+
+    const ghost = clone(v11);
+    ghost.riskAssessments[0]!.findingId = "ghost";
+    expect(ImpactReportSchema.safeParse(ghost).success).toBe(false);
+
+    const duplicate = clone(v11);
+    duplicate.riskAssessments = [v11.riskAssessments[0]!, v11.riskAssessments[0]!];
+    duplicate.scan.riskAssessmentCount = 2;
+    expect(ImpactReportSchema.safeParse(duplicate).success).toBe(false);
+
+    const emptyFactors = clone(v11);
+    emptyFactors.riskAssessments[0]!.factors = [];
+    expect(ImpactReportSchema.safeParse(emptyFactors).success).toBe(false);
+  });
+
   it("validates classifications, certainty, and confidence bounds", () => {
     const badClass = clone(validReport());
     badClass.findings[0]!.classification = "critical" as never;
