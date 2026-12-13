@@ -391,6 +391,8 @@ Recommendation rank: tier, then graph distance, then test path. Emit `test-gap` 
 
 Accept a coverage JSON artifact (Istanbul/V8 format) as an optional input; never execute tests. Validate schema, cap size, map covered lines to symbols, and label the source as runtime-observed.
 
+**Implementation status (P4-2):** implemented in the engine (`parseCoverage`): explicit `istanbul`/`v8` adapters (structure-detected or explicit; unknown → `E_COVERAGE_UNSUPPORTED`, malformed → `E_COVERAGE_INVALID`), 64 MiB default artifact cap (256 MiB hard max), entry/record hard caps, safe path normalization against the snapshot root (escapes gapped+skipped, only relative paths serialized), Istanbul `sourceHash` staleness (sha1/sha256 of head content), per-adapter symbol fractions (Istanbul statements-in-span; V8 covered-byte union), and `runtime-observed` provenance. Aggregate artifacts never name a test; missing input is `not-provided`, never zero coverage. Results expose `runChangeAnalysis().coverage` and feed test-gap `coverageState`; the artifact digest is hashed into `analysisId` (v3 Phase 4 digest).
+
 ## 11. Risk model
 
 > **Status: PROVISIONAL design.** Risk scoring is implemented in Phase 4, never in Phase 1. Phase 1 reports structural facts (files, symbols, edges, gaps) and must not emit a risk score, band, or risk factor.

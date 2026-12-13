@@ -210,6 +210,7 @@ describe("Phase 2 deterministic identifiers", () => {
       gitIntelVersion: "0.1.0",
       gitVersion: "git version 2.53.0",
       reportSchemaVersion: "1.0",
+      phase4Digest: "0".repeat(64),
     };
     expect(analysisId(analysisInput)).toBe(analysisId(analysisInput));
     expect(analysisId(analysisInput)).not.toBe(
