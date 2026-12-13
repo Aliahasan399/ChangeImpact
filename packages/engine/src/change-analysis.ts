@@ -636,9 +636,10 @@ export async function runChangeAnalysis(
   const phase4Digest = canonicalHash("changeimpact.phase4.v1", [
     coverage.artifactDigest ?? "none",
     coverage.format ?? "none",
-    maxCommits,
+    hasEligibleFindings ? maxCommits : "n/a",
     historyAvailability,
-    "none",
+    options.testIntelligenceOptions?.maxRecommendationsPerFinding ?? 20,
+    "risk-model/0.1",
   ]);
 
   const effectiveLimits: EffectiveLimits = {

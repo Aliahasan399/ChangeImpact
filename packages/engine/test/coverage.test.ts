@@ -323,6 +323,90 @@ describe("parseCoverage validation branches", () => {
   });
 });
 
+describe("parseCoverage path/detection hardening", () => {
+  const man = manifest({ "src/a.ts": A_CONTENT });
+  const symA = symbol("src/a.ts", "a", [1, 3], [0, A_CONTENT.length]);
+
+  it("normalizes dot segments in absolute paths and gaps escapes", () => {
+    const artifact = {
+      "/virtual/../etc/passwd": istanbulFile([{ line: 1, count: 1 }]),
+      "/virtual/src/../src/a.ts": istanbulFile([{ line: 1, count: 1 }]),
+      "/virtual//src/a.ts": istanbulFile([{ line: 1, count: 1 }]),
+    };
+    const result = parseCoverage({ bytes: bytes(artifact) }, man, artifacts([symA]));
+    expect(result.files.map((f) => f.path)).toEqual(["src/a.ts"]);
+    expect(result.gaps).toEqual([
+      expect.objectContaining({ code: "path-escape" }),
+      expect.objectContaining({ code: "scan-error", detail: "duplicate-coverage-entry" }),
+    ]);
+    expect(JSON.stringify(result)).not.toContain("../etc");
+  });
+
+  it("maps file:///C:/ V8 URLs and file:/ forms against a drive root", () => {
+    const winMan = manifest({ "src/a.ts": A_CONTENT }, "D:/repo");
+    for (const url of ["file:///D:/repo/src/a.ts", "file:/D:/repo/src/a.ts", "file:D:/repo/src/a.ts"]) {
+      const artifact = {
+        result: [
+          {
+            scriptId: "1",
+            url,
+            functions: [
+              { functionName: "a", isBlockCoverage: true, ranges: [{ startOffset: 0, endOffset: 2, count: 1 }] },
+            ],
+          },
+        ],
+      };
+      const result = parseCoverage({ bytes: bytes(artifact) }, winMan, artifacts([symA]));
+      expect(result.files.map((f) => f.path)).toEqual(["src/a.ts"]);
+    }
+  });
+
+  it("rejects hybrid auto artifacts and unknown format strings", () => {
+    const hybrid = { result: [], "src/a.ts": istanbulFile([{ line: 1, count: 1 }]) };
+    expect(() => parseCoverage({ bytes: bytes(hybrid) }, man, artifacts([]))).toThrow(
+      expect.objectContaining({ code: "E_COVERAGE_UNSUPPORTED" }),
+    );
+    expect(() =>
+      parseCoverage(
+        { bytes: bytes({ result: [] }), format: "bogus" as never },
+        man,
+        artifacts([]),
+      ),
+    ).toThrow(expect.objectContaining({ code: "E_USAGE" }));
+  });
+
+  it("pins V8 offset units with non-ASCII content (UTF-16 indices)", () => {
+    const content = "// 😀é\n" + A_CONTENT;
+    const sym = symbol("src/a.ts", "a", [2, 4], [content.indexOf("export"), content.length]);
+    const manLocal = manifest({ "src/a.ts": content });
+    const start = content.indexOf("export");
+    const artifact = {
+      result: [
+        {
+          scriptId: "1",
+          url: "file:///virtual/src/a.ts",
+          functions: [
+            {
+              functionName: "a",
+              isBlockCoverage: true,
+              ranges: [{ startOffset: start, endOffset: start + 5, count: 1 }],
+            },
+          ],
+        },
+      ],
+    };
+    const result = parseCoverage({ bytes: bytes(artifact) }, manLocal, artifacts([sym]));
+    expect(result.symbols[0]?.fraction).toBeCloseTo(5 / (content.length - start));
+  });
+
+  it("does not percent-decode Istanbul plain-path keys", () => {
+    const manLocal = manifest({ "src/a%20b.ts": "export const q = 1;\n", "src/a b.ts": "export const w = 2;\n" });
+    const artifact = { "src/a%20b.ts": istanbulFile([{ line: 1, count: 1 }]) };
+    const result = parseCoverage({ bytes: bytes(artifact) }, manLocal, artifacts([]));
+    expect(result.files.map((f) => f.path)).toEqual(["src/a%20b.ts"]);
+  });
+});
+
 describe("parseCoverage (v8)", () => {
   const man = manifest({ "src/a.ts": A_CONTENT });
   const symA = symbol("src/a.ts", "a", [1, 3], [0, A_CONTENT.length]);
@@ -455,5 +539,15 @@ describe("coverage integration via runChangeAnalysis", () => {
     });
     expect(repeated.analysisId).toBe(withCoverage.analysisId);
     expect(repeated.coverage).toEqual(withCoverage.coverage);
+    // The truncating recommendation cap is content-affecting (R4): hashed.
+    const capped = await runChangeAnalysis({
+      root: dir,
+      base,
+      head,
+      comparison: "direct",
+      coverage: { bytes: artifact },
+      testIntelligenceOptions: { maxRecommendationsPerFinding: 1 },
+    });
+    expect(capped.analysisId).not.toBe(withCoverage.analysisId);
   });
 });

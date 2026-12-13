@@ -525,7 +525,7 @@ export interface CoverageFileObservation {
   path: string;
   format: CoverageFormat;
   stale: boolean;
-  /** Istanbul: covered/total statements. V8: covered bytes / file length. */
+  /** Istanbul: covered/total statements. V8: covered offset-units (UTF-16 code units, matching analyzer spans) / file length. */
   fraction: number | null;
 }
 
