@@ -13,6 +13,7 @@
     { "path": "../../packages/report" },
     { "path": "../../packages/engine" },
     { "path": "../../packages/ai" },
-    { "path": "../../packages/git-intel" }
+    { "path": "../../packages/git-intel" },
+    { "path": "../../packages/server-store" }
   ]
 }
