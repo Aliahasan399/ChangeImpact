@@ -22,6 +22,7 @@ import {
   createOpenAiCompatibleProvider,
   explainFindingWithProvider,
   grantConsent,
+  ProviderConfigSchema,
   loadConsentStore,
   resolveAiEnvSettings,
   resolveConfigDir,
@@ -1070,6 +1071,27 @@ export async function executeExplain(
       throw new ChangeImpactError(
         "E_AI_PROVIDER_CONFIG",
         "Provider override does not match the configured consent identity.",
+      );
+    }
+    // Factory-equivalent validation (LOW-1): bounds and remote-key
+    // presence are enforced for overrides exactly as for the factory.
+    const configCheck = ProviderConfigSchema.safeParse({
+      kind: identity.providerKind,
+      baseUrl: settings.baseUrl ?? "",
+      model: identity.modelId,
+      timeoutMs: settings.timeoutMs,
+      maxResponseBytes: settings.maxResponseBytes,
+    });
+    if (!configCheck.success) {
+      throw new ChangeImpactError(
+        "E_AI_PROVIDER_CONFIG",
+        "AI provider configuration is invalid.",
+      );
+    }
+    if (identity.providerKind === "remote" && envSettings.apiKey === undefined) {
+      throw new ChangeImpactError(
+        "E_AI_PROVIDER_CONFIG",
+        "Remote AI provider requires an API key.",
       );
     }
   }

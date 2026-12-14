@@ -155,6 +155,9 @@ describe("explain fallback and dry-run (no network)", () => {
     expect(out).toContain("Dry run — no provider request was made.");
     expect(out).toContain("Payload bytes:");
     expect(out).toContain("\"finding\"");
+    // Pretty payload block keeps its structural newlines (MEDIUM-1 rest).
+    expect(out).toContain("\n  \"schemaVersion\"");
+    expect(out).not.toContain("�");
   });
 
   it("fallback text preserves structural newlines (MEDIUM-1 regression)", async () => {
@@ -323,6 +326,18 @@ describe("explain --allow-ai gate chain", () => {
         allowAi: true,
         env: aiEnv(),
         providerOverride: rogue,
+        print: () => undefined,
+      }),
+    ).rejects.toMatchObject({ code: "E_AI_PROVIDER_CONFIG" });
+    // Identity-matching override still gets factory bounds enforced.
+    await expect(
+      executeExplain({
+        run: reportPath,
+        finding: findingId,
+        allowAi: true,
+        timeoutMs: 1,
+        env: aiEnv(),
+        providerOverride: mockProvider("{}"),
         print: () => undefined,
       }),
     ).rejects.toMatchObject({ code: "E_AI_PROVIDER_CONFIG" });

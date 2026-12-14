@@ -75,7 +75,8 @@ export function formatDryRunPreview(
     `Redacted: ${preview.redactedCount}`,
     `Omitted: ${preview.omitted.length > 0 ? preview.omitted.join(", ") : "none"}`,
     "Payload:",
-    prettyPayload,
+    // Expand before per-line sanitization so internal newlines survive.
+    ...prettyPayload.split("\n"),
   ];
   if (consentWarning !== undefined) lines.splice(5, 0, consentWarning);
   return `${lines.map(sanitizeTerminal).join("\n")}\n`;
