@@ -15,6 +15,7 @@ export default defineConfig({
       "@changeimpact/engine": source("./packages/engine/src/index.ts"),
       "@changeimpact/git-intel": source("./packages/git-intel/src/index.ts"),
       "@changeimpact/cli": source("./apps/cli/src/index.ts"),
+      "@changeimpact/ai": source("./packages/ai/src/index.ts"),
     },
   },
   test: {

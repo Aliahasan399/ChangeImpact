@@ -7,6 +7,7 @@
     { "path": "packages/report" },
     { "path": "packages/engine" },
     { "path": "packages/git-intel" },
-    { "path": "apps/cli" }
+    { "path": "apps/cli" },
+    { "path": "packages/ai" }
   ]
 }
