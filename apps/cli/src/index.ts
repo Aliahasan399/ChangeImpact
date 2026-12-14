@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { promises as fs } from "node:fs";
 import path from "node:path";
+import { createInterface } from "node:readline/promises";
 import { pathToFileURL } from "node:url";
 import {
   ChangeImpactError,
@@ -10,10 +11,27 @@ import {
   type ScanConfigInput,
 } from "@changeimpact/core";
 import {
+  AI_CONSENT_POLICY_VERSION,
+  AI_DATA_CATEGORIES,
+  EXPLAIN_PROMPT_VERSION,
+  assertFeatureGates,
+  consentIdentityFor,
+  grantConsent,
+  resolveAiEnvSettings,
+  resolveConfigDir,
+  resolveProviderSettings,
+  revokeConsent,
+  type ProviderKind,
+} from "@changeimpact/ai";
+import {
   buildEvidenceForEdges,
   runChangeAnalysis,
   runScan,
 } from "@changeimpact/engine";
+import {
+  discoverRepositoryLayout,
+  resolveRepositoryIdentity,
+} from "@changeimpact/git-intel";
 import {
   buildChangeReport,
   buildImpactReport,
@@ -28,6 +46,7 @@ import {
   formatChangeSummary,
   formatImpactSummary,
   formatSummary,
+  sanitizeTerminal,
 } from "./format.js";
 
 export { runScan } from "@changeimpact/engine";
@@ -52,6 +71,12 @@ export interface ScanCommandOptions {
 }
 
 function parsePositiveInteger(value: string): number {
+  if (!/^\d+$/u.test(value)) {
+    throw new ChangeImpactError(
+      "E_USAGE",
+      `Expected a positive integer, received: ${value}`,
+    );
+  }
   const parsed = Number(value);
   if (!Number.isSafeInteger(parsed) || parsed <= 0) {
     throw new ChangeImpactError(
@@ -398,12 +423,295 @@ export async function executeAnalyze(
   return { report, json, exitCode };
 }
 
+export interface AiConsentCommandOptions {
+  repo?: string;
+  providerKind?: string;
+  baseUrl?: string;
+  model?: string;
+  maxPayloadBytes?: number;
+  yes?: boolean;
+  env?: NodeJS.ProcessEnv;
+  confirm?: (preview: string) => Promise<boolean>;
+  print?: (text: string) => void;
+}
+
+export interface AiRevokeCommandOptions {
+  repo?: string;
+  /** Escape hatch (HIGH-3/R-L): revoke by identity when discovery fails. */
+  repositoryId?: string;
+  env?: NodeJS.ProcessEnv;
+  print?: (text: string) => void;
+}
+
+/** Minting-identical repository identity (ADR-032 R-A): discover, then digest. */
+async function resolveRepositoryIdForPath(
+  repoPath: string,
+): Promise<{ root: string; repositoryId: string }> {
+  const layout = await discoverRepositoryLayout(path.resolve(repoPath));
+  const identity = resolveRepositoryIdentity(layout.root);
+  return { root: layout.root, repositoryId: identity.id };
+}
+
+/** Canonicalize via the nearest existing ancestor (containment, not identity). */
+async function canonicalizePath(target: string): Promise<string> {
+  const absolute = path.resolve(target);
+  try {
+    return await fs.realpath(absolute);
+  } catch {
+    let current = absolute;
+    for (;;) {
+      const parent = path.dirname(current);
+      if (parent === current) return absolute;
+      try {
+        const realParent = await fs.realpath(parent);
+        return path.join(realParent, path.relative(parent, absolute));
+      } catch {
+        current = parent;
+      }
+    }
+  }
+}
+
+/** Consent state must never live inside the analyzed (untrusted) repo (R-F). */
+async function assertConfigDirOutsideRepo(
+  configDir: string,
+  root: string,
+): Promise<void> {
+  const resolved = await canonicalizePath(configDir);
+  const canonicalRoot = await canonicalizePath(root);
+  const relative = path.relative(canonicalRoot, resolved);
+  const inside =
+    relative === "" ||
+    !(relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative));
+  if (inside) {
+    throw new ChangeImpactError(
+      "E_AI_PROVIDER_CONFIG",
+      "AI consent storage must not be inside the analyzed repository.",
+    );
+  }
+}
+
+export function formatConsentPreview(input: {
+  repositoryId: string;
+  providerId: string;
+  providerKind: ProviderKind;
+  endpointIdentity: string;
+  modelId: string;
+  maxPayloadBytes: number;
+}): string {
+  return [
+    "ChangeImpact AI consent",
+    `Repository identity: ${input.repositoryId}`,
+    `Provider: ${input.providerId} (${input.providerKind} endpoint)`,
+    `Endpoint: ${input.endpointIdentity}`,
+    `Model: ${input.modelId}`,
+    `Prompt: ${EXPLAIN_PROMPT_VERSION}`,
+    `Consent policy: ${AI_CONSENT_POLICY_VERSION}`,
+    `Data categories sent: ${AI_DATA_CATEGORIES.join(", ")}`,
+    "Source snippets: never sent in this policy version.",
+    "Redaction: secret-bearing free text is redacted before sending; only validated relative paths and structured IDs are sent.",
+    `Maximum payload: ${input.maxPayloadBytes} bytes (single finding only).`,
+    "Retention: the provider receives only the allowlisted payload above and processes it under its own retention/training terms; review those terms before continuing. ChangeImpact makes no claim about a specific provider's data practices.",
+    "",
+  ].join("\n");
+}
+
+async function promptYesNo(): Promise<boolean> {
+  const readline = createInterface({
+    input: process.stdin,
+    output: process.stdout,
+  });
+  try {
+    const answer = await readline.question("Record this consent? [y/N] ");
+    const normalized = answer.trim().toLowerCase();
+    return normalized === "y" || normalized === "yes";
+  } finally {
+    readline.close();
+  }
+}
+
+function parseProviderKindFlag(raw: string | undefined): ProviderKind | undefined {
+  if (raw === undefined) return undefined;
+  if (raw !== "remote" && raw !== "local") {
+    throw new ChangeImpactError(
+      "E_USAGE",
+      `Unsupported --provider-kind "${sanitizeTerminal(raw).slice(0, 32)}". Use "remote" or "local".`,
+    );
+  }
+  return raw;
+}
+
+/**
+ * `ai consent` surface (ADR-032 items 5/9, R-A/R-D/R-F/R-K): gates first,
+ * full preview, explicit acceptance only (TTY prompt or --yes); a
+ * non-interactive invocation without --yes records nothing.
+ */
+export async function executeAiConsent(
+  options: AiConsentCommandOptions = {},
+): Promise<number> {
+  // Captured at entry (HIGH-1/R-L): a revocation performed while the user
+  // reads the preview must defeat this grant's resurrection guard.
+  const startedAt = new Date();
+  const print =
+    options.print ?? ((text: string) => process.stdout.write(text));
+  if (options.repo === undefined || options.repo.length === 0) {
+    throw new ChangeImpactError(
+      "E_USAGE",
+      "The --repo <path> option is required for the ai consent command.",
+    );
+  }
+  if (
+    options.maxPayloadBytes !== undefined &&
+    (options.maxPayloadBytes < 1024 || options.maxPayloadBytes > 65536)
+  ) {
+    throw new ChangeImpactError(
+      "E_AI_PROVIDER_CONFIG",
+      "AI consent payload budget is out of range (1024..65536 bytes).",
+    );
+  }
+  // Flag-overridden env fields skip env parsing (M4/R-D precedence).
+  const overridden = new Set<"providerKind" | "maxPayloadBytes">();
+  if (options.providerKind !== undefined) overridden.add("providerKind");
+  if (options.maxPayloadBytes !== undefined) overridden.add("maxPayloadBytes");
+  const envSettings = resolveAiEnvSettings(
+    options.env ?? process.env,
+    process.platform,
+    overridden,
+  );
+  assertFeatureGates(envSettings);
+  const providerKind = parseProviderKindFlag(options.providerKind);
+  const settings = resolveProviderSettings(
+    {
+      ...(providerKind !== undefined ? { providerKind } : {}),
+      ...(options.baseUrl !== undefined ? { baseUrl: options.baseUrl } : {}),
+      ...(options.model !== undefined ? { model: options.model } : {}),
+      ...(options.maxPayloadBytes !== undefined
+        ? { maxPayloadBytes: options.maxPayloadBytes }
+        : {}),
+    },
+    envSettings,
+  );
+  const identity = consentIdentityFor(settings);
+  const { root, repositoryId } = await resolveRepositoryIdForPath(options.repo);
+  await assertConfigDirOutsideRepo(envSettings.configDir, root);
+
+  const preview = formatConsentPreview({
+    repositoryId,
+    providerId: identity.providerId,
+    providerKind: identity.providerKind,
+    endpointIdentity: identity.endpointIdentity,
+    modelId: identity.modelId,
+    maxPayloadBytes: settings.maxPayloadBytes,
+  });
+  print(sanitizeTerminal(preview));
+
+  let accepted: boolean;
+  if (options.yes === true) {
+    accepted = true;
+  } else if (options.confirm !== undefined) {
+    accepted = await options.confirm(preview);
+  } else if (process.stdin.isTTY === true && process.stdout.isTTY === true) {
+    accepted = await promptYesNo();
+  } else {
+    throw new ChangeImpactError(
+      "E_USAGE",
+      "Recording AI consent requires an interactive terminal or --yes.",
+    );
+  }
+  if (!accepted) {
+    print("Consent not recorded.\n");
+    return 0;
+  }
+  await grantConsent(
+    envSettings.configDir,
+    {
+      repositoryId,
+      providerKind: identity.providerKind,
+      providerId: identity.providerId,
+      endpointIdentity: identity.endpointIdentity,
+      modelId: identity.modelId,
+      promptVersion: EXPLAIN_PROMPT_VERSION,
+      maxPayloadBytes: settings.maxPayloadBytes,
+      retentionAcknowledged: true,
+    },
+    { startedAt },
+  );
+  print(
+    sanitizeTerminal(
+      `Consent recorded for repository ${repositoryId}. Revoke it any time with: changeimpact ai revoke --repo ${options.repo}\n`,
+    ),
+  );
+  return 0;
+}
+
+/**
+ * `ai revoke` surface: never gated by feature/workspace settings (the
+ * safety operation must always be reachable offline); no network.
+ */
+export async function executeAiRevoke(
+  options: AiRevokeCommandOptions = {},
+): Promise<number> {
+  const print =
+    options.print ?? ((text: string) => process.stdout.write(text));
+  const hasRepo = options.repo !== undefined && options.repo.length > 0;
+  const hasId = options.repositoryId !== undefined && options.repositoryId.length > 0;
+  if (!hasRepo && !hasId) {
+    throw new ChangeImpactError(
+      "E_USAGE",
+      "The ai revoke command requires --repo <path> or --repository-id <hex64>.",
+    );
+  }
+  if (hasId && !/^[a-f0-9]{64}$/u.test(options.repositoryId ?? "")) {
+    throw new ChangeImpactError(
+      "E_USAGE",
+      "The --repository-id value must be a 64-character lowercase hex identity.",
+    );
+  }
+  // Revoke resolves ONLY the config directory (HIGH-2/R-L): unrelated
+  // provider env vars (garbage kind/timeouts) must never block the safety
+  // operation, and feature/workspace gates never apply here.
+  const configDir = resolveConfigDir(options.env ?? process.env);
+  let repositoryId = options.repositoryId;
+  if (hasRepo) {
+    const resolved = await resolveRepositoryIdForPath(options.repo ?? "");
+    if (hasId && repositoryId !== resolved.repositoryId) {
+      throw new ChangeImpactError(
+        "E_USAGE",
+        "The --repo and --repository-id values do not match.",
+      );
+    }
+    repositoryId = resolved.repositoryId;
+    await assertConfigDirOutsideRepo(configDir, resolved.root);
+  }
+  const result = await revokeConsent(configDir, repositoryId ?? "");
+  if (result.resetCorruptStore) {
+    print(
+      "Stored AI consent was unreadable and has been reset; no consent remains for this repository.\n",
+    );
+  } else if (result.revoked) {
+    print(`AI consent revoked for repository ${repositoryId}.\n`);
+  } else if (result.alreadyRevoked) {
+    print(`AI consent was already revoked for repository ${repositoryId}.\n`);
+  } else {
+    print("No AI consent record found for this repository.\n");
+  }
+  return 0;
+}
+
+const AI_USAGE_CODES = new Set([
+  "E_AI_DISABLED",
+  "E_AI_CONSENT_REQUIRED",
+  "E_AI_PROVIDER_CONFIG",
+  "E_AI_POLICY_UNVERIFIED",
+]);
+
 function exitCodeFor(error: unknown): number {
   if (isChangeImpactError(error)) {
     if (
       error.code === "E_USAGE" ||
       error.code === "E_REPO_NOT_FOUND" ||
-      error.code === "E_REPO_INVALID"
+      error.code === "E_REPO_INVALID" ||
+      AI_USAGE_CODES.has(error.code)
     ) {
       return 2;
     }
@@ -494,6 +802,37 @@ export async function main(
     .action(async (root: string, options: ChangesCommandOptions) => {
       const outcome = await executeAnalyze(root, options);
       policyExitCode = outcome.exitCode;
+    });
+
+  const aiCommand = program
+    .command("ai")
+    .description("AI consent management (explicit, recorded, revocable — ADR-032)");
+  aiCommand
+    .command("consent")
+    .description("Record per-repository AI consent after reviewing the preview")
+    .requiredOption("--repo <path>", "repository checkout to record consent for")
+    .option("--provider-kind <kind>", "provider kind: remote or local")
+    .option("--base-url <url>", "provider base URL")
+    .option("--model <id>", "provider model identifier")
+    .option(
+      "--max-payload-bytes <bytes>",
+      "maximum payload budget in bytes",
+      parsePositiveInteger,
+    )
+    .option("--yes", "record consent without an interactive prompt")
+    .action(async (options: AiConsentCommandOptions) => {
+      await executeAiConsent(options);
+    });
+  aiCommand
+    .command("revoke")
+    .description("Revoke recorded AI consent for a repository (offline)")
+    .option("--repo <path>", "repository checkout to revoke consent for")
+    .option(
+      "--repository-id <hex64>",
+      "consent repository identity (escape hatch when discovery fails)",
+    )
+    .action(async (options: AiRevokeCommandOptions) => {
+      await executeAiRevoke(options);
     });
 
   try {

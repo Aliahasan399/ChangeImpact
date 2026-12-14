@@ -38,6 +38,9 @@ importers:
 
   apps/cli:
     dependencies:
+      '@changeimpact/ai':
+        specifier: workspace:*
+        version: link:../../packages/ai
       '@changeimpact/analyzer-ts':
         specifier: workspace:*
         version: link:../../packages/analyzer-ts
@@ -47,6 +50,9 @@ importers:
       '@changeimpact/engine':
         specifier: workspace:*
         version: link:../../packages/engine
+      '@changeimpact/git-intel':
+        specifier: workspace:*
+        version: link:../../packages/git-intel
       '@changeimpact/repo-intel':
         specifier: workspace:*
         version: link:../../packages/repo-intel
