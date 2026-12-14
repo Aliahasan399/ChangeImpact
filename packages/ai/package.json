@@ -18,6 +18,7 @@
   },
   "dependencies": {
     "@changeimpact/core": "workspace:*",
+    "@changeimpact/report": "workspace:*",
     "zod": "4.6.7"
   }
 }
