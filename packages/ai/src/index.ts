@@ -71,6 +71,35 @@ export {
   type RedactionResult,
 } from "./payload.js";
 export {
+  AI_EXPLANATION_SCHEMA_VERSION,
+  FALLBACK_PROMPT_VERSION,
+  AiExplanationArtifactSchema,
+  ModelContentSchema,
+  buildAiExplanation,
+  buildFallbackExplanation,
+  parseModelContent,
+  serializeExplanation,
+  validateCitations,
+  type AiExplanationArtifact,
+  type BuildAiExplanationInput,
+  type ExplanationClaim,
+  type ModelContent,
+} from "./explanation.js";
+export {
+  explainFindingWithProvider,
+  type ExplainFindingOptions,
+} from "./explain.js";
+export {
+  EXPLAIN_PROMPT_CONTENT_SHA256,
+  EXPLAIN_PROMPT_ID,
+  EXPLAIN_SYSTEM_PROMPT,
+  EXPLAIN_PROMPT_VERSION_NUMBER,
+  buildExplainMessages,
+  getExplainPrompt,
+  listPrompts,
+  type PromptRecord,
+} from "./prompt.js";
+export {
   ProviderConfigSchema,
   createOpenAiCompatibleProvider,
   providerIdFor,

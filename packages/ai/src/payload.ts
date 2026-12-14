@@ -145,8 +145,10 @@ const BEARER_RE = /\b(bearer\s+)[A-Za-z0-9._~+/=-]{4,}/giu;
 // Name may carry prefixes (mytoken), an optional plural, and optional
 // surrounding quotes (JSON form); separator may be =/==/:/:: and the
 // value may not itself start with `=` (F4–F6).
+// Prefix run is length-bounded (N1): unbounded lazy expansion made this
+// quadratic on long no-match inputs (12s at 50 KB); {0,32} keeps it linear.
 const ASSIGNMENT_RE =
-  /((?:["']?[A-Za-z0-9_-]*?(?:secret|token|password|passwd|pwd|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret)s?["']?)\s*[:=]{1,2}\s*)("[^"]*"|'[^']*'|[^\s,;}=\]]+)/giu;
+  /((?:["']?[A-Za-z0-9_-]{0,32}?(?:secret|token|password|passwd|pwd|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret)s?["']?)\s*[:=]{1,2}\s*)("[^"]*"|'[^']*'|[^\s,;}=\]]+)/giu;
 const ENTROPY_TOKEN_RE = /[A-Za-z0-9_\-+/=]{24,}/gu;
 
 function shannonEntropy(token: string): number {
