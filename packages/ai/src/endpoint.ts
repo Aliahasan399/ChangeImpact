@@ -78,6 +78,15 @@ export function parseEndpointUrl(raw: string, kind: ProviderKind): URL {
       "AI provider base URL must not contain a fragment.",
     );
   }
+  if (url.port.length > 0) {
+    const port = Number(url.port);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      throw aiError(
+        "E_AI_ENDPOINT_REJECTED",
+        "AI provider base URL port is out of range.",
+      );
+    }
+  }
   if (kind === "remote" && url.protocol !== "https:") {
     throw aiError(
       "E_AI_ENDPOINT_REJECTED",
@@ -211,6 +220,8 @@ function groupsToBigInt(groups: readonly number[]): bigint {
 
 /** [network, prefixLength] IPv6 ranges that are never public destinations. */
 const BLOCKED_IPV6_LITERAL: readonly (readonly [string, number])[] = [
+  // IPv4-translated ::ffff:0:0:0/96 embeds arbitrary IPv4 like NAT64 (M2).
+  ["::ffff:0:0:0", 96],
   ["64:ff9b::", 96],
   ["64:ff9b:1::", 48],
   ["100::", 64],

@@ -4,6 +4,7 @@ import {
   classifyAddress,
   endpointIdentityFor,
   parseEndpointUrl,
+  parseIpv6Groups,
   resolveEndpoint,
   type EndpointLookup,
 } from "../src/index.js";
@@ -86,6 +87,10 @@ describe("classifyAddress — IPv6 special-purpose ranges", () => {
       "2002:7f00:1::1",
       "100::1",
       "64:ff9b::a9fe:a9fe",
+      // IPv4-translated ::ffff:0:0:0/96 embeds arbitrary IPv4 (review M2).
+      "::ffff:0:7f00:1",
+      "::ffff:0:127.0.0.1",
+      "::ffff:0:808:808",
       "64:ff9b:1::1",
       "3fff::1",
     ];
@@ -144,10 +149,40 @@ describe("parseEndpointUrl — scheme/credential/query rules", () => {
       ).toThrowError(expect.objectContaining({ code: "E_AI_ENDPOINT_REJECTED" }));
     }
   });
+  it("rejects port 0 as out of range", () => {
+    expect(() =>
+      parseEndpointUrl("https://api.example.com:0/v1", "remote"),
+    ).toThrowError(expect.objectContaining({ code: "E_AI_ENDPOINT_REJECTED" }));
+  });
   it("fails unparseable URLs as provider config", () => {
     expect(() => parseEndpointUrl("not a url", "remote")).toThrowError(
       expect.objectContaining({ code: "E_AI_PROVIDER_CONFIG" }),
     );
+  });
+});
+
+describe("parseIpv6Groups — malformed input contract (L6)", () => {
+  it("returns null for malformed literals", () => {
+    for (const bad of [
+      "",
+      "1:2:3:4:5:6:7:8:9",
+      "::ffff:999.1.1.1",
+      "fe80::1%eth0",
+      ":::",
+      "gggg::1",
+      "1::2::3",
+      "12345::",
+    ]) {
+      expect(parseIpv6Groups(bad), bad).toBeNull();
+    }
+  });
+  it("parses embedded dotted-quad tails", () => {
+    expect(parseIpv6Groups("::ffff:127.0.0.1")).toEqual([
+      0, 0, 0, 0, 0, 0xffff, 0x7f00, 0x0001,
+    ]);
+    expect(parseIpv6Groups("1:2:3:4:5:6:127.0.0.1")).toEqual([
+      1, 2, 3, 4, 5, 6, 0x7f00, 0x0001,
+    ]);
   });
 });
 

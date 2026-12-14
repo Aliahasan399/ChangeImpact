@@ -1,4 +1,3 @@
-export { aiError } from "./errors.js";
 export {
   classifyAddress,
   endpointIdentityFor,
@@ -12,11 +11,13 @@ export {
   type ProviderKind,
   type ResolvedEndpoint,
 } from "./endpoint.js";
-export {
-  defaultAiTransport,
-  type AiTransport,
-  type AiTransportRequest,
-  type AiTransportResponse,
+// defaultAiTransport and aiError stay package-internal (M4): the exported
+// surface is the provider factory plus types, so endpoint policy cannot be
+// bypassed by importing the raw socket layer.
+export type {
+  AiTransport,
+  AiTransportRequest,
+  AiTransportResponse,
 } from "./transport.js";
 export {
   ProviderConfigSchema,

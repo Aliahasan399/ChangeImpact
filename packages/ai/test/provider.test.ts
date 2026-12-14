@@ -88,6 +88,18 @@ describe("provider configuration", () => {
       ),
     ).toThrowError(expect.objectContaining({ code: "E_AI_PROVIDER_CONFIG" }));
   });
+  it("rejects CRLF/whitespace-bearing API keys at factory time (M1)", () => {
+    for (const bad of ["k\r\nX-Injected: 1", "   ", "a b", "key\u0001x"]) {
+      expect(
+        () =>
+          createOpenAiCompatibleProvider(
+            { kind: "remote", baseUrl: "https://api.example.test", model: "m" },
+            { apiKey: bad, transport: okTransport([]), lookup: PUBLIC_LOOKUP },
+          ),
+        JSON.stringify(bad),
+      ).toThrowError(expect.objectContaining({ code: "E_AI_PROVIDER_CONFIG" }));
+    }
+  });
   it("http remote base URL fails as endpoint rejection at factory time", () => {
     expect(() =>
       createOpenAiCompatibleProvider(
@@ -142,6 +154,56 @@ describe("provider request construction", () => {
       { code: "E_AI_ABORTED" },
     );
     expect(captured).toHaveLength(0);
+  });
+  it("null request/message entries fail typed, never raw TypeError (M3)", async () => {
+    const provider = remoteProvider(okTransport([]));
+    await expect(
+      provider.explain(null as unknown as ExplanationRequest),
+    ).rejects.toMatchObject({ code: "E_AI_PAYLOAD_INVALID" });
+    await expect(
+      provider.explain({
+        messages: [null],
+      } as unknown as ExplanationRequest),
+    ).rejects.toMatchObject({ code: "E_AI_PAYLOAD_INVALID" });
+  });
+  it("strips extra message fields before serialization (M3)", async () => {
+    const captured: AiTransportRequest[] = [];
+    const provider = remoteProvider(okTransport(captured));
+    await provider.explain({
+      messages: [
+        {
+          role: "user",
+          content: "hi",
+          tool_calls: [{ evil: 1 }],
+          name: "n",
+        },
+      ],
+    } as unknown as ExplanationRequest);
+    const sent = captured[0];
+    if (sent === undefined) throw new Error("no request captured");
+    const body = JSON.parse(sent.body) as {
+      messages: Record<string, unknown>[];
+    };
+    expect(body.messages).toEqual([{ role: "user", content: "hi" }]);
+  });
+  it("hung DNS lookup is bounded by timeout and abort (L4)", async () => {
+    const hanging = () => new Promise<never>(() => undefined);
+    const provider = createOpenAiCompatibleProvider(
+      {
+        kind: "remote",
+        baseUrl: "https://api.example.test",
+        model: "m",
+        timeoutMs: 1000,
+      },
+      { apiKey: "k", transport: okTransport([]), lookup: hanging },
+    );
+    await expect(provider.explain(REQUEST)).rejects.toMatchObject({
+      code: "E_AI_TIMEOUT",
+    });
+    const controller = new AbortController();
+    const pending = provider.explain(REQUEST, controller.signal);
+    setTimeout(() => controller.abort(), 50);
+    await expect(pending).rejects.toMatchObject({ code: "E_AI_ABORTED" });
   });
   it("invalid messages fail payload-invalid; oversized fails payload-limit", async () => {
     const provider = remoteProvider(okTransport([]));
@@ -242,6 +304,22 @@ describe("provider status and envelope mapping (ADR-032 R-G)", () => {
     [
       '{"choices":[{"message":{"role":"assistant","content":"hi"},"finish_reason":"tool_calls"}]}',
       "E_AI_PROVIDER_UNSUPPORTED",
+    ],
+    [
+      '{"choices":[{"message":{"role":"assistant","content":"hi"}}]}',
+      "E_AI_RESPONSE_INVALID",
+    ],
+    [
+      '{"choices":[{"message":{"role":"assistant","content":"hi","function_call":{"name":"f"}},"finish_reason":"stop"}]}',
+      "E_AI_RESPONSE_INVALID",
+    ],
+    [
+      '{"choices":[{"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"},{"message":{"role":"assistant","content":"x","tool_calls":[]},"finish_reason":"tool_calls"}]}',
+      "E_AI_RESPONSE_INVALID",
+    ],
+    [
+      '{"choices":[{"message":{"role":"assistant","content":"   "},"finish_reason":"stop"}]}',
+      "E_AI_RESPONSE_INVALID",
     ],
   ])("rejects malformed envelope %s", async (body, code) => {
     const provider = remoteProvider(transportWith(200, body));
