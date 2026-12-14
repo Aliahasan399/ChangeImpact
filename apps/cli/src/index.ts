@@ -15,12 +15,26 @@ import {
   AI_DATA_CATEGORIES,
   EXPLAIN_PROMPT_VERSION,
   assertFeatureGates,
+  buildFallbackExplanation,
+  buildFindingPayload,
+  checkConsent,
   consentIdentityFor,
+  createOpenAiCompatibleProvider,
+  explainFindingWithProvider,
   grantConsent,
+  ProviderConfigSchema,
+  loadConsentStore,
   resolveAiEnvSettings,
   resolveConfigDir,
   resolveProviderSettings,
   revokeConsent,
+  serializeExplanation,
+  type AiEnvField,
+  type AiEnvSettings,
+  type AiExplanationArtifact,
+  type ConsentIdentity,
+  type BuiltPayload,
+  type ExplanationProvider,
   type ProviderKind,
 } from "@changeimpact/ai";
 import {
@@ -35,13 +49,19 @@ import {
 import {
   buildChangeReport,
   buildImpactReport,
+  parseImpactReport,
   renderMarkdownReport,
   stringifyChangeReport,
   stringifyImpactReport,
   type ChangeReport,
+  type ImpactReport,
   type ImpactReportV11,
 } from "@changeimpact/report";
 import { Command, CommanderError } from "commander";
+import {
+  formatDryRunPreview,
+  formatExplanationText,
+} from "./explain-format.js";
 import {
   formatChangeSummary,
   formatImpactSummary,
@@ -603,7 +623,8 @@ export async function executeAiConsent(
     modelId: identity.modelId,
     maxPayloadBytes: settings.maxPayloadBytes,
   });
-  print(sanitizeTerminal(preview));
+  // Per-line sanitization (MEDIUM-1): whole-string would mangle newlines.
+  print(preview.split("\n").map(sanitizeTerminal).join("\n"));
 
   let accepted: boolean;
   if (options.yes === true) {
@@ -637,9 +658,9 @@ export async function executeAiConsent(
     { startedAt },
   );
   print(
-    sanitizeTerminal(
-      `Consent recorded for repository ${repositoryId}. Revoke it any time with: changeimpact ai revoke --repo ${options.repo}\n`,
-    ),
+    `${sanitizeTerminal(
+      `Consent recorded for repository ${repositoryId}. Revoke it any time with: changeimpact ai revoke --repo ${options.repo}`,
+    )}\n`,
   );
   return 0;
 }
@@ -696,6 +717,409 @@ export async function executeAiRevoke(
     print("No AI consent record found for this repository.\n");
   }
   return 0;
+}
+
+const REPORT_HARD_MAX_BYTES = 64 * 1024 * 1024;
+
+async function readReportFile(reportPath: string): Promise<string> {
+  const resolvedPath = path.resolve(reportPath);
+  const preStat = await fs.stat(resolvedPath).catch(() => undefined);
+  if (preStat === undefined) {
+    throw new ChangeImpactError(
+      "E_REPO_NOT_FOUND",
+      `Report file is not accessible: ${reportPath}`,
+    );
+  }
+  if (!preStat.isFile()) {
+    throw new ChangeImpactError(
+      "E_USAGE",
+      `Report path is not a file: ${reportPath}`,
+    );
+  }
+  let handle;
+  try {
+    handle = await fs.open(resolvedPath, "r");
+  } catch {
+    throw new ChangeImpactError(
+      "E_REPO_NOT_FOUND",
+      `Report file is not accessible: ${reportPath}`,
+    );
+  }
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile()) {
+      throw new ChangeImpactError(
+        "E_USAGE",
+        `Report path is not a file: ${reportPath}`,
+      );
+    }
+    if (stat.size > REPORT_HARD_MAX_BYTES) {
+      throw new ChangeImpactError(
+        "E_LIMIT_EXCEEDED",
+        `Report artifact exceeds the ${REPORT_HARD_MAX_BYTES}-byte hard cap.`,
+      );
+    }
+    const bytes = await handle.readFile();
+    if (bytes.length > REPORT_HARD_MAX_BYTES) {
+      throw new ChangeImpactError(
+        "E_LIMIT_EXCEEDED",
+        `Report artifact exceeds the ${REPORT_HARD_MAX_BYTES}-byte hard cap.`,
+      );
+    }
+    return bytes.toString("utf8");
+  } catch (error) {
+    if (isChangeImpactError(error)) throw error;
+    throw new ChangeImpactError(
+      "E_REPO_NOT_FOUND",
+      `Report file is not accessible: ${reportPath}`,
+    );
+  } finally {
+    await handle.close().catch(() => undefined);
+  }
+}
+
+export interface ExplainCommandOptions {
+  run?: string;
+  finding?: string;
+  dryRun?: boolean;
+  allowAi?: boolean;
+  fallback?: boolean;
+  format?: string;
+  out?: string;
+  repo?: string;
+  providerKind?: string;
+  baseUrl?: string;
+  model?: string;
+  timeoutMs?: number;
+  maxResponseBytes?: number;
+  maxPayloadBytes?: number;
+  env?: NodeJS.ProcessEnv;
+  print?: (text: string) => void;
+  /** Test seam: replaces provider construction (gates still enforced). */
+  providerOverride?: ExplanationProvider;
+}
+
+export interface ExplainExecutionResult {
+  readonly artifact: AiExplanationArtifact | null;
+  readonly dryRun: BuiltPayload | null;
+}
+
+function overriddenEnvFields(
+  options: ExplainCommandOptions,
+): Set<AiEnvField> {
+  const fields = new Set<AiEnvField>();
+  if (options.providerKind !== undefined) fields.add("providerKind");
+  if (options.timeoutMs !== undefined) fields.add("timeoutMs");
+  if (options.maxResponseBytes !== undefined) fields.add("maxResponseBytes");
+  if (options.maxPayloadBytes !== undefined) fields.add("maxPayloadBytes");
+  return fields;
+}
+
+/**
+ * `explain` surface (ADR-032 items 3/5/8/9): deterministic fallback by
+ * default, dry-run preview with no network, or the full four-gate AI
+ * chain (feature → workspace → recorded consent → invocation). AI output
+ * is a separate artifact; the report bytes are never modified.
+ */
+export async function executeExplain(
+  options: ExplainCommandOptions = {},
+): Promise<ExplainExecutionResult> {
+  const print =
+    options.print ?? ((text: string) => process.stdout.write(text));
+  const modeCount =
+    (options.dryRun === true ? 1 : 0) +
+    (options.allowAi === true ? 1 : 0) +
+    (options.fallback === true ? 1 : 0);
+  if (modeCount > 1) {
+    throw new ChangeImpactError(
+      "E_USAGE",
+      "Use only one of --dry-run, --allow-ai, or --fallback.",
+    );
+  }
+  if (options.run === undefined || options.run.length === 0) {
+    throw new ChangeImpactError(
+      "E_USAGE",
+      "The --run <report.json> option is required for the explain command.",
+    );
+  }
+  if (options.finding === undefined || options.finding.length === 0) {
+    throw new ChangeImpactError(
+      "E_USAGE",
+      "The --finding <id> option is required for the explain command.",
+    );
+  }
+  const format = options.format ?? "text";
+  if (format !== "text" && format !== "json") {
+    throw new ChangeImpactError(
+      "E_USAGE",
+      `Unsupported format "${format}". Use "text" or "json".`,
+    );
+  }
+
+  const reportText = await readReportFile(options.run);
+  let report: ImpactReport;
+  try {
+    report = parseImpactReport(JSON.parse(reportText) as unknown);
+  } catch {
+    throw new ChangeImpactError(
+      "E_SCHEMA",
+      "Report failed validation against the impact-report schema.",
+    );
+  }
+
+  const writeOutput = async (output: string): Promise<void> => {
+    if (options.out !== undefined) {
+      await fs.writeFile(path.resolve(options.out), output, "utf8");
+      process.stderr.write(`Wrote ${options.out}\n`);
+    } else {
+      print(output);
+    }
+  };
+
+  if (options.dryRun === true) {
+    // Tolerant settings resolution (LOW-2): broken provider env must not
+    // block a local preview; only the payload budget matters here.
+    let envSettings: AiEnvSettings | undefined;
+    try {
+      envSettings = resolveAiEnvSettings(
+        options.env ?? process.env,
+        process.platform,
+        overriddenEnvFields(options),
+      );
+    } catch {
+      envSettings = undefined;
+    }
+    const providerKind = parseProviderKindFlag(options.providerKind);
+    const flagSettings = {
+      ...(providerKind !== undefined ? { providerKind } : {}),
+      ...(options.baseUrl !== undefined ? { baseUrl: options.baseUrl } : {}),
+      ...(options.model !== undefined ? { model: options.model } : {}),
+      ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+      ...(options.maxResponseBytes !== undefined
+        ? { maxResponseBytes: options.maxResponseBytes }
+        : {}),
+      ...(options.maxPayloadBytes !== undefined
+        ? { maxPayloadBytes: options.maxPayloadBytes }
+        : {}),
+    };
+    const settings =
+      envSettings !== undefined
+        ? resolveProviderSettings(flagSettings, envSettings)
+        : {
+            ...flagSettings,
+            timeoutMs: options.timeoutMs ?? 30000,
+            maxResponseBytes: options.maxResponseBytes ?? 1024 * 1024,
+            maxPayloadBytes: options.maxPayloadBytes ?? 16384,
+          };
+    const built = buildFindingPayload(report, options.finding, {
+      maxPayloadBytes: settings.maxPayloadBytes,
+    });
+    let identity: ConsentIdentity | undefined;
+    try {
+      identity = consentIdentityFor(settings);
+    } catch {
+      // Preview stays available without provider configuration (R-D).
+    }
+    // Consent-budget honesty (MEDIUM-2): if a record exists with a
+    // different budget, --allow-ai would fail exact-match — warn here.
+    let consentWarning: string | undefined;
+    if (envSettings !== undefined) {
+      try {
+        const store = await loadConsentStore(envSettings.configDir);
+        const record = store.records.find(
+          (entry) => entry.repositoryId === report.scan.repositoryId,
+        );
+        if (
+          record !== undefined &&
+          record.maxPayloadBytes !== settings.maxPayloadBytes
+        ) {
+          consentWarning = `Warning: consented payload budget is ${record.maxPayloadBytes} bytes but configured is ${settings.maxPayloadBytes}; --allow-ai would fail the consent check.`;
+        }
+      } catch {
+        // Read-only best effort; preview must not fail on store state.
+      }
+    }
+    if (format === "json") {
+      await writeOutput(
+        `${JSON.stringify(
+          {
+            dryRun: true,
+            providerId: identity?.providerId ?? null,
+            endpointIdentity: identity?.endpointIdentity ?? null,
+            model: identity?.modelId ?? null,
+            configuredBudgetBytes: settings.maxPayloadBytes,
+            ...(consentWarning !== undefined
+              ? { consentWarning }
+              : {}),
+            preview: built.preview,
+            payload: built.payload,
+          },
+          null,
+          2,
+        )}\n`,
+      );
+    } else {
+      await writeOutput(
+        formatDryRunPreview(
+          built.preview,
+          built.serialized,
+          settings.maxPayloadBytes,
+          {
+            providerLine:
+              identity !== undefined
+                ? `Provider: ${identity.providerId} (${identity.providerKind} endpoint)`
+                : "Provider: not fully configured (kind/base-url/model)",
+            endpointLine:
+              identity !== undefined
+                ? `Endpoint: ${identity.endpointIdentity}`
+                : "Endpoint: -",
+            modelLine:
+              identity !== undefined ? `Model: ${identity.modelId}` : "Model: -",
+          },
+          consentWarning,
+        ),
+      );
+    }
+    return { artifact: null, dryRun: built };
+  }
+
+  if (options.allowAi !== true) {
+    const artifact = buildFallbackExplanation(report, options.finding);
+    await writeOutput(
+      format === "json"
+        ? serializeExplanation(artifact)
+        : formatExplanationText(artifact),
+    );
+    return { artifact, dryRun: null };
+  }
+
+  // Four-gate AI chain. Order: feature → workspace → consent → invocation
+  // already asserted by the explicit --allow-ai flag reaching this branch.
+  // Gate env vars are checked BEFORE full env parsing (LOW-3) so garbage
+  // provider settings cannot mask a disabled-feature outcome.
+  const rawEnv = options.env ?? process.env;
+  if (rawEnv["CHANGEIMPACT_AI_ENABLED"] !== "1") {
+    throw new ChangeImpactError(
+      "E_AI_DISABLED",
+      "AI features are disabled (CHANGEIMPACT_AI_ENABLED is not 1).",
+      { reason: "feature-disabled" },
+    );
+  }
+  if (rawEnv["CHANGEIMPACT_AI_WORKSPACE_POLICY"] !== "allow") {
+    throw new ChangeImpactError(
+      "E_AI_DISABLED",
+      "AI features are not allowed by workspace policy.",
+      { reason: "workspace-denied" },
+    );
+  }
+  const envSettings = resolveAiEnvSettings(
+    options.env ?? process.env,
+    process.platform,
+    overriddenEnvFields(options),
+  );
+  assertFeatureGates(envSettings);
+  const providerKind = parseProviderKindFlag(options.providerKind);
+  const settings = resolveProviderSettings(
+    {
+      ...(providerKind !== undefined ? { providerKind } : {}),
+      ...(options.baseUrl !== undefined ? { baseUrl: options.baseUrl } : {}),
+      ...(options.model !== undefined ? { model: options.model } : {}),
+      ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+      ...(options.maxResponseBytes !== undefined
+        ? { maxResponseBytes: options.maxResponseBytes }
+        : {}),
+      ...(options.maxPayloadBytes !== undefined
+        ? { maxPayloadBytes: options.maxPayloadBytes }
+        : {}),
+    },
+    envSettings,
+  );
+  const identity = consentIdentityFor(settings);
+
+  const repositoryId = report.scan.repositoryId;
+  if (options.repo !== undefined && options.repo.length > 0) {
+    const resolved = await resolveRepositoryIdForPath(options.repo);
+    if (resolved.repositoryId !== repositoryId) {
+      throw new ChangeImpactError(
+        "E_AI_CONSENT_REQUIRED",
+        "Valid recorded AI consent is required for this repository and provider.",
+        { reason: "repository-mismatch" },
+      );
+    }
+    await assertConfigDirOutsideRepo(envSettings.configDir, resolved.root);
+  }
+  await checkConsent(envSettings.configDir, {
+    repositoryId,
+    providerKind: identity.providerKind,
+    providerId: identity.providerId,
+    endpointIdentity: identity.endpointIdentity,
+    modelId: identity.modelId,
+    promptVersion: EXPLAIN_PROMPT_VERSION,
+    maxPayloadBytes: settings.maxPayloadBytes,
+  });
+
+  // Test seam (LOW-1): an override must present the consent-bound
+  // identity exactly, never an unrelated provider/model/endpoint.
+  if (options.providerOverride !== undefined) {
+    const override = options.providerOverride;
+    if (
+      override.id !== identity.providerId ||
+      override.kind !== identity.providerKind ||
+      override.endpointIdentity !== identity.endpointIdentity ||
+      override.model !== identity.modelId
+    ) {
+      throw new ChangeImpactError(
+        "E_AI_PROVIDER_CONFIG",
+        "Provider override does not match the configured consent identity.",
+      );
+    }
+    // Factory-equivalent validation (LOW-1): bounds and remote-key
+    // presence are enforced for overrides exactly as for the factory.
+    const configCheck = ProviderConfigSchema.safeParse({
+      kind: identity.providerKind,
+      baseUrl: settings.baseUrl ?? "",
+      model: identity.modelId,
+      timeoutMs: settings.timeoutMs,
+      maxResponseBytes: settings.maxResponseBytes,
+    });
+    if (!configCheck.success) {
+      throw new ChangeImpactError(
+        "E_AI_PROVIDER_CONFIG",
+        "AI provider configuration is invalid.",
+      );
+    }
+    if (identity.providerKind === "remote" && envSettings.apiKey === undefined) {
+      throw new ChangeImpactError(
+        "E_AI_PROVIDER_CONFIG",
+        "Remote AI provider requires an API key.",
+      );
+    }
+  }
+  const provider =
+    options.providerOverride ??
+    createOpenAiCompatibleProvider(
+      {
+        kind: identity.providerKind,
+        baseUrl: settings.baseUrl ?? "",
+        model: identity.modelId,
+        timeoutMs: settings.timeoutMs,
+        maxResponseBytes: settings.maxResponseBytes,
+      },
+      {
+        ...(envSettings.apiKey !== undefined
+          ? { apiKey: envSettings.apiKey }
+          : {}),
+      },
+    );
+  const artifact = await explainFindingWithProvider(report, options.finding, provider, {
+    maxPayloadBytes: settings.maxPayloadBytes,
+  });
+  await writeOutput(
+    format === "json"
+      ? serializeExplanation(artifact)
+      : formatExplanationText(artifact),
+  );
+  return { artifact, dryRun: null };
 }
 
 const AI_USAGE_CODES = new Set([
@@ -833,6 +1257,35 @@ export async function main(
     )
     .action(async (options: AiRevokeCommandOptions) => {
       await executeAiRevoke(options);
+    });
+
+  program
+    .command("explain")
+    .description("Explain one finding from an impact report (deterministic fallback by default; AI only with --allow-ai and recorded consent)")
+    .requiredOption("--run <report.json>", "impact report JSON artifact")
+    .requiredOption("--finding <id>", "finding ID to explain")
+    .option("--dry-run", "preview the exact AI payload; no provider request")
+    .option("--allow-ai", "request a provider explanation (consent-gated)")
+    .option("--fallback", "deterministic offline explanation")
+    .option("--format <format>", "output format: text or json", "text")
+    .option("--out <file>", "write the explanation to a file")
+    .option("--repo <path>", "repository checkout (consent identity check; --allow-ai only)")
+    .option("--provider-kind <kind>", "provider kind: remote or local")
+    .option("--base-url <url>", "provider base URL")
+    .option("--model <id>", "provider model identifier")
+    .option("--timeout-ms <ms>", "provider timeout in milliseconds", parsePositiveInteger)
+    .option(
+      "--max-response-bytes <bytes>",
+      "maximum provider response size in bytes",
+      parsePositiveInteger,
+    )
+    .option(
+      "--max-payload-bytes <bytes>",
+      "maximum payload budget in bytes",
+      parsePositiveInteger,
+    )
+    .action(async (options: ExplainCommandOptions) => {
+      await executeExplain(options);
     });
 
   try {
