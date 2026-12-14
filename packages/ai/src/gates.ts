@@ -36,6 +36,13 @@ function parseBoundedInt(
   label: string,
 ): number | undefined {
   if (raw === undefined || raw.length === 0) return undefined;
+  // Strict decimal only (LOW): no hex/floats/whitespace via Number().
+  if (!/^\d+$/u.test(raw)) {
+    throw aiError(
+      "E_AI_PROVIDER_CONFIG",
+      `AI setting ${label} is out of range.`,
+    );
+  }
   const value = Number(raw);
   if (!Number.isSafeInteger(value) || value < min || value > max) {
     throw aiError(
@@ -52,11 +59,21 @@ export function normalizeApiKey(raw: string | undefined): string | undefined {
   return raw;
 }
 
+/** Env fields a CLI flag already supplies; invalid env values are skipped. */
+export type AiEnvField =
+  | "providerKind"
+  | "timeoutMs"
+  | "maxResponseBytes"
+  | "maxPayloadBytes";
+
 export function resolveAiEnvSettings(
   env: NodeJS.ProcessEnv = process.env,
   platform: string = process.platform,
+  overridden: ReadonlySet<AiEnvField> = new Set(),
 ): AiEnvSettings {
-  const kindRaw = env["CHANGEIMPACT_AI_PROVIDER_KIND"];
+  const kindRaw = overridden.has("providerKind")
+    ? undefined
+    : env["CHANGEIMPACT_AI_PROVIDER_KIND"];
   let providerKind: ProviderKind | undefined;
   if (kindRaw !== undefined && kindRaw.length > 0) {
     if (kindRaw !== "remote" && kindRaw !== "local") {
@@ -69,24 +86,27 @@ export function resolveAiEnvSettings(
   }
   const baseUrl = env["CHANGEIMPACT_AI_BASE_URL"];
   const model = env["CHANGEIMPACT_AI_MODEL"];
-  const timeoutMs = parseBoundedInt(
-    env["CHANGEIMPACT_AI_TIMEOUT_MS"],
-    1000,
-    120_000,
-    "timeout",
-  );
-  const maxResponseBytes = parseBoundedInt(
-    env["CHANGEIMPACT_AI_MAX_RESPONSE_BYTES"],
-    1024,
-    4 * 1024 * 1024,
-    "response cap",
-  );
-  const maxPayloadBytes = parseBoundedInt(
-    env["CHANGEIMPACT_AI_MAX_PAYLOAD_BYTES"],
-    1024,
-    HARD_MAX_PAYLOAD_BYTES,
-    "payload budget",
-  );
+  // Fields overridden by a CLI flag skip env parsing entirely (M4/R-D):
+  // an invalid env value cannot break a command that overrides it.
+  const timeoutMs = overridden.has("timeoutMs")
+    ? undefined
+    : parseBoundedInt(env["CHANGEIMPACT_AI_TIMEOUT_MS"], 1000, 120_000, "timeout");
+  const maxResponseBytes = overridden.has("maxResponseBytes")
+    ? undefined
+    : parseBoundedInt(
+        env["CHANGEIMPACT_AI_MAX_RESPONSE_BYTES"],
+        1024,
+        4 * 1024 * 1024,
+        "response cap",
+      );
+  const maxPayloadBytes = overridden.has("maxPayloadBytes")
+    ? undefined
+    : parseBoundedInt(
+        env["CHANGEIMPACT_AI_MAX_PAYLOAD_BYTES"],
+        1024,
+        HARD_MAX_PAYLOAD_BYTES,
+        "payload budget",
+      );
   const apiKey = normalizeApiKey(env["CHANGEIMPACT_AI_API_KEY"]);
   return {
     enabled: env["CHANGEIMPACT_AI_ENABLED"] === "1",

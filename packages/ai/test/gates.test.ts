@@ -48,6 +48,28 @@ describe("resolveAiEnvSettings — defaults off", () => {
       resolveAiEnvSettings({ ...BASE_ENV, CHANGEIMPACT_AI_TIMEOUT_MS: "soon" }),
     ).toThrowError(expect.objectContaining({ code: "E_AI_PROVIDER_CONFIG" }));
   });
+  it("strict decimal numerics only (LOW)", () => {
+    for (const bad of ["0x3e8", "1e3", " 1000", "1000.0", "-5"]) {
+      expect(
+        () =>
+          resolveAiEnvSettings({ ...BASE_ENV, CHANGEIMPACT_AI_TIMEOUT_MS: bad }),
+        bad,
+      ).toThrowError(expect.objectContaining({ code: "E_AI_PROVIDER_CONFIG" }));
+    }
+  });
+  it("flag-overridden fields skip invalid env values (M4)", () => {
+    const settings = resolveAiEnvSettings(
+      {
+        ...BASE_ENV,
+        CHANGEIMPACT_AI_PROVIDER_KIND: "cloud",
+        CHANGEIMPACT_AI_MAX_PAYLOAD_BYTES: "soon",
+      },
+      "linux",
+      new Set(["providerKind", "maxPayloadBytes"]),
+    );
+    expect(settings.providerKind).toBeUndefined();
+    expect(settings.maxPayloadBytes).toBeUndefined();
+  });
   it("empty API key env normalizes to absent", () => {
     expect(normalizeApiKey("")).toBeUndefined();
     expect(normalizeApiKey(undefined)).toBeUndefined();

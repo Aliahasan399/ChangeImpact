@@ -228,6 +228,36 @@ describe("corrupt store fail-closed behavior (R-E)", () => {
     });
   });
 
+  it("calendar-invalid timestamps are corrupt (MEDIUM-1)", async () => {
+    await grantConsent(dir, intent());
+    const file = consentStorePath(dir);
+    for (const bad of [
+      "2026-99-99T99:99:99Z",
+      "2026-02-30T00:00:00Z",
+      "2026-01-01T00:00:00+99:99",
+      "2026-01-01T25:00:00Z",
+    ]) {
+      const store = JSON.parse(await fs.readFile(file, "utf8")) as ConsentStore;
+      const record = store.records[0];
+      if (record === undefined) throw new Error("expected record");
+      record.grantedAt = bad;
+      await fs.writeFile(file, JSON.stringify(store), "utf8");
+      await expect(loadConsentStore(dir), bad).rejects.toMatchObject({
+        details: { reason: "corrupt-store" },
+      });
+    }
+  });
+
+  it("oversized identity fields fail typed config, never raw ZodError (MEDIUM-2)", async () => {
+    const error = await grantConsent(
+      dir,
+      intent({ modelId: "x".repeat(201) }),
+    ).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as { code?: unknown }).code).toBe("E_AI_PROVIDER_CONFIG");
+    expect((error as Error).name).not.toBe("ZodError");
+  });
+
   it("oversized store file is corrupt", async () => {
     await fs.writeFile(
       consentStorePath(dir),
@@ -253,6 +283,39 @@ describe("locking (R-E)", () => {
       "utf8",
     );
     await grantConsent(dir, intent());
+    await expect(checkConsent(dir, expectation())).resolves.toBeDefined();
+  });
+
+  it("steals a lock held by a dead pid even when fresh (MEDIUM-3)", async () => {
+    const lockPath = path.join(dir, "ai-consent.lock");
+    await fs.writeFile(
+      lockPath,
+      JSON.stringify({
+        pid: 99999999,
+        token: "dead-token",
+        createdAt: new Date().toISOString(),
+      }),
+      "utf8",
+    );
+    await grantConsent(dir, intent());
+    await expect(checkConsent(dir, expectation())).resolves.toBeDefined();
+  });
+
+  it("garbage-date lock falls back to mtime staleness (MEDIUM-3)", async () => {
+    const lockPath = path.join(dir, "ai-consent.lock");
+    await fs.writeFile(
+      lockPath,
+      JSON.stringify({ pid: process.pid, token: "x", createdAt: "garbage" }),
+      "utf8",
+    );
+    // Fresh mtime: cannot steal (bounded by the retry budget).
+    await expect(
+      grantConsent(dir, intent(), { timeoutMs: 250 }),
+    ).rejects.toMatchObject({ details: { reason: "lock-timeout" } });
+    // Aged mtime: stealable.
+    const past = new Date(Date.now() - 120_000);
+    await fs.utimes(lockPath, past, past);
+    await grantConsent(dir, intent(), { timeoutMs: 250 });
     await expect(checkConsent(dir, expectation())).resolves.toBeDefined();
   });
 

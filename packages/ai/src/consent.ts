@@ -29,13 +29,46 @@ export const HARD_MAX_PAYLOAD_BYTES = 64 * 1024;
 const MAX_STORE_BYTES = 1024 * 1024;
 const MAX_RECORDS = 1000;
 const HEX64 = /^[a-f0-9]{64}$/u;
-const ISO_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/u;
+const ISO_TIMESTAMP =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d+)?(Z|[+-](\d{2}):(\d{2}))$/u;
+
+/**
+ * Calendar-valid ISO-8601 check (MEDIUM-1): regex shape plus real ranges
+ * (month/day incl. leap years, time, offset) — Date.parse alone rolls
+ * Feb-30 over and yields NaN for month-99, either of which would corrupt
+ * the revocation-resurrection guard's comparisons.
+ */
+export function isValidTimestamp(value: string): boolean {
+  const match = ISO_TIMESTAMP.exec(value);
+  if (match === null) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6]);
+  if (month < 1 || month > 12 || hour > 23 || minute > 59 || second > 59) {
+    return false;
+  }
+  const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+  const daysInMonth = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][
+    month - 1
+  ];
+  if (daysInMonth === undefined || day < 1 || day > daysInMonth) return false;
+  if (match[9] !== undefined) {
+    const offsetHour = Number(match[9]);
+    const offsetMinute = Number(match[10]);
+    if (offsetHour > 14 || offsetMinute > 59) return false;
+    if (offsetHour === 14 && offsetMinute > 0) return false;
+  }
+  return Number.isFinite(Date.parse(value));
+}
 
 function timestampString(): z.ZodString {
   return z
     .string()
     .max(40)
-    .regex(ISO_TIMESTAMP, "expected ISO-8601 timestamp");
+    .refine((value) => isValidTimestamp(value), "expected valid ISO-8601 timestamp");
 }
 
 export const ConsentRecordSchema = z.strictObject({
@@ -119,14 +152,25 @@ export function resolveConfigDir(
         "APPDATA is not set; cannot locate the user config directory.",
       );
     }
+    if (!path.isAbsolute(appData)) {
+      throw aiError(
+        "E_AI_PROVIDER_CONFIG",
+        "APPDATA must be an absolute path.",
+      );
+    }
     return path.join(appData, "changeimpact");
   }
   const xdg = env["XDG_CONFIG_HOME"];
   if (xdg !== undefined && xdg.length > 0 && path.isAbsolute(xdg)) {
     return path.join(xdg, "changeimpact");
   }
-  const home = env["HOME"] ?? os.homedir();
-  if (home.length === 0) {
+  // Relative HOME is ignored in favor of the OS home lookup (LOW).
+  const envHome = env["HOME"];
+  const home =
+    envHome !== undefined && envHome.length > 0 && path.isAbsolute(envHome)
+      ? envHome
+      : os.homedir();
+  if (home.length === 0 || !path.isAbsolute(home)) {
     throw aiError(
       "E_AI_PROVIDER_CONFIG",
       "HOME is not set; cannot locate the user config directory.",
@@ -154,15 +198,22 @@ function corruptStoreError(): Error {
 /** Strict load: missing file = empty store; anything malformed fails closed. */
 export async function loadConsentStore(dir: string): Promise<ConsentStore> {
   const file = consentStorePath(dir);
-  let bytes: Buffer;
+  let stat;
   try {
-    bytes = await fs.readFile(file);
+    stat = await fs.stat(file);
   } catch (error) {
     if ((error as { code?: unknown }).code === "ENOENT") {
       return emptyStore();
     }
     throw corruptStoreError();
   }
+  // Cap by stat before reading (LOW): never pull an oversized file in.
+  if (!stat.isFile() || stat.size > MAX_STORE_BYTES) {
+    throw corruptStoreError();
+  }
+  const bytes = await fs.readFile(file).catch(() => {
+    throw corruptStoreError();
+  });
   if (bytes.length > MAX_STORE_BYTES) {
     throw corruptStoreError();
   }
@@ -199,7 +250,16 @@ export async function saveConsentStore(
   dir: string,
   store: ConsentStore,
 ): Promise<void> {
-  const checked = ConsentStoreSchema.parse(store);
+  let checked: ConsentStore;
+  try {
+    checked = ConsentStoreSchema.parse(store);
+  } catch {
+    // Never leak a raw ZodError: callers get a typed config failure (M2).
+    throw aiError(
+      "E_AI_PROVIDER_CONFIG",
+      "AI consent record is invalid.",
+    );
+  }
   await fs.mkdir(dir, { recursive: true, mode: 0o700 });
   if (process.platform !== "win32") {
     await fs.chmod(dir, 0o700).catch(() => undefined);
@@ -214,15 +274,39 @@ export async function saveConsentStore(
     await handle.sync();
     await handle.close();
     handle = undefined;
+    // Mode assertion happens BEFORE rename (M2): a failure here leaves the
+    // previous store intact instead of reporting failure after persisting.
+    if (process.platform !== "win32") {
+      await fs.chmod(temp, 0o600).catch(() => undefined);
+      await assertPosixModes(dir, temp);
+    }
     await fs.rename(temp, target);
   } catch (error) {
     if (handle !== undefined) await handle.close().catch(() => undefined);
     await fs.unlink(temp).catch(() => undefined);
     throw error;
   }
-  if (process.platform !== "win32") {
-    await fs.chmod(target, 0o600).catch(() => undefined);
-    await assertPosixModes(dir, target);
+  // Best-effort hygiene: sweep crash-orphaned temp files older than a
+  // minute and fsync the directory so the rename itself is durable.
+  try {
+    const entries = await fs.readdir(dir);
+    for (const entry of entries) {
+      if (!entry.includes(".tmp")) continue;
+      const candidate = path.join(dir, entry);
+      const stat = await fs.stat(candidate).catch(() => undefined);
+      if (stat !== undefined && Date.now() - stat.mtimeMs > 60_000) {
+        await fs.unlink(candidate).catch(() => undefined);
+      }
+    }
+    if (process.platform !== "win32") {
+      const dirHandle = await fs.open(dir, "r").catch(() => undefined);
+      if (dirHandle !== undefined) {
+        await dirHandle.sync().catch(() => undefined);
+        await dirHandle.close().catch(() => undefined);
+      }
+    }
+  } catch {
+    // Hygiene is best-effort; the store itself is already saved.
   }
 }
 
@@ -243,7 +327,9 @@ function pidAlive(pid: number): boolean {
     process.kill(pid, 0);
     return true;
   } catch (error) {
-    return (error as { code?: unknown }).code === "EPERM";
+    // ESRCH is the only proof of death; EPERM/other mean "assume alive"
+    // (M3: never steal on an unprovable verdict).
+    return (error as { code?: unknown }).code !== "ESRCH";
   }
 }
 
@@ -252,36 +338,45 @@ async function readLockFile(lockPath: string): Promise<LockInfo | null> {
     const parsed: unknown = JSON.parse(await fs.readFile(lockPath, "utf8"));
     if (typeof parsed !== "object" || parsed === null) return null;
     const info = parsed as Record<string, unknown>;
+    const pid = info["pid"];
+    const token = info["token"];
+    const createdAt = info["createdAt"];
     if (
-      typeof info["pid"] !== "number" ||
-      typeof info["token"] !== "string" ||
-      typeof info["createdAt"] !== "string"
+      typeof pid !== "number" ||
+      !Number.isSafeInteger(pid) ||
+      pid <= 0 ||
+      typeof token !== "string" ||
+      token.length === 0 ||
+      typeof createdAt !== "string" ||
+      !isValidTimestamp(createdAt)
     ) {
       return null;
     }
-    return {
-      pid: info["pid"],
-      token: info["token"],
-      createdAt: info["createdAt"],
-    };
+    return { pid, token, createdAt };
   } catch {
     return null;
   }
 }
 
-async function isStaleLock(lockPath: string, info: LockInfo | null): Promise<boolean> {
-  if (info === null) {
-    // Unparseable lock: fall back to mtime age only.
-    try {
-      const stat = await fs.stat(lockPath);
-      return Date.now() - stat.mtimeMs > LOCK_STALE_MS;
-    } catch {
-      return false;
-    }
+/**
+ * Staleness (M3): aged mtime always stales; a validated dead pid stales; a
+ * validated live pid stales only when its (valid) createdAt is aged or in
+ * the future beyond clock skew. Anything unparseable falls back to mtime,
+ * which is fresh for a just-created lock — bounded, never permanent.
+ */
+async function isStaleLock(lockPath: string): Promise<boolean> {
+  let stat;
+  try {
+    stat = await fs.stat(lockPath);
+  } catch {
+    return false;
   }
+  if (Date.now() - stat.mtimeMs > LOCK_STALE_MS) return true;
+  const info = await readLockFile(lockPath);
+  if (info === null) return false;
   if (!pidAlive(info.pid)) return true;
-  const created = Date.parse(info.createdAt);
-  return Number.isNaN(created) ? false : Date.now() - created > LOCK_STALE_MS;
+  const age = Date.now() - Date.parse(info.createdAt);
+  return age > LOCK_STALE_MS || age < -5000;
 }
 
 export interface ConsentLockOptions {
@@ -295,6 +390,9 @@ export async function withConsentLock<T>(
   options: ConsentLockOptions = {},
 ): Promise<T> {
   await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+  if (process.platform !== "win32") {
+    await fs.chmod(dir, 0o700).catch(() => undefined);
+  }
   const lockPath = path.join(dir, LOCK_FILE);
   const token = randomUUID();
   const deadline = Date.now() + (options.timeoutMs ?? LOCK_RETRY_MS);
@@ -307,15 +405,27 @@ export async function withConsentLock<T>(
           JSON.stringify({ pid: process.pid, token, createdAt: new Date().toISOString() }),
           "utf8",
         );
-      } finally {
-        await handle.close();
+      } catch (writeError) {
+        // Orphan-lock cleanup (M3): never leave an empty lock bricking
+        // later mutations for the stale window.
+        await handle.close().catch(() => undefined);
+        await fs.unlink(lockPath).catch(() => undefined);
+        throw writeError;
       }
+      await handle.close();
       acquired = true;
     } catch (error) {
       if ((error as { code?: unknown }).code !== "EEXIST") throw error;
-      const info = await readLockFile(lockPath);
-      if (await isStaleLock(lockPath, info)) {
-        await fs.unlink(lockPath).catch(() => undefined);
+      if (await isStaleLock(lockPath)) {
+        // Steal by rename (M3): atomic single-winner removal of the stale
+        // lock instead of an unlink race against a successor's lock.
+        const trash = `${lockPath}.stale.${process.pid}.${randomUUID()}`;
+        try {
+          await fs.rename(lockPath, trash);
+          await fs.unlink(trash).catch(() => undefined);
+        } catch {
+          // Lost the steal race; loop re-evaluates the current holder.
+        }
         continue;
       }
       if (Date.now() >= deadline) {
@@ -367,6 +477,25 @@ export async function grantConsent(
       "Consent payload budget is out of range.",
     );
   }
+  // Identity caps mirror ConsentRecordSchema (M2): typed failure here,
+  // never a raw schema error from the save path.
+  const identityFields: readonly (readonly [string, number])[] = [
+    [intent.providerId, 128],
+    [intent.endpointIdentity, 512],
+    [intent.modelId, 200],
+    [intent.promptVersion, 64],
+  ];
+  if (
+    identityFields.some(
+      ([value, max]) =>
+        typeof value !== "string" || value.length === 0 || value.length > max,
+    )
+  ) {
+    throw aiError(
+      "E_AI_PROVIDER_CONFIG",
+      "Consent identity field is invalid.",
+    );
+  }
   const startedAt = options.startedAt ?? new Date();
   return withConsentLock(
     dir,
@@ -376,16 +505,26 @@ export async function grantConsent(
       const existing = store.records.find(
         (record) => record.repositoryId === intent.repositoryId,
       );
-      if (
-        existing !== undefined &&
-        existing.revokedAt !== null &&
-        Date.parse(existing.revokedAt) > startedAt.getTime()
-      ) {
+      if (existing === undefined && store.records.length >= MAX_RECORDS) {
         throw aiError(
-          "E_AI_CONSENT_REQUIRED",
-          "Consent was revoked after this request began; run it again explicitly.",
-          { reason: "revoked-during-grant" },
+          "E_AI_PROVIDER_CONFIG",
+          "AI consent store is full.",
         );
+      }
+      if (existing !== undefined && existing.revokedAt !== null) {
+        const revokedMs = Date.parse(existing.revokedAt);
+        if (Number.isNaN(revokedMs)) {
+          // Defense in depth (M1): an unparseable revocation blocks, never
+          // silently compares false and resurrects.
+          throw corruptStoreError();
+        }
+        if (revokedMs > startedAt.getTime()) {
+          throw aiError(
+            "E_AI_CONSENT_REQUIRED",
+            "Consent was revoked after this request began; run it again explicitly.",
+            { reason: "revoked-during-grant" },
+          );
+        }
       }
       const record: ConsentRecord = {
         repositoryId: intent.repositoryId,
@@ -416,6 +555,8 @@ export interface RevokeResult {
   revoked: boolean;
   /** True when a corrupt store was replaced with an empty valid store. */
   resetCorruptStore: boolean;
+  /** True when a record existed and was already revoked (LOW). */
+  alreadyRevoked: boolean;
 }
 
 /** Revocation always applies (R-E): never gated, no network required. */
@@ -432,20 +573,25 @@ export async function revokeConsent(
         store = await loadConsentStore(dir);
       } catch {
         await saveConsentStore(dir, emptyStore());
-        return { revoked: false, resetCorruptStore: true };
+        return { revoked: false, resetCorruptStore: true, alreadyRevoked: false };
       }
       const index = store.records.findIndex(
         (record) => record.repositoryId === repositoryId,
       );
-      if (index < 0) return { revoked: false, resetCorruptStore: false };
+      if (index < 0) {
+        return { revoked: false, resetCorruptStore: false, alreadyRevoked: false };
+      }
       const record = store.records[index];
-      if (record === undefined || record.revokedAt !== null) {
-        return { revoked: false, resetCorruptStore: false };
+      if (record === undefined) {
+        return { revoked: false, resetCorruptStore: false, alreadyRevoked: false };
+      }
+      if (record.revokedAt !== null) {
+        return { revoked: false, resetCorruptStore: false, alreadyRevoked: true };
       }
       const records = [...store.records];
       records[index] = { ...record, revokedAt: new Date().toISOString() };
       await saveConsentStore(dir, { version: 1, records });
-      return { revoked: true, resetCorruptStore: false };
+      return { revoked: true, resetCorruptStore: false, alreadyRevoked: false };
     },
     options,
   );
