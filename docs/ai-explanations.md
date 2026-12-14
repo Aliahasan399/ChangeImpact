@@ -157,6 +157,15 @@ Exit `0` success (incl. fallback/dry-run/declined consent),
 `3` all other failures (`E_SCHEMA`, provider/network/timeout/response/
 citation/payload codes, `E_LIMIT_EXCEEDED`).
 
+## Library callers
+
+`@changeimpact/ai` exports the building blocks (`buildFindingPayload`,
+`createOpenAiCompatibleProvider`, `explainFindingWithProvider`,
+`buildFallbackExplanation`). Consent gating is the caller's
+responsibility at library level: `explainFindingWithProvider` does not
+check consent — the CLI composition (above) is the supported,
+gate-enforced path.
+
 ## Compatibility and limitations
 
 - Reports: `impact-report@1.1` fully; `@1.0` works with risk/test/

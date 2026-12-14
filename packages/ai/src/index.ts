@@ -62,6 +62,7 @@ export {
 export {
   AI_PAYLOAD_SCHEMA_VERSION,
   AiPayloadSchema,
+  assertSafeRelativePath,
   buildFindingPayload,
   redactSecrets,
   type AiPayload,

@@ -410,6 +410,32 @@ describe("path policy hardening (review F1–F3, F8)", () => {
     ).toThrowError(expect.objectContaining({ code: "E_AI_PAYLOAD_INVALID" }));
   });
 
+  it("rejects absolute paths and credential URLs in free text (final MEDIUM-1)", () => {
+    const bySpecifier = makeReport();
+    const specRow = bySpecifier.evidence[0];
+    if (specRow === undefined) throw new Error("expected evidence");
+    specRow.specifier = "/srv/gitlab/secret-client/key";
+    expect(() =>
+      buildFindingPayload(bySpecifier, FINDING_ID, { maxPayloadBytes: 16384 }),
+    ).toThrowError(expect.objectContaining({ code: "E_AI_PAYLOAD_INVALID" }));
+
+    const byDetail = makeReport();
+    const gap = byDetail.gaps[0];
+    if (gap === undefined) throw new Error("expected gap");
+    gap.detail = "see /home/alice/.env for details";
+    expect(() =>
+      buildFindingPayload(byDetail, FINDING_ID, { maxPayloadBytes: 16384 }),
+    ).toThrowError(expect.objectContaining({ code: "E_AI_PAYLOAD_INVALID" }));
+
+    const byUrl = makeReport();
+    const urlGap = byUrl.gaps[0];
+    if (urlGap === undefined) throw new Error("expected gap");
+    urlGap.detail = "fetch https://user:hunter2@internal.example/x";
+    expect(() =>
+      buildFindingPayload(byUrl, FINDING_ID, { maxPayloadBytes: 16384 }),
+    ).toThrowError(expect.objectContaining({ code: "E_AI_PAYLOAD_INVALID" }));
+  });
+
   it("fails on control characters in gap detail (F8)", () => {
     const report = makeReport();
     const gap = report.gaps[0];

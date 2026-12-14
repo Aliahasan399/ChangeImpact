@@ -60,6 +60,8 @@ network-dominated and excluded). Fixture Repo E golden report
 | Deterministic fallback explanation | ~0.9 |
 
 The AI stage is per-finding, not per-run: preparation adds ~1 ms to one
-`explain` invocation and nothing to `scan`/`changes`/`analyze` (no AI
-code runs on those paths). Provider latency/cost is bounded by the
-configured timeout and payload budget, never by retries (none exist).
+`explain` invocation and no AI functions or network calls to
+`scan`/`changes`/`analyze` (the CLI module imports AI package metadata at
+load, but deterministic paths never invoke it). Provider latency/cost is
+bounded by the configured timeout and payload budget, never by retries
+(none exist).

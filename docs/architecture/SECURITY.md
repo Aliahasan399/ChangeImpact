@@ -171,7 +171,7 @@ Permitted:
 - finding metadata (IDs, paths, spans, change kind)
 - evidence path (edges/kinds)
 - risk factors
-- redacted snippets ≤ 2,000 chars total, only for cited evidence
+- redacted snippets ≤ 2,000 chars total, only for cited evidence (superseded for v1 by §8.5: no snippets are sent)
 - repository language/framework metadata
 
 Forbidden:

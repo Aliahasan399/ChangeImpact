@@ -4,7 +4,10 @@ import {
 } from "@changeimpact/report";
 import { z } from "zod";
 import { aiError } from "./errors.js";
-import type { AiPayload } from "./payload.js";
+import {
+  assertSafeRelativePath,
+  type AiPayload,
+} from "./payload.js";
 import { getExplainPrompt } from "./prompt.js";
 
 /**
@@ -339,6 +342,9 @@ export function buildFallbackExplanation(
   if (finding === undefined) {
     throw aiError("E_USAGE", "Finding was not found in the report.");
   }
+  // Same path policy as the payload builder (final-review LOW-2): the
+  // fallback never emits unsafe paths even for forged reports.
+  assertSafeRelativePath(finding.targetPath);
   const evidenceById = new Map(report.evidence.map((row) => [row.id, row]));
   const rows = finding.evidenceRefs.map((ref) => {
     const row = evidenceById.get(ref);
@@ -348,6 +354,7 @@ export function buildFallbackExplanation(
         "Finding evidence reference is missing from the report.",
       );
     }
+    assertSafeRelativePath(row.filePath);
     return row;
   });
 
@@ -469,6 +476,25 @@ export function buildFallbackExplanation(
   ];
   if (assessment === undefined) {
     caveats.push("Risk factors are unavailable for this finding.");
+  }
+
+  // Fallback text passes the same control/markup policy as model output
+  // (LOW-2), reported as a payload failure rather than a provider one.
+  for (const text of [
+    summary,
+    mechanism,
+    riskRationale,
+    ...caveats,
+    ...claims.map((claim) => claim.text),
+  ]) {
+    try {
+      assertTextPolicy(text);
+    } catch {
+      throw aiError(
+        "E_AI_PAYLOAD_INVALID",
+        "Fallback explanation contains unsafe text.",
+      );
+    }
   }
 
   return assembleArtifact(report, finding.id, {
