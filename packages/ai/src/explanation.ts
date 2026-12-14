@@ -362,9 +362,12 @@ export function buildFallbackExplanation(
   const assessment = v11?.riskAssessments.find(
     (entry) => entry.findingId === finding.id,
   );
-  const recommendations = (v11?.recommendations ?? []).filter(
-    (entry) => entry.findingId === finding.id,
-  );
+  const recommendations = (v11?.recommendations ?? [])
+    .filter((entry) => entry.findingId === finding.id)
+    .map((entry) => {
+      assertSafeRelativePath(entry.testPath);
+      return entry;
+    });
   const testGaps = (v11?.testGaps ?? []).filter(
     (entry) => entry.findingId === finding.id,
   );
