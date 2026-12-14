@@ -291,7 +291,8 @@ export async function saveConsentStore(
   try {
     const entries = await fs.readdir(dir);
     for (const entry of entries) {
-      if (!entry.includes(".tmp")) continue;
+      // Only our own temp pattern — never unrelated user files (review).
+      if (!entry.startsWith("ai-consent.json.") || !entry.endsWith(".tmp")) continue;
       const candidate = path.join(dir, entry);
       const stat = await fs.stat(candidate).catch(() => undefined);
       if (stat !== undefined && Date.now() - stat.mtimeMs > 60_000) {

@@ -107,6 +107,19 @@ describe("grant / validate / revoke lifecycle", () => {
     expect(entries.some((entry) => entry.includes(".tmp"))).toBe(false);
   });
 
+  it("temp sweep touches only consent-store temp files (blocker regression)", async () => {
+    const precious = path.join(dir, "precious.tmp");
+    const orphan = path.join(dir, "ai-consent.json.123.orphan.tmp");
+    await fs.writeFile(precious, "user data", "utf8");
+    await fs.writeFile(orphan, "stale", "utf8");
+    const past = new Date(Date.now() - 120_000);
+    await fs.utimes(precious, past, past);
+    await fs.utimes(orphan, past, past);
+    await grantConsent(dir, intent());
+    expect(await fs.readFile(precious, "utf8")).toBe("user data");
+    await expect(fs.stat(orphan)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
   it("fails closed with typed reasons for every mismatch", async () => {
     await grantConsent(dir, intent());
     await expect(
