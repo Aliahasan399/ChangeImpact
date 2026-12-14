@@ -46,3 +46,20 @@ Notes:
   (8): `partial: true` with 8 findings is expected, not a slowdown.
 - Numbers are single-run local measurements, not CI gates; re-measure
   on CI hardware before quoting them as guarantees.
+
+## Phase 5 AI stage (P5-6, measured 2026-12-14)
+
+Local preparation costs only (no provider call; mock/loopback timing is
+network-dominated and excluded). Fixture Repo E golden report
+(17 findings), 200 iterations each, same host as above:
+
+| Operation | ms/op |
+| --- | --- |
+| Payload build (`buildFindingPayload`, incl. parse + redaction + caps) | ~1.3 |
+| Payload + prompt-message construction | ~0.9 (warm-JIT loop variance) |
+| Deterministic fallback explanation | ~0.9 |
+
+The AI stage is per-finding, not per-run: preparation adds ~1 ms to one
+`explain` invocation and nothing to `scan`/`changes`/`analyze` (no AI
+code runs on those paths). Provider latency/cost is bounded by the
+configured timeout and payload budget, never by retries (none exist).

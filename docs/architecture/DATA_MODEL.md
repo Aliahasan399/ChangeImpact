@@ -309,6 +309,12 @@ PK `(findingId, evidenceId, position)`.
 
 AI explanations are excluded from deterministic report hashes.
 
+**Phase 5 CLI realization (ADR-032):** the local-first artifact is
+`ai-explanation@1.0` (findingId, status `ai-generated|deterministic-fallback`,
+provider/model/promptVersion, summary/mechanism/riskRationale, caveats,
+claims with evidence citations, derived citations) — no UUIDs/timestamps,
+stored as a separate JSON file, never merged into an `impact-report`.
+
 ### 3.19 ConsentRecord
 
 | Field | Type | Notes |
