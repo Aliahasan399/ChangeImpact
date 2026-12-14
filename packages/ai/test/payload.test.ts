@@ -43,7 +43,7 @@ function makeReport(overrides: Record<string, unknown> = {}): ImpactReport {
         maxSymbolMatchesPerHunk: 16,
         maxRenameCandidates: 64,
       },
-      recommendationCount: 1,
+      recommendationCount: 2,
       testGapCount: 0,
       riskAssessmentCount: 1,
       riskModelVersion: "risk-model/0.1",
@@ -327,6 +327,7 @@ describe("payload redaction and truncation", () => {
       });
     }
     report.evidence = [...report.evidence, ...rows];
+    report.scan.evidenceCount = report.evidence.length;
     finding.evidenceRefs = rows.map((row) => row.id);
     expect(() =>
       buildFindingPayload(report, FINDING_ID, { maxPayloadBytes: 1024 }),
@@ -339,6 +340,139 @@ describe("payload redaction and truncation", () => {
     ).toThrowError(
       expect.objectContaining({ code: "E_AI_PROVIDER_CONFIG" }),
     );
+  });
+});
+
+describe("path policy hardening (review F1–F3, F8)", () => {
+  it("control check is stateless across calls (F1 regression)", () => {
+    const primed = makeReport();
+    const primedFinding = primed.findings[0];
+    if (primedFinding === undefined) throw new Error("expected finding");
+    primedFinding.targetPath = "src/service.ts\u0001";
+    expect(() =>
+      buildFindingPayload(primed, FINDING_ID, { maxPayloadBytes: 16384 }),
+    ).toThrowError(expect.objectContaining({ code: "E_AI_PAYLOAD_INVALID" }));
+    const next = makeReport();
+    const nextFinding = next.findings[0];
+    if (nextFinding === undefined) throw new Error("expected finding");
+    nextFinding.targetPath = "\u0001x.ts";
+    expect(() =>
+      buildFindingPayload(next, FINDING_ID, { maxPayloadBytes: 16384 }),
+    ).toThrowError(expect.objectContaining({ code: "E_AI_PAYLOAD_INVALID" }));
+  });
+
+  it("rejects unsafe coverage and recommendation paths (F2)", () => {
+    const badCoverage = makeReport();
+    const symbol = badCoverage.coverage.symbols[0];
+    if (symbol === undefined) throw new Error("expected coverage symbol");
+    symbol.path = "/home/alice/.env";
+    expect(() =>
+      buildFindingPayload(badCoverage, FINDING_ID, { maxPayloadBytes: 16384 }),
+    ).toThrowError(expect.objectContaining({ code: "E_AI_PAYLOAD_INVALID" }));
+
+    const badTest = makeReport();
+    const recommendation = badTest.recommendations[0];
+    if (recommendation === undefined) throw new Error("expected recommendation");
+    recommendation.testPath = "/home/alice/.env";
+    expect(() =>
+      buildFindingPayload(badTest, FINDING_ID, { maxPayloadBytes: 16384 }),
+    ).toThrowError(expect.objectContaining({ code: "E_AI_PAYLOAD_INVALID" }));
+  });
+
+  it("rejects backslash traversal and secret forms (F3/F12)", () => {
+    for (const badPath of ["..\\x.ts", "src\\..\\x.ts", "~user/x.ts"]) {
+      const report = makeReport();
+      const finding = report.findings[0];
+      if (finding === undefined) throw new Error("expected finding");
+      finding.targetPath = badPath;
+      expect(
+        () =>
+          buildFindingPayload(report, FINDING_ID, { maxPayloadBytes: 16384 }),
+        badPath,
+      ).toThrowError(expect.objectContaining({ code: "E_AI_PAYLOAD_INVALID" }));
+    }
+    const secretEvidence = makeReport();
+    const row = secretEvidence.evidence[0];
+    if (row === undefined) throw new Error("expected evidence");
+    row.filePath = "config\\.env";
+    expect(() =>
+      buildFindingPayload(secretEvidence, FINDING_ID, {
+        maxPayloadBytes: 16384,
+      }),
+    ).toThrowError(expect.objectContaining({ code: "E_AI_PAYLOAD_INVALID" }));
+
+    const upper = makeReport();
+    const upperRow = upper.evidence[0];
+    if (upperRow === undefined) throw new Error("expected evidence");
+    upperRow.filePath = "config/.ENV";
+    expect(() =>
+      buildFindingPayload(upper, FINDING_ID, { maxPayloadBytes: 16384 }),
+    ).toThrowError(expect.objectContaining({ code: "E_AI_PAYLOAD_INVALID" }));
+  });
+
+  it("fails on control characters in gap detail (F8)", () => {
+    const report = makeReport();
+    const gap = report.gaps[0];
+    if (gap === undefined) throw new Error("expected gap");
+    gap.detail = "bad\u0001detail";
+    expect(() =>
+      buildFindingPayload(report, FINDING_ID, { maxPayloadBytes: 16384 }),
+    ).toThrowError(expect.objectContaining({ code: "E_AI_PAYLOAD_INVALID" }));
+  });
+
+  it("malformed report shapes fail typed, never TypeError (F9)", () => {
+    expect(() =>
+      buildFindingPayload(undefined as unknown as ImpactReport, FINDING_ID, {
+        maxPayloadBytes: 16384,
+      }),
+    ).toThrowError(expect.objectContaining({ code: "E_AI_PAYLOAD_INVALID" }));
+    const noGaps = makeReport() as unknown as Record<string, unknown>;
+    delete noGaps["gaps"];
+    expect(() =>
+      buildFindingPayload(noGaps as unknown as ImpactReport, FINDING_ID, {
+        maxPayloadBytes: 16384,
+      }),
+    ).toThrowError(expect.objectContaining({ code: "E_AI_PAYLOAD_INVALID" }));
+  });
+
+  it("deduplicates repeated evidence rows (F13)", () => {
+    const report = makeReport();
+    const row = report.evidence[0];
+    if (row === undefined) throw new Error("expected evidence");
+    report.evidence = [row, ...report.evidence];
+    report.scan.evidenceCount = report.evidence.length;
+    const built = buildFindingPayload(report, FINDING_ID, {
+      maxPayloadBytes: 16384,
+    });
+    const ids = built.payload.evidence.map((entry) => entry.id);
+    expect(new Set(ids).size).toBe(ids.length);
+  });
+
+  it("file-target findings select the file coverage observation", () => {
+    const report = makeReport();
+    const finding = report.findings[0];
+    if (finding === undefined) throw new Error("expected finding");
+    finding.targetType = "file";
+    finding.targetId = "file:src/service.ts";
+    const built = buildFindingPayload(report, FINDING_ID, {
+      maxPayloadBytes: 16384,
+    });
+    expect(built.payload.coverage?.observation.kind).toBe("file");
+  });
+
+  it("evidence-optionals stage strips specifiers/spans last (stage coverage)", () => {
+    const report = makeReport();
+    const row = report.evidence[0];
+    if (row === undefined) throw new Error("expected evidence");
+    row.specifier = "a".repeat(900);
+    const built = buildFindingPayload(report, FINDING_ID, {
+      maxPayloadBytes: 2048,
+    });
+    expect(built.preview.omitted).toContain("evidence-optionals");
+    const first = built.payload.evidence[0];
+    expect(first?.specifier).toBeUndefined();
+    expect(first?.spanStart).toBeUndefined();
+    expect(built.payload.evidence.length).toBeGreaterThan(0);
   });
 });
 
@@ -364,6 +498,31 @@ describe("redactSecrets", () => {
     expect(redactSecrets(`leaked ${hot} end`).text).not.toContain(hot);
     const calm = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     expect(redactSecrets(`id ${calm} end`).text).toContain(calm);
+  });
+  it("does not orphan bearer credentials after assignments (F4)", () => {
+    const result = redactSecrets("password=Bearer abcdefghij1234567890");
+    expect(result.text).not.toContain("abcdefghij1234567890");
+  });
+  it("redacts Basic authorization and JSON-quoted assignments (F5)", () => {
+    expect(
+      redactSecrets("Authorization: Basic dXNlcjpwYXNz").text,
+    ).not.toContain("dXNlcjpwYXNz");
+    expect(redactSecrets('{"password": "hunter2"}').text).not.toContain(
+      "hunter2",
+    );
+  });
+  it("redacts prefixed names and == separators (F6)", () => {
+    expect(
+      redactSecrets("mytoken=supersecretvalue123").text,
+    ).not.toContain("supersecretvalue123");
+    expect(redactSecrets("password == hunter2").text).not.toContain("hunter2");
+  });
+  it("redacts short bearers and unterminated PEM blocks (F7)", () => {
+    expect(redactSecrets("Bearer abc123").text).toBe("Bearer [REDACTED]");
+    const unterminated = redactSecrets(
+      "start -----BEGIN PRIVATE KEY-----\nabc123shortbody",
+    );
+    expect(unterminated.text).not.toContain("abc123shortbody");
   });
   it("leaves ordinary text untouched", () => {
     const result = redactSecrets("depth limit reached at src/service.ts");

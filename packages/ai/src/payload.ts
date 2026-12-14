@@ -1,5 +1,8 @@
 import { createHash } from "node:crypto";
-import type { ImpactReport } from "@changeimpact/report";
+import {
+  parseImpactReport,
+  type ImpactReport,
+} from "@changeimpact/report";
 import { z } from "zod";
 import { aiError } from "./errors.js";
 
@@ -134,11 +137,16 @@ export interface BuiltPayload {
 
 // --- Secret redaction (free-text fields only; R-H) ---
 
-const PEM_RE = /-----BEGIN[^-]*PRIVATE KEY-----[\s\S]*?-----END[^-]*PRIVATE KEY-----/gu;
-const AUTHORIZATION_RE = /(authorization\s*[:=]\s*)(?:bearer\s+)?[^\s,;]+/giu;
+const PEM_RE =
+  /-----BEGIN[^-]*PRIVATE KEY-----(?:[\s\S]*?-----END[^-]*PRIVATE KEY-----|[\s\S]*$)/gu;
+const AUTHORIZATION_RE =
+  /(authorization\s*[:=]\s*)(?:[A-Za-z][\w-]*\s+)?[^\s,;]+/giu;
+const BEARER_RE = /\b(bearer\s+)[A-Za-z0-9._~+/=-]{4,}/giu;
+// Name may carry prefixes (mytoken), an optional plural, and optional
+// surrounding quotes (JSON form); separator may be =/==/:/:: and the
+// value may not itself start with `=` (F4–F6).
 const ASSIGNMENT_RE =
-  /\b(secret|token|password|passwd|pwd|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret)(\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;]+)/giu;
-const BEARER_RE = /\b(bearer\s+)[A-Za-z0-9._~+/=-]{8,}/giu;
+  /((?:["']?[A-Za-z0-9_-]*?(?:secret|token|password|passwd|pwd|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret)s?["']?)\s*[:=]{1,2}\s*)("[^"]*"|'[^']*'|[^\s,;}=\]]+)/giu;
 const ENTROPY_TOKEN_RE = /[A-Za-z0-9_\-+/=]{24,}/gu;
 
 function shannonEntropy(token: string): number {
@@ -184,14 +192,13 @@ export function redactSecrets(input: string): RedactionResult {
     redactions += 1;
     return `${prefix}[REDACTED]`;
   });
-  text = text.replace(
-    ASSIGNMENT_RE,
-    (_match, name: string, separator: string) => {
-      redactions += 1;
-      return `${name}${separator}[REDACTED]`;
-    },
-  );
+  // Bearer before assignments (F4): otherwise `password=Bearer <token>`
+  // redacts only the word Bearer and orphans the credential.
   text = text.replace(BEARER_RE, (_match, prefix: string) => {
+    redactions += 1;
+    return `${prefix}[REDACTED]`;
+  });
+  text = text.replace(ASSIGNMENT_RE, (_match, prefix: string) => {
     redactions += 1;
     return `${prefix}[REDACTED]`;
   });
@@ -207,24 +214,22 @@ export function redactSecrets(input: string): RedactionResult {
 
 // --- Path policy (R-H) ---
 
-const CONTROL_RE = /[\p{Cc}\p{Cf}\u2028\u2029]/gu;
+// Non-global on purpose (F1): a /g regex used with .test() carries
+// lastIndex across calls and can miss controls after a previous match.
+const CONTROL_TEST_RE = /[\p{Cc}\p{Cf}\u2028\u2029]/u;
 
 function hasControls(value: string): boolean {
-  return CONTROL_RE.test(value);
-}
-
-function stripControls(value: string): string {
-  return value.replace(CONTROL_RE, " ");
+  return CONTROL_TEST_RE.test(value);
 }
 
 const SECRET_BASENAME_RES: readonly RegExp[] = [
-  /^\.env($|\.)/u,
+  /^\.env/iu,
   /\.pem$/iu,
   /\.key$/iu,
   /\.p12$/iu,
   /\.pfx$/iu,
-  /^id_rsa($|[^a-z0-9])/iu,
-  /^id_ed25519($|[^a-z0-9])/iu,
+  /^id_rsa/iu,
+  /^id_ed25519/iu,
   /^\.npmrc$/iu,
   /^\.pypirc$/iu,
   /^\.netrc$/iu,
@@ -243,8 +248,10 @@ function assertSafeRelativePath(value: string): void {
     value.length === 0 ||
     hasControls(value) ||
     value.startsWith("/") ||
-    value.startsWith("\\") ||
-    value.startsWith("~/") ||
+    value.startsWith("~") ||
+    // Backslash forms defeat the POSIX split below (F3): legitimate
+    // display paths in this system never contain one.
+    value.includes("\\") ||
     /^[A-Za-z]:/u.test(value) ||
     value.split("/").includes("..")
   ) {
@@ -266,12 +273,12 @@ export interface BuildPayloadOptions {
 }
 
 export function buildFindingPayload(
-  report: ImpactReport,
+  input: ImpactReport,
   findingId: string,
   options: BuildPayloadOptions,
 ): BuiltPayload {
   if (
-    !Number.isSafeInteger(options.maxPayloadBytes) ||
+    !Number.isSafeInteger(options?.maxPayloadBytes) ||
     options.maxPayloadBytes < 1024 ||
     options.maxPayloadBytes > 65536
   ) {
@@ -280,11 +287,22 @@ export function buildFindingPayload(
       "AI payload budget is out of range.",
     );
   }
+  // The consumption boundary is a validated report (F9): malformed shapes
+  // fail typed here instead of crashing on unsafe property access below.
+  let report: ImpactReport;
+  try {
+    report = parseImpactReport(input);
+  } catch {
+    throw payloadInvalid("AI payload report failed validation.");
+  }
   const finding = report.findings.find((entry) => entry.id === findingId);
   if (finding === undefined) {
     throw aiError("E_USAGE", "Finding was not found in the report.");
   }
   assertSafeRelativePath(finding.targetPath);
+  if (hasControls(finding.seedId) || hasControls(finding.targetId)) {
+    throw payloadInvalid("AI payload contains an unsafe identifier.");
+  }
 
   const v11 = report.schemaVersion === "1.1" ? report : undefined;
   const assessment = v11?.riskAssessments.find(
@@ -312,8 +330,10 @@ export function buildFindingPayload(
 
   let redactedCount = 0;
   const evidence: AiPayload["evidence"] = [];
+  const emittedIds = new Set<string>();
   for (const row of report.evidence) {
-    if (!permitted.has(row.id)) continue;
+    if (!permitted.has(row.id) || emittedIds.has(row.id)) continue;
+    emittedIds.add(row.id);
     assertSafeRelativePath(row.filePath);
     let specifier: string | undefined;
     if (row.specifier !== undefined) {
@@ -344,6 +364,7 @@ export function buildFindingPayload(
         (entry) => entry.symbolId === finding.targetId,
       );
       if (observation !== undefined) {
+        assertSafeRelativePath(observation.path);
         coverage = {
           status: v11.coverage.status,
           observation: {
@@ -361,6 +382,7 @@ export function buildFindingPayload(
         (entry) => entry.path === finding.targetPath,
       );
       if (observation !== undefined) {
+        assertSafeRelativePath(observation.path);
         coverage = {
           status: v11.coverage.status,
           observation: {
@@ -378,7 +400,11 @@ export function buildFindingPayload(
   const gaps: AiPayload["gaps"] = [];
   for (const gap of report.gaps) {
     if (gap.filePath !== finding.targetPath || gaps.length >= MAX_GAPS) continue;
-    const redacted = redactSecrets(stripControls(gap.detail));
+    // Controls anywhere fail closed (F8/R-H), including free-text detail.
+    if (hasControls(gap.detail) || hasControls(gap.code)) {
+      throw payloadInvalid("AI payload contains unsafe gap text.");
+    }
+    const redacted = redactSecrets(gap.detail);
     redactedCount += redacted.redactions;
     gaps.push({ code: gap.code, detail: redacted.text, count: gap.count });
   }
@@ -425,14 +451,17 @@ export function buildFindingPayload(
     recommendations: (v11?.recommendations ?? [])
       .filter((entry) => entry.findingId === finding.id)
       .slice(0, MAX_RECOMMENDATIONS)
-      .map((entry) => ({
-        id: entry.id,
-        testPath: entry.testPath,
-        tier: entry.tier,
-        certainty: entry.certainty,
-        confidence: entry.confidence,
-        basis: entry.basis,
-      })),
+      .map((entry) => {
+        assertSafeRelativePath(entry.testPath);
+        return {
+          id: entry.id,
+          testPath: entry.testPath,
+          tier: entry.tier,
+          certainty: entry.certainty,
+          confidence: entry.confidence,
+          basis: entry.basis,
+        };
+      }),
     testGaps: (v11?.testGaps ?? [])
       .filter((entry) => entry.findingId === finding.id)
       .map((entry) => ({
@@ -509,19 +538,31 @@ export function buildFindingPayload(
   if (!validated.success) {
     throw payloadInvalid("AI payload failed structural validation.");
   }
+  // Serialize the validated object (F10): dry-run bytes can never desync
+  // from sent bytes if a future schema transform is added.
+  const finalSerialized = JSON.stringify(validated.data);
+  const finalByteSize = Buffer.byteLength(finalSerialized, "utf8");
+  if (finalByteSize > options.maxPayloadBytes) {
+    throw aiError(
+      "E_AI_PAYLOAD_LIMIT",
+      "AI payload exceeds the configured byte budget.",
+    );
+  }
 
   return {
     payload: validated.data,
-    serialized,
-    byteSize,
+    serialized: finalSerialized,
+    byteSize: finalByteSize,
     preview: {
       findingId: finding.id,
-      byteSize,
-      sha256: createHash("sha256").update(serialized, "utf8").digest("hex"),
+      byteSize: finalByteSize,
+      sha256: createHash("sha256")
+        .update(finalSerialized, "utf8")
+        .digest("hex"),
       omitted: [...omitted],
       redactedCount,
-      evidenceCount: payload.evidence.length,
-      recommendationCount: payload.recommendations.length,
+      evidenceCount: validated.data.evidence.length,
+      recommendationCount: validated.data.recommendations.length,
     },
   };
 }
