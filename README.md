@@ -15,7 +15,7 @@ ChangeImpact is a local-first, evidence-based change impact analysis tool for Ja
 **Phase 2 — Git intelligence: implemented.** Hardened Git execution (ADR-030 floors/ABI), snapshots and ADR-025 identity, span-retaining diff/patch pipeline, working-tree capture with consistency retries, virtual scanning of snapshot blobs, deterministic changed-symbol mapping, strict `change-report@1.0`, and the `changes` CLI (`changeimpact changes <path> --base <ref> [--head <ref>|--worktree] --format json|text`) with Fixture Repo C golden coverage.**\
 **Phase 3 — Dependency and impact engine: implemented.** Deterministic reverse impact traversal, strict `impact-report@1.0`, and the `analyze` CLI (`changeimpact analyze <path> --base <ref> [--head <ref>|--worktree] --format json|text`), with Fixture Repo D golden coverage and tracked benchmarks (`docs/PERFORMANCE.md`: 1k files in ~8s local).**\
 **Phase 4 — Test intelligence and risk: implemented.** Evidence-based test discovery (framework detection), Tier 1/2/4 mapping, optional Istanbul/V8 coverage ingestion (`--coverage`, runtime-observed), provisional per-finding risk (`risk-model/0.1`, ADR-031), deterministic Markdown reports (`analyze --format md`), and risk gating (`--fail-on`, exit 1) — with Fixture Repo E ground truth/goldens.**\
-**Phase 5 — Consent-gated AI explanations: in progress** (ADR-032; `@changeimpact/ai` provider interface, recorded per-repository consent, allowlisted single-finding payloads, citation validation, deterministic fallback — AI never changes findings/evidence/risk). API, database, queue, and dashboard are not implemented (Phase 6+).
+**Phase 5 — Consent-gated AI explanations: implemented.** `@changeimpact/ai` (ADR-032): OpenAI-compatible remote/local providers with SSRF-safe pinned transport, four-gate recorded consent (`ai consent`/`ai revoke`, stored outside the repo), allowlisted single-finding payloads with redaction and byte caps, citation-validated `ai-explanation@1.0` artifacts, deterministic fallback, and `changeimpact explain --run <report.json> --finding <id> [--dry-run|--allow-ai|--fallback]` — AI explains findings, it never changes them. See [docs/ai-explanations.md](docs/ai-explanations.md). API, database, queue, and dashboard are not implemented (Phase 6+).
 
 ## Phase 1 usage
 
@@ -92,6 +92,7 @@ Scanning does not execute repository code, install packages, run tests, invoke G
 | [docs/architecture/ANALYSIS_ENGINE.md](docs/architecture/ANALYSIS_ENGINE.md) | Parsing, graphing, diff, impact, tests, risk, evidence |
 | [docs/architecture/DATA_MODEL.md](docs/architecture/DATA_MODEL.md) | Entities, relationships, invariants, persistence |
 | [docs/architecture/SECURITY.md](docs/architecture/SECURITY.md) | Threat model, controls, privacy, AI boundaries |
+| [docs/ai-explanations.md](docs/ai-explanations.md) | Phase 5 AI consent, providers, payloads, errors, limitations |
 | [docs/architecture/TECH_STACK.md](docs/architecture/TECH_STACK.md) | Validated stack, versions, alternatives, deferrals |
 | [docs/COMPETITOR_RESEARCH.md](docs/COMPETITOR_RESEARCH.md) | CodeScene, Nx, Graphite, CodeQL, adjacent tools |
 | [docs/DEVELOPMENT_ROADMAP.md](docs/DEVELOPMENT_ROADMAP.md) | Phases 0–8 with acceptance criteria and tests |

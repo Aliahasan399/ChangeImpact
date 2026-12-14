@@ -244,8 +244,34 @@ function payloadInvalid(message: string): Error {
   return aiError("E_AI_PAYLOAD_INVALID", message);
 }
 
+// Free-text path/URL policy (final-review MEDIUM-1 + LOW hardening):
+// structured path fields are checked by assertSafeRelativePath, but
+// specifiers and gap details are prose that can embed absolute paths or
+// credential-bearing URLs. Non-global regexes only (stateless .test()).
+// Tradeoff: credential-free scheme URLs with paths also match the
+// double-slash arm — fail-closed by design (fallback remains available).
+const ABS_UNIX_RE = /(?:^|[\s"'`(<;=:{[])\/{1,2}(?:[\w.-]+\/)/u;
+const ABS_DRIVE_RE = /(?:^|[\s"'`(<;=:{[])[A-Za-z]:[\\/]/u;
+const URL_USERINFO_RE = /[a-z][a-z0-9+.-]*:\/\/[^/\s/@"]+@/iu;
+const FILE_URL_RE = /\bfile:\/\//iu;
+const UNC_OR_BACKSLASH_RE = /\\\\|(?:^|[\s"'`(<;=:{[])\\[\w]/u;
+
+function assertFreeTextSafe(text: string): void {
+  if (
+    ABS_UNIX_RE.test(text) ||
+    ABS_DRIVE_RE.test(text) ||
+    URL_USERINFO_RE.test(text) ||
+    FILE_URL_RE.test(text) ||
+    UNC_OR_BACKSLASH_RE.test(text)
+  ) {
+    throw payloadInvalid(
+      "AI payload free text contains an absolute path or credential-bearing URL.",
+    );
+  }
+}
+
 /** Display paths only: relative, POSIX, no traversal/controls/secrets. */
-function assertSafeRelativePath(value: string): void {
+export function assertSafeRelativePath(value: string): void {
   if (
     value.length === 0 ||
     hasControls(value) ||
@@ -342,6 +368,7 @@ export function buildFindingPayload(
       if (hasControls(row.specifier)) {
         throw payloadInvalid("AI payload contains an unsafe specifier.");
       }
+      assertFreeTextSafe(row.specifier);
       const redacted = redactSecrets(row.specifier);
       redactedCount += redacted.redactions;
       specifier = redacted.text;
@@ -406,6 +433,7 @@ export function buildFindingPayload(
     if (hasControls(gap.detail) || hasControls(gap.code)) {
       throw payloadInvalid("AI payload contains unsafe gap text.");
     }
+    assertFreeTextSafe(gap.detail);
     const redacted = redactSecrets(gap.detail);
     redactedCount += redacted.redactions;
     gaps.push({ code: gap.code, detail: redacted.text, count: gap.count });

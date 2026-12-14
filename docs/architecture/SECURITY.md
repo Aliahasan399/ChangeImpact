@@ -171,7 +171,7 @@ Permitted:
 - finding metadata (IDs, paths, spans, change kind)
 - evidence path (edges/kinds)
 - risk factors
-- redacted snippets ≤ 2,000 chars total, only for cited evidence
+- redacted snippets ≤ 2,000 chars total, only for cited evidence (superseded for v1 by §8.5: no snippets are sent)
 - repository language/framework metadata
 
 Forbidden:
@@ -195,6 +195,13 @@ Forbidden:
 - No training on submitted data (contractual or local).
 - Configurable base URL; SSRF protection: allowlist schemes `https`, block private IP ranges unless explicitly local.
 - Timeouts and response size caps enforced; no automatic retries in v1 (a request may be billed twice — ADR-032 item 2).
+
+### 8.5 Phase 5 implementation notes (ADR-032)
+
+- Transport pins the single validated DNS answer per request via a custom `lookup` with hostname TLS `servername`; every resolved address must pass the kind policy (remote = public only per IANA special-purpose negation, incl. mapped/translated/NAT64/6to4 blocks; local = loopback only). Redirects are never followed; proxy env vars are never consulted; TLS verification is always on (`rejectUnauthorized: true` explicit).
+- Consent lives outside the repository in the user config dir (`ai-consent.json`, atomic rename, lock with stale-steal, corrupt fails closed, revoke resets corrupt stores and cannot be lost to concurrent grants). Records hold no paths and no credentials; the API key exists only in `CHANGEIMPACT_AI_API_KEY` at runtime.
+- Payloads are single-finding and report-derived (no snippets in v1); secret-bearing paths reject, free text is redacted, and final size is enforced on the exact wire bytes. Provider errors use fixed messages (no keys, headers, prompts, bodies, or absolute paths).
+- Evaluation corpus (`packages/ai/test/evaluation.test.ts`) pins structural invariants at 100%: unknown-citation rejection, schema rejection of invented fields, secret non-leakage, report hash isolation, and SSRF-before-transport. Semantic correctness of model prose is explicitly not claimed (R-I honesty clause).
 
 ## 9. API security
 

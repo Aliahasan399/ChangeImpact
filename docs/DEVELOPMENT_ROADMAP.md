@@ -1,6 +1,6 @@
 # Development Roadmap — ChangeImpact
 
-Status: Phases 0–4 complete and CI-verified (Windows + Linux matrix); Phase 5 in progress under ADR-032 (Phase 4 delivered under ADR-031)  
+Status: Phases 0–5 complete and CI-verified (Windows + Linux matrix); Phase 5 delivered under ADR-032 (Phase 4 under ADR-031)  
 Rule: a milestone is complete only when its acceptance criteria and tests pass in CI on Windows and Linux.
 
 ## Phase summary
@@ -325,7 +325,7 @@ Turn findings into actionable priorities: which tests to run, what is untested, 
 
 ## Phase 5 — AI intelligence
 
-**Status: in progress (P5-0 design under ADR-032).** Consent-gated, evidence-only explanations via a new `@changeimpact/ai` package; the deterministic engine remains network-free and AI can never alter findings, evidence, or risk.
+**Status: implemented.** Consent-gated, evidence-only explanations via `@changeimpact/ai` (ADR-032): provider interface + OpenAI-compatible remote/local adapters with pinned-DNS SSRF transport, four-gate recorded consent with revocation, allowlisted single-finding payloads with redaction and byte caps, versioned prompt registry with citation validation, deterministic fallback, `ai-explanation@1.0` artifacts separate from report hashes, and the `explain`/`ai consent`/`ai revoke` CLI. The deterministic engine remains network-free; AI can never alter findings, evidence, or risk. Acceptance: AI off by default with a rejecting-network proof; no-consent `explain --allow-ai` fails `E_AI_CONSENT_REQUIRED` with zero provider calls; payloads contain no full files/`.env`/absolute paths and respect the consented budget; unknown/cross-finding citations reject; adversarial evaluation corpus holds structural invariants at 100% (see `packages/ai/test/evaluation.test.ts`); user guide in `docs/ai-explanations.md`. No live provider is contacted in tests or CI.
 
 ### Objectives
 Add optional explanations that improve comprehension without compromising evidence or privacy.

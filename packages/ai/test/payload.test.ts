@@ -410,6 +410,61 @@ describe("path policy hardening (review F1–F3, F8)", () => {
     ).toThrowError(expect.objectContaining({ code: "E_AI_PAYLOAD_INVALID" }));
   });
 
+  it("rejects absolute paths and credential URLs in free text (final MEDIUM-1)", () => {
+    const bySpecifier = makeReport();
+    const specRow = bySpecifier.evidence[0];
+    if (specRow === undefined) throw new Error("expected evidence");
+    specRow.specifier = "/srv/gitlab/secret-client/key";
+    expect(() =>
+      buildFindingPayload(bySpecifier, FINDING_ID, { maxPayloadBytes: 16384 }),
+    ).toThrowError(expect.objectContaining({ code: "E_AI_PAYLOAD_INVALID" }));
+
+    const byDetail = makeReport();
+    const gap = byDetail.gaps[0];
+    if (gap === undefined) throw new Error("expected gap");
+    gap.detail = "see /home/alice/.env for details";
+    expect(() =>
+      buildFindingPayload(byDetail, FINDING_ID, { maxPayloadBytes: 16384 }),
+    ).toThrowError(expect.objectContaining({ code: "E_AI_PAYLOAD_INVALID" }));
+
+    const byUrl = makeReport();
+    const urlGap = byUrl.gaps[0];
+    if (urlGap === undefined) throw new Error("expected gap");
+    urlGap.detail = "fetch https://user:hunter2@internal.example/x";
+    expect(() =>
+      buildFindingPayload(byUrl, FINDING_ID, { maxPayloadBytes: 16384 }),
+    ).toThrowError(expect.objectContaining({ code: "E_AI_PAYLOAD_INVALID" }));
+
+    // Delimiter/encoding variants from the final-review LOW residual.
+    for (const detail of [
+      "path=/srv/gitlab/key",
+      "see //srv/gitlab/key",
+      "at file:///srv/key",
+      "unc \\\\server\\share\\key",
+    ]) {
+      const variant = makeReport();
+      const variantGap = variant.gaps[0];
+      if (variantGap === undefined) throw new Error("expected gap");
+      variantGap.detail = detail;
+      expect(
+        () =>
+          buildFindingPayload(variant, FINDING_ID, {
+            maxPayloadBytes: 16384,
+          }),
+        detail,
+      ).toThrowError(expect.objectContaining({ code: "E_AI_PAYLOAD_INVALID" }));
+    }
+
+    // Benign prose with a credential-free loopback URL still builds.
+    const benign = makeReport();
+    const benignGap = benign.gaps[0];
+    if (benignGap === undefined) throw new Error("expected gap");
+    benignGap.detail = "local server at http://127.0.0.1:11434/v1 responded";
+    expect(() =>
+      buildFindingPayload(benign, FINDING_ID, { maxPayloadBytes: 16384 }),
+    ).not.toThrow();
+  });
+
   it("fails on control characters in gap detail (F8)", () => {
     const report = makeReport();
     const gap = report.gaps[0];

@@ -274,6 +274,17 @@ describe("deterministic fallback", () => {
     );
   });
 
+  it("rejects absolute recommendation testPaths in fallback (LOW residual)", () => {
+    const report = makeReport();
+    if (report.schemaVersion !== "1.1") throw new Error("expected 1.1");
+    const rec = report.recommendations[0];
+    if (rec === undefined) throw new Error("expected recommendation");
+    rec.testPath = "/srv/gitlab/secret/x.test.ts";
+    expect(() => buildFallbackExplanation(report, FINDING_ID)).toThrowError(
+      expect.objectContaining({ code: "E_AI_PAYLOAD_INVALID" }),
+    );
+  });
+
   it("rejects unknown findings", () => {
     expect(() =>
       buildFallbackExplanation(makeReport(), "9".repeat(64)),
