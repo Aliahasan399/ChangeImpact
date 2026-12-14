@@ -201,7 +201,7 @@ Base path: `/v1`. Fastify 5, JSON only, Problem+JSON errors.
 | POST | `/v1/analyses` | Start an analysis run (202 + runId) |
 | GET | `/v1/analyses/:runId` | Status, progress, summary |
 | GET | `/v1/analyses/:runId/events` | SSE progress stream |
-| GET | `/v1/analyses/:runId/findings` | Paginated findings (`cursor`, `severity`, `kind`, `minConfidence`) |
+| GET | `/v1/analyses/:runId/findings` | Paginated findings (`cursor`, `band`, `classification`, `certainty`, `minConfidence`; `severity`/`kind` accepted as aliases — ADR-033 R-C/R-H) |
 | GET | `/v1/analyses/:runId/findings/:findingId` | Finding + evidence path |
 | GET | `/v1/analyses/:runId/graph` | Bounded graph projection (`depth`, `rootId`) |
 | GET | `/v1/analyses/:runId/report` | `format=json\|md\|html`, content negotiation |
@@ -230,7 +230,7 @@ Introduced when server mode needs asynchronous runs and GitHub events.
 - **Concurrency**: CPU-bound parse jobs limited to `min(4, cores-1)`; separate queue for I/O-bound GitHub jobs.
 - **Dead letter**: failed jobs retained with error code; surfaced in API.
 
-Local CLI does not use Redis/BullMQ; it runs stages inline with an `AbortSignal` and progress callback.
+Local CLI does not use Redis/BullMQ; it runs stages inline in-process. (Correction, ADR-033 R-A: as of Phase 5 the engine exposes no progress callback or AbortSignal; Phase 6 P6-2 adds an additive stage callback for API/SSE progress and keeps cancellation queued-only.)
 
 ## 9. Persistence architecture
 

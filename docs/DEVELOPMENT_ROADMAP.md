@@ -1,6 +1,6 @@
 # Development Roadmap — ChangeImpact
 
-Status: Phases 0–5 complete and CI-verified (Windows + Linux matrix); Phase 5 delivered under ADR-032 (Phase 4 under ADR-031)  
+Status: Phases 0–5 complete and CI-verified (Windows + Linux matrix); Phase 6 in progress under ADR-033 (Phase 5 delivered under ADR-032)  
 Rule: a milestone is complete only when its acceptance criteria and tests pass in CI on Windows and Linux.
 
 ## Phase summary
@@ -370,6 +370,8 @@ Add optional explanations that improve comprehension without compromising eviden
 ---
 
 ## Phase 6 — Web dashboard
+
+**Status: in progress (P6-0 design under ADR-033).** Standalone Fastify API + Next.js dashboard over validated reports; file-backed local storage adapter behind interfaces (PostgreSQL/Prisma remains Phase 8); token auth with scopes and single-workspace isolation; SSE progress; bounded server-side graph projection; server-side AI consent kept disabled by default.
 
 ### Objectives
 Make reports explorable without reading JSON: runs, findings, evidence, graph.
