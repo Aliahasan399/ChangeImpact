@@ -21,6 +21,22 @@ export const ERROR_CODES = [
   "E_GIT_MERGE_BASE_AMBIGUOUS",
   "E_COVERAGE_INVALID",
   "E_COVERAGE_UNSUPPORTED",
+  // Phase 5 AI layer (ADR-032). Messages for these codes are fixed
+  // templates in @changeimpact/ai and never carry secrets/payloads.
+  "E_AI_DISABLED",
+  "E_AI_CONSENT_REQUIRED",
+  "E_AI_PROVIDER_CONFIG",
+  "E_AI_PROVIDER_UNSUPPORTED",
+  "E_AI_ENDPOINT_REJECTED",
+  "E_AI_NETWORK",
+  "E_AI_TIMEOUT",
+  "E_AI_ABORTED",
+  "E_AI_RESPONSE_INVALID",
+  "E_AI_RESPONSE_TOO_LARGE",
+  "E_AI_PAYLOAD_LIMIT",
+  "E_AI_PAYLOAD_INVALID",
+  "E_AI_CITATION_INVALID",
+  "E_AI_POLICY_UNVERIFIED",
 ] as const;
 
 export type ErrorCode = (typeof ERROR_CODES)[number];
