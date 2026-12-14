@@ -134,9 +134,12 @@ export function resolveConfigDir(
   env: NodeJS.ProcessEnv = process.env,
   platform: string = process.platform,
 ): string {
+  // Path semantics follow the *target* platform parameter, not the host
+  // module: a win32 APPDATA value must not fail isAbsolute under POSIX CI.
+  const p = platform === "win32" ? path.win32 : path.posix;
   const override = env["CHANGEIMPACT_CONFIG_DIR"];
   if (override !== undefined && override.length > 0) {
-    if (!path.isAbsolute(override)) {
+    if (!p.isAbsolute(override)) {
       throw aiError(
         "E_AI_PROVIDER_CONFIG",
         "CHANGEIMPACT_CONFIG_DIR must be an absolute path.",
@@ -152,31 +155,31 @@ export function resolveConfigDir(
         "APPDATA is not set; cannot locate the user config directory.",
       );
     }
-    if (!path.isAbsolute(appData)) {
+    if (!p.isAbsolute(appData)) {
       throw aiError(
         "E_AI_PROVIDER_CONFIG",
         "APPDATA must be an absolute path.",
       );
     }
-    return path.join(appData, "changeimpact");
+    return p.join(appData, "changeimpact");
   }
   const xdg = env["XDG_CONFIG_HOME"];
-  if (xdg !== undefined && xdg.length > 0 && path.isAbsolute(xdg)) {
-    return path.join(xdg, "changeimpact");
+  if (xdg !== undefined && xdg.length > 0 && p.isAbsolute(xdg)) {
+    return p.join(xdg, "changeimpact");
   }
   // Relative HOME is ignored in favor of the OS home lookup (LOW).
   const envHome = env["HOME"];
   const home =
-    envHome !== undefined && envHome.length > 0 && path.isAbsolute(envHome)
+    envHome !== undefined && envHome.length > 0 && p.isAbsolute(envHome)
       ? envHome
       : os.homedir();
-  if (home.length === 0 || !path.isAbsolute(home)) {
+  if (home.length === 0 || !p.isAbsolute(home)) {
     throw aiError(
       "E_AI_PROVIDER_CONFIG",
       "HOME is not set; cannot locate the user config directory.",
     );
   }
-  return path.join(home, ".config", "changeimpact");
+  return p.join(home, ".config", "changeimpact");
 }
 
 export function consentStorePath(dir: string): string {

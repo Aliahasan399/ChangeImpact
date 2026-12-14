@@ -73,10 +73,10 @@ describe("resolveConfigDir (R-K)", () => {
     ).toThrowError(expect.objectContaining({ code: "E_AI_PROVIDER_CONFIG" }));
   });
   it("uses APPDATA on win32 and fails closed when unset", () => {
-    // path.join is platform-separator aware in both impl and expectation,
-    // so this passes on POSIX CI too (impl joins with the host separator).
+    // Impl uses the target platform's path module (path.win32 here), so
+    // the expectation must too — host path.join differs on POSIX CI.
     expect(resolveConfigDir({ APPDATA: "C:\\Users\\u\\AppData\\Roaming" }, "win32")).toBe(
-      path.join("C:\\Users\\u\\AppData\\Roaming", "changeimpact"),
+      path.win32.join("C:\\Users\\u\\AppData\\Roaming", "changeimpact"),
     );
     expect(() => resolveConfigDir({}, "win32")).toThrowError(
       expect.objectContaining({ code: "E_AI_PROVIDER_CONFIG" }),
@@ -84,11 +84,11 @@ describe("resolveConfigDir (R-K)", () => {
   });
   it("honors absolute XDG_CONFIG_HOME and ignores relative values", () => {
     expect(resolveConfigDir({ XDG_CONFIG_HOME: "/xdg" }, "linux")).toBe(
-      path.join("/xdg", "changeimpact"),
+      path.posix.join("/xdg", "changeimpact"),
     );
     expect(
       resolveConfigDir({ XDG_CONFIG_HOME: "relative", HOME: "/home/u" }, "linux"),
-    ).toBe(path.join("/home/u", ".config", "changeimpact"));
+    ).toBe(path.posix.join("/home/u", ".config", "changeimpact"));
   });
 });
 
