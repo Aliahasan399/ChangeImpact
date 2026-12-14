@@ -250,11 +250,11 @@ function payloadInvalid(message: string): Error {
 // credential-bearing URLs. Non-global regexes only (stateless .test()).
 // Tradeoff: credential-free scheme URLs with paths also match the
 // double-slash arm — fail-closed by design (fallback remains available).
-const ABS_UNIX_RE = /(?:^|[\s"'`(<;=:{\[])\/{1,2}(?:[\w.-]+\/)/u;
-const ABS_DRIVE_RE = /(?:^|[\s"'`(<;=:{\[])[A-Za-z]:[\\/]/u;
+const ABS_UNIX_RE = /(?:^|[\s"'`(<;=:{[])\/{1,2}(?:[\w.-]+\/)/u;
+const ABS_DRIVE_RE = /(?:^|[\s"'`(<;=:{[])[A-Za-z]:[\\/]/u;
 const URL_USERINFO_RE = /[a-z][a-z0-9+.-]*:\/\/[^/\s/@"]+@/iu;
 const FILE_URL_RE = /\bfile:\/\//iu;
-const UNC_OR_BACKSLASH_RE = /\\\\|(?:^|[\s"'`(<;=:{\[])\\[\w]/u;
+const UNC_OR_BACKSLASH_RE = /\\\\|(?:^|[\s"'`(<;=:{[])\\[\w]/u;
 
 function assertFreeTextSafe(text: string): void {
   if (
