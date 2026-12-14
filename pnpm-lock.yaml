@@ -68,6 +68,9 @@ importers:
       '@changeimpact/core':
         specifier: workspace:*
         version: link:../core
+      '@changeimpact/report':
+        specifier: workspace:*
+        version: link:../report
       zod:
         specifier: 4.6.7
         version: 4.6.7

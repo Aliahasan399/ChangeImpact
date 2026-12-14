@@ -60,6 +60,17 @@ export {
   type ResolvedProviderSettings,
 } from "./gates.js";
 export {
+  AI_PAYLOAD_SCHEMA_VERSION,
+  AiPayloadSchema,
+  buildFindingPayload,
+  redactSecrets,
+  type AiPayload,
+  type BuildPayloadOptions,
+  type BuiltPayload,
+  type PayloadPreview,
+  type RedactionResult,
+} from "./payload.js";
+export {
   ProviderConfigSchema,
   createOpenAiCompatibleProvider,
   providerIdFor,
