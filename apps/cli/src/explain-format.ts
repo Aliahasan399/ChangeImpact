@@ -40,7 +40,9 @@ export function formatExplanationText(artifact: AiExplanationArtifact): string {
     "",
     `Citations: ${artifact.citations.map((c) => c.evidenceId).join(", ")}`,
   );
-  return sanitizeTerminal(`${lines.join("\n")}\n`);
+  // Sanitize per line (MEDIUM-1): whole-string sanitization would turn
+  // the structural newlines themselves into U+FFFD.
+  return `${lines.map(sanitizeTerminal).join("\n")}\n`;
 }
 
 export interface DryRunIdentityLines {
@@ -54,6 +56,7 @@ export function formatDryRunPreview(
   payloadSerialized: string,
   budgetBytes: number,
   identity: DryRunIdentityLines,
+  consentWarning?: string,
 ): string {
   let prettyPayload = payloadSerialized;
   try {
@@ -66,7 +69,7 @@ export function formatDryRunPreview(
     identity.providerLine,
     identity.endpointLine,
     identity.modelLine,
-    `Payload bytes: ${preview.byteSize} (budget ${budgetBytes})`,
+    `Payload bytes: ${preview.byteSize} (configured budget ${budgetBytes}; sent bytes require it to equal the consented budget)`,
     `SHA-256: ${preview.sha256}`,
     `Evidence rows: ${preview.evidenceCount}  Recommendations: ${preview.recommendationCount}`,
     `Redacted: ${preview.redactedCount}`,
@@ -74,5 +77,6 @@ export function formatDryRunPreview(
     "Payload:",
     prettyPayload,
   ];
-  return sanitizeTerminal(`${lines.join("\n")}\n`);
+  if (consentWarning !== undefined) lines.splice(5, 0, consentWarning);
+  return `${lines.map(sanitizeTerminal).join("\n")}\n`;
 }

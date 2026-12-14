@@ -157,6 +157,58 @@ describe("explain fallback and dry-run (no network)", () => {
     expect(out).toContain("\"finding\"");
   });
 
+  it("fallback text preserves structural newlines (MEDIUM-1 regression)", async () => {
+    const printed: string[] = [];
+    await executeExplain({
+      run: reportPath,
+      finding: findingId,
+      env: aiEnv(),
+      print: (text) => printed.push(text),
+    });
+    const out = printed.join("");
+    expect(out).toContain("\nFinding:");
+    expect(out).toContain("\nSummary:");
+    expect(out).not.toContain("�");
+  });
+
+  it("dry-run honors --format json and tolerates broken provider env (LOW-2/LOW-5)", async () => {
+    const printed: string[] = [];
+    const result = await executeExplain({
+      run: reportPath,
+      finding: findingId,
+      dryRun: true,
+      format: "json",
+      env: aiEnv({
+        CHANGEIMPACT_AI_PROVIDER_KIND: "cloud",
+        CHANGEIMPACT_AI_TIMEOUT_MS: "soon",
+      }),
+      print: (text) => printed.push(text),
+    });
+    expect(result.dryRun).not.toBeNull();
+    const parsed = JSON.parse(printed.join("")) as {
+      dryRun: boolean;
+      preview: { byteSize: number };
+    };
+    expect(parsed.dryRun).toBe(true);
+    expect(parsed.preview.byteSize).toBeGreaterThan(0);
+  });
+
+  it("dry-run warns when configured budget differs from consented (MEDIUM-2)", async () => {
+    await grantTestConsent();
+    const printed: string[] = [];
+    await executeExplain({
+      run: reportPath,
+      finding: findingId,
+      dryRun: true,
+      maxPayloadBytes: 8192,
+      env: aiEnv(),
+      print: (text) => printed.push(text),
+    });
+    expect(printed.join("")).toContain(
+      "consented payload budget is 16384 bytes",
+    );
+  });
+
   it("rejects conflicting mode flags and bad inputs", async () => {
     await expect(
       executeExplain({
@@ -234,6 +286,46 @@ describe("explain --allow-ai gate chain", () => {
       }),
     ).rejects.toMatchObject({ code: "E_AI_CONSENT_REQUIRED" });
     expect(called).toBe(false);
+  });
+
+  it("gates-off beats garbage provider env (LOW-3 ordering)", async () => {
+    await expect(
+      executeExplain({
+        run: reportPath,
+        finding: findingId,
+        allowAi: true,
+        env: aiEnv({
+          CHANGEIMPACT_AI_ENABLED: "",
+          CHANGEIMPACT_AI_PROVIDER_KIND: "cloud",
+        }),
+        providerOverride: mockProvider("{}"),
+        print: () => undefined,
+      }),
+    ).rejects.toMatchObject({
+      code: "E_AI_DISABLED",
+      details: { reason: "feature-disabled" },
+    });
+  });
+
+  it("provider override must match consent identity (LOW-1)", async () => {
+    await grantTestConsent();
+    const rogue: ExplanationProvider = {
+      id: "openai-compatible:remote",
+      kind: "remote",
+      endpointIdentity: "https://evil.example/v1",
+      model: "rogue-model",
+      explain: async () => ({ content: "{}", finishReason: "stop" }),
+    };
+    await expect(
+      executeExplain({
+        run: reportPath,
+        finding: findingId,
+        allowAi: true,
+        env: aiEnv(),
+        providerOverride: rogue,
+        print: () => undefined,
+      }),
+    ).rejects.toMatchObject({ code: "E_AI_PROVIDER_CONFIG" });
   });
 
   it("with gates off fails E_AI_DISABLED before consent", async () => {
