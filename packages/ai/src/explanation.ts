@@ -1,7 +1,11 @@
-import type { ImpactReport } from "@changeimpact/report";
+import {
+  parseImpactReport,
+  type ImpactReport,
+} from "@changeimpact/report";
 import { z } from "zod";
 import { aiError } from "./errors.js";
 import type { AiPayload } from "./payload.js";
+import { getExplainPrompt } from "./prompt.js";
 
 /**
  * Evidence-only explanation contract (ADR-032 items 7/8, R-I/R-M).
@@ -16,15 +20,25 @@ export const FALLBACK_PROMPT_VERSION = "fallback@1.0";
 
 const MAX_CONTENT_BYTES = 16 * 1024;
 
+function nonBlank(max: number): z.ZodString {
+  return z
+    .string()
+    .min(1)
+    .max(max)
+    .refine((value) => value.trim().length > 0, {
+      message: "must not be blank",
+    });
+}
+
 export const ModelContentSchema = z.strictObject({
-  summary: z.string().min(1).max(1000),
-  mechanism: z.string().min(1).max(2000),
-  riskRationale: z.string().min(1).max(1000),
-  caveats: z.array(z.string().min(1).max(200)).max(5),
+  summary: nonBlank(1000),
+  mechanism: nonBlank(2000),
+  riskRationale: nonBlank(1000),
+  caveats: z.array(nonBlank(200)).max(5),
   claims: z
     .array(
       z.strictObject({
-        text: z.string().min(1).max(500),
+        text: nonBlank(500),
         evidenceIds: z.array(z.string().min(1)).min(1).max(5),
       }),
     )
@@ -216,10 +230,22 @@ export interface BuildAiExplanationInput {
  * Validate provider content and wrap it with trusted identity. The finding
  * always comes from the payload/report — the model cannot choose it.
  */
+function parseReportOrPayloadInvalid(report: ImpactReport): ImpactReport {
+  try {
+    return parseImpactReport(report);
+  } catch {
+    throw aiError(
+      "E_AI_PAYLOAD_INVALID",
+      "AI payload report failed validation.",
+    );
+  }
+}
+
 export function buildAiExplanation(
   input: BuildAiExplanationInput,
 ): AiExplanationArtifact {
-  const finding = input.report.findings.find(
+  const report = parseReportOrPayloadInvalid(input.report);
+  const finding = report.findings.find(
     (entry) => entry.id === input.payload.finding.id,
   );
   if (finding === undefined) {
@@ -228,10 +254,36 @@ export function buildAiExplanation(
       "AI payload finding is not present in the report.",
     );
   }
+  // Defense in depth (finding 5): the payload must be this report's own
+  // finding/evidence, never a fabricated look-alike.
+  if (
+    input.payload.finding.targetPath !== finding.targetPath ||
+    input.payload.finding.targetId !== finding.targetId
+  ) {
+    throw aiError(
+      "E_AI_PAYLOAD_INVALID",
+      "AI payload finding does not match the report finding.",
+    );
+  }
+  const reportEvidenceIds = new Set(report.evidence.map((row) => row.id));
+  if (
+    input.payload.evidence.some((row) => !reportEvidenceIds.has(row.id))
+  ) {
+    throw aiError(
+      "E_AI_PAYLOAD_INVALID",
+      "AI payload evidence is not present in the report.",
+    );
+  }
+  if (input.promptVersion !== getExplainPrompt().promptVersion) {
+    throw aiError(
+      "E_AI_RESPONSE_INVALID",
+      "AI explanation prompt version does not match the registry.",
+    );
+  }
   const content = parseModelContent(input.content);
   const permitted = new Set(input.payload.evidence.map((row) => row.id));
   validateCitations(content, permitted);
-  return assembleArtifact(input.report, finding.id, {
+  return assembleArtifact(report, finding.id, {
     provider: input.providerId,
     model: input.model,
     promptVersion: input.promptVersion,
@@ -239,19 +291,50 @@ export function buildAiExplanation(
   }, content);
 }
 
-/** Deterministic serialization for explanation artifacts (2-space JSON). */
+/**
+ * Deterministic serialization for explanation artifacts (2-space JSON).
+ * Re-parsing first pins key order to the schema (finding 9): a
+ * hand-shuffled input object serializes identically to a builder output.
+ */
 export function serializeExplanation(artifact: AiExplanationArtifact): string {
-  return `${JSON.stringify(artifact, null, 2)}\n`;
+  const validated = AiExplanationArtifactSchema.safeParse(artifact);
+  if (!validated.success) {
+    throw aiError(
+      "E_AI_RESPONSE_INVALID",
+      "AI explanation failed structural validation.",
+    );
+  }
+  return `${JSON.stringify(validated.data, null, 2)}\n`;
 }
 
 /**
  * Deterministic fallback explanation (ADR-032 item 8): built only from
  * report facts — no network, no provider, no invented information.
  */
+function fitPath(
+  template: (path: string) => string,
+  path: string,
+  max: number,
+): string {
+  const full = template(path);
+  if (full.length <= max) return full;
+  const overhead = full.length - path.length;
+  const available = Math.max(0, max - overhead - 1);
+  return template(`${path.slice(0, available)}…`);
+}
+
+function cappedList(items: readonly string[], cap: number): string {
+  const shown = items.slice(0, cap);
+  const extra = items.length - shown.length;
+  const joined = shown.join(", ");
+  return extra > 0 ? `${joined} (+${extra} more)` : joined;
+}
+
 export function buildFallbackExplanation(
-  report: ImpactReport,
+  input: ImpactReport,
   findingId: string,
 ): AiExplanationArtifact {
+  const report = parseReportOrPayloadInvalid(input);
   const finding = report.findings.find((entry) => entry.id === findingId);
   if (finding === undefined) {
     throw aiError("E_USAGE", "Finding was not found in the report.");
@@ -282,41 +365,12 @@ export function buildFallbackExplanation(
     (gap) => gap.filePath === finding.targetPath,
   );
 
-  const summary = `${finding.classification} ${finding.targetType} ${finding.targetPath} may be affected by this change (depth ${finding.depth}, ${finding.certainty}, confidence ${finding.confidence.toFixed(2)}).`;
-  const hops = rows
-    .map((row) => `${row.kind} (${row.filePath})`)
-    .join(" -> ");
-  let mechanism = `Evidence path: ${hops}.`;
-  if (v11 === undefined) {
-    mechanism += " Test recommendations are not available in report 1.0.";
-  } else if (recommendations.length > 0) {
-    mechanism += ` Recommended tests: ${recommendations
-      .map((entry) => entry.testPath)
-      .join(", ")}.`;
-  } else {
-    mechanism += " No test recommendations map to this finding.";
-  }
-  if (testGaps.length > 0) {
-    mechanism += ` Test gaps: ${testGaps
-      .map((gap) => `${gap.reason} (${gap.coverageState})`)
-      .join(", ")}.`;
-  }
-  if (linkedGaps.length > 0) {
-    mechanism += ` Related gaps: ${linkedGaps
-      .map((gap) => `${gap.code} (${gap.count})`)
-      .join(", ")}.`;
-  }
-
-  let riskRationale: string;
-  const claims: ExplanationClaim[] = rows.map((row) => ({
-    text: `${row.kind} in ${row.filePath} (${row.certainty}, confidence ${row.confidence.toFixed(2)})`,
-    evidenceIds: [row.id],
-  }));
+  // Bounds by construction (finding 1): claims cap at 10 total — reserve
+  // one slot for the risk claim when it will exist, cap hop claims at the
+  // remainder, and record the omission in the mechanism text. R-I's
+  // one-claim-per-hop and the ≤10 cap are jointly satisfiable only this way.
+  let riskEvidenceId: string | undefined;
   if (assessment !== undefined) {
-    riskRationale = `Risk score ${assessment.score} (${assessment.band}) from ${assessment.modelVersion} (${assessment.mode} model). Factors: ${assessment.factors
-      .map((factor) => `${factor.id}=${String(factor.contribution)}`)
-      .join(", ")}.`;
-    let riskEvidenceId: string | undefined;
     for (const factor of assessment.factors) {
       const present = factor.evidenceIds.find((id) => evidenceById.has(id));
       if (present !== undefined) {
@@ -324,6 +378,80 @@ export function buildFallbackExplanation(
         break;
       }
     }
+  }
+  const hopLimit = riskEvidenceId !== undefined ? 9 : 10;
+  const shownRows = rows.slice(0, hopLimit);
+  const omittedHops = rows.length - shownRows.length;
+
+  const summary = fitPath(
+    (p) =>
+      `${finding.classification} ${finding.targetType} ${p} may be affected by this change (depth ${finding.depth}, ${finding.certainty}, confidence ${finding.confidence.toFixed(2)}).`,
+    finding.targetPath,
+    1000,
+  );
+  const hopStrings = shownRows.map((row) => `${row.kind} (${row.filePath})`);
+  if (omittedHops > 0) hopStrings.push(`(+${omittedHops} more hops)`);
+  let mechanism = `Evidence path: ${hopStrings.join(" -> ")}.`;
+  if (v11 === undefined) {
+    mechanism += " Test recommendations are not available in report 1.0.";
+  } else if (recommendations.length > 0) {
+    mechanism += ` Recommended tests: ${cappedList(
+      recommendations.map((entry) => entry.testPath),
+      5,
+    )}.`;
+  } else {
+    mechanism += " No test recommendations map to this finding.";
+  }
+  if (testGaps.length > 0) {
+    mechanism += ` Test gaps: ${cappedList(
+      testGaps.map((gap) => `${gap.reason} (${gap.coverageState})`),
+      5,
+    )}.`;
+  }
+  // Coverage sentence (finding 3): observation or explicit unavailable.
+  if (v11 === undefined) {
+    mechanism += " Coverage is not available in report 1.0.";
+  } else if (finding.targetType === "symbol") {
+    const observation = v11.coverage.symbols.find(
+      (entry) => entry.symbolId === finding.targetId,
+    );
+    mechanism +=
+      observation === undefined
+        ? " No coverage observation maps to this finding."
+        : ` Coverage: ${observation.state} (fraction ${observation.fraction === null ? "unknown" : observation.fraction}).`;
+  } else {
+    const observation = v11.coverage.files.find(
+      (entry) => entry.path === finding.targetPath,
+    );
+    mechanism +=
+      observation === undefined
+        ? " No coverage observation maps to this finding."
+        : ` Coverage ${observation.format}${observation.stale ? " (stale)" : ""} (fraction ${observation.fraction === null ? "unknown" : observation.fraction}).`;
+  }
+  if (linkedGaps.length > 0) {
+    mechanism += ` Related gaps: ${cappedList(
+      linkedGaps.map((gap) => `${gap.code} (${gap.count})`),
+      5,
+    )}.`;
+  }
+  if (mechanism.length > 2000) {
+    mechanism = `${mechanism.slice(0, 1997)}...`;
+  }
+
+  let riskRationale: string;
+  const claims: ExplanationClaim[] = shownRows.map((row) => ({
+    text: fitPath(
+      (p) =>
+        `${row.kind} in ${p} (${row.certainty}, confidence ${row.confidence.toFixed(2)})`,
+      row.filePath,
+      500,
+    ),
+    evidenceIds: [row.id],
+  }));
+  if (assessment !== undefined) {
+    riskRationale = `Risk score ${assessment.score} (${assessment.band}) from ${assessment.modelVersion} (${assessment.mode} model). Factors: ${assessment.factors
+      .map((factor) => `${factor.id}=${String(factor.contribution)}`)
+      .join(", ")}.`;
     if (riskEvidenceId !== undefined) {
       claims.push({
         text: `Risk assessment ${assessment.band} (${assessment.score}) from ${assessment.modelVersion}.`,

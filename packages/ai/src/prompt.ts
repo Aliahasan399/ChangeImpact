@@ -3,9 +3,11 @@ import type { AiPayload } from "./payload.js";
 import type { ExplanationMessage } from "./provider.js";
 
 /**
- * Versioned prompt registry (ADR-032 item 7). Prompt text changes require
- * a version bump AND updating the pinned hash below — the registry test
- * fails CI if content changes without a bump.
+ * Versioned prompt registry (ADR-032 item 7). The registry test pins the
+ * SHA-256 literal independently (in the test file): editing prompt text
+ * without updating that literal — visibly, next to the version literal —
+ * fails CI. A deliberate prompt change should bump the version, which
+ * invalidates prior consent via the promptVersion binding (R-K).
  */
 
 export const EXPLAIN_PROMPT_ID = "explain-finding";

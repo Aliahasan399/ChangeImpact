@@ -187,12 +187,18 @@ function validContent(overrides: Record<string, unknown> = {}): ModelContent {
 
 describe("prompt registry", () => {
   it("pins prompt content by hash (bump discipline)", () => {
+    // Independent literal pin (finding 2): editing the prompt text OR the
+    // exported constant alone fails here; a deliberate change must update
+    // this literal and bump the version together.
+    const PINNED_SHA256 =
+      "6658b5efa02419c177f75455d64b332e382003743c61537d66e023fb5f15e35f";
     const record = getExplainPrompt();
     expect(record.promptVersion).toBe("explain-finding@1.0.0");
+    expect(record.contentHash).toBe(PINNED_SHA256);
     expect(record.contentHash).toBe(EXPLAIN_PROMPT_CONTENT_SHA256);
     expect(
       createHash("sha256").update(EXPLAIN_SYSTEM_PROMPT, "utf8").digest("hex"),
-    ).toBe(EXPLAIN_PROMPT_CONTENT_SHA256);
+    ).toBe(PINNED_SHA256);
     expect(record.supportedReportVersions).toEqual(["1.0", "1.1"]);
     expect(record.schemaTarget).toBe("ai-explanation-content@1.0");
   });
@@ -241,20 +247,23 @@ describe("deterministic fallback", () => {
   });
 
   it("states unavailable risk/tests honestly for 1.0-shaped reports", () => {
+    const base = makeReport();
+    if (base.schemaVersion !== "1.1") throw new Error("expected 1.1");
+    const {
+      recommendationCount: _recommendationCount,
+      testGapCount: _testGapCount,
+      riskAssessmentCount: _riskAssessmentCount,
+      riskModelVersion: _riskModelVersion,
+      riskModelMode: _riskModelMode,
+      coverageStatus: _coverageStatus,
+      ...scanV10
+    } = base.scan;
     const v10 = {
       schemaVersion: "1.0",
-      tool: { name: "changeimpact", version: "0.1.0", phase: "impact-analysis" },
-      scan: {
-        ...makeReport().scan,
-        recommendationCount: undefined,
-        testGapCount: undefined,
-        riskAssessmentCount: undefined,
-        riskModelVersion: undefined,
-        riskModelMode: undefined,
-        coverageStatus: undefined,
-      },
-      findings: makeReport().findings,
-      evidence: makeReport().evidence,
+      tool: base.tool,
+      scan: scanV10,
+      findings: base.findings,
+      evidence: base.evidence,
       gaps: [],
     } as unknown as ImpactReport;
     const artifact = buildFallbackExplanation(v10, FINDING_ID);
@@ -269,6 +278,78 @@ describe("deterministic fallback", () => {
     expect(() =>
       buildFallbackExplanation(makeReport(), "9".repeat(64)),
     ).toThrowError(expect.objectContaining({ code: "E_USAGE" }));
+  });
+
+  it("fits artifact bounds for deep findings (finding 1 regression)", () => {
+    const report = makeReport();
+    const finding = report.findings[0];
+    if (finding === undefined || report.schemaVersion !== "1.1") {
+      throw new Error("expected finding");
+    }
+    const rows = [];
+    for (let index = 0; index < 32; index += 1) {
+      rows.push({
+        id: `ev-deep-${index}`,
+        kind: "symbol-reference",
+        filePath: `src/deep/module-${index}.ts`,
+        edgeId: `edge-deep-${index}`,
+        certainty: "confirmed" as const,
+        confidence: 0.9,
+      });
+    }
+    report.evidence = [...rows, ...report.evidence.slice(1)];
+    report.scan.evidenceCount = report.evidence.length;
+    finding.evidenceRefs = rows.map((row) => row.id);
+    finding.depth = 32;
+    const artifact = buildFallbackExplanation(report, FINDING_ID);
+    expect(artifact.claims.length).toBeLessThanOrEqual(10);
+    const last = artifact.claims[artifact.claims.length - 1];
+    expect(last?.text).toContain("Risk assessment");
+    expect(artifact.mechanism).toContain("(+23 more hops)");
+    expect(artifact.mechanism.length).toBeLessThanOrEqual(2000);
+    expect(artifact.summary.length).toBeLessThanOrEqual(1000);
+  });
+
+  it("caps mechanism lists with explicit more-counts (finding 1)", () => {
+    const report = makeReport();
+    if (report.schemaVersion !== "1.1") throw new Error("expected 1.1");
+    for (let index = 0; index < 59; index += 1) {
+      report.recommendations.push({
+        ...report.recommendations[0]!,
+        id: String(index + 2).padStart(2, "0").repeat(32),
+        testPath: `tests/coverage-${index}.test.ts`,
+      });
+    }
+    report.scan.recommendationCount = report.recommendations.length;
+    const artifact = buildFallbackExplanation(report, FINDING_ID);
+    expect(artifact.mechanism.length).toBeLessThanOrEqual(2000);
+    expect(artifact.mechanism).toContain("(+55 more)");
+  });
+
+  it("states the coverage observation when present (finding 3)", () => {
+    const report = makeReport();
+    if (report.schemaVersion !== "1.1") throw new Error("expected 1.1");
+    report.coverage = {
+      status: "valid",
+      format: "istanbul",
+      files: [
+        { path: "src/service.ts", format: "istanbul", stale: false, fraction: 0.5 },
+      ],
+      symbols: [
+        {
+          symbolId: "symbol:src/service.ts#service@35:function",
+          path: "src/service.ts",
+          fraction: 0.5,
+          state: "partially-mapped",
+          provenance: "runtime-observed",
+        },
+      ],
+    };
+    report.scan.coverageStatus = "valid";
+    const artifact = buildFallbackExplanation(report, FINDING_ID);
+    expect(artifact.mechanism).toContain(
+      "Coverage: partially-mapped (fraction 0.5)",
+    );
   });
 });
 
@@ -341,6 +422,38 @@ describe("AI content validation and citation checks", () => {
     ).toThrowError(expect.objectContaining({ code: "E_AI_RESPONSE_INVALID" }));
     expect(() =>
       buildWith(validContent({ findingId: "2".repeat(64) })),
+    ).toThrowError(expect.objectContaining({ code: "E_AI_RESPONSE_INVALID" }));
+  });
+
+  it("rejects fabricated payload evidence (finding 5 cross-check)", () => {
+    const report = makeReport();
+    const built = buildFindingPayload(report, FINDING_ID, {
+      maxPayloadBytes: 16384,
+    });
+    const tampered = structuredClone(built.payload);
+    const row = tampered.evidence[0];
+    if (row === undefined) throw new Error("expected evidence");
+    row.id = "ev-fabricated";
+    expect(() =>
+      buildAiExplanation({
+        report,
+        payload: tampered,
+        content: validContent({
+          claims: [{ text: "x", evidenceIds: ["ev-fabricated"] }],
+        }),
+        providerId: "openai-compatible:remote",
+        model: "m-1",
+        promptVersion: "explain-finding@1.0.0",
+      }),
+    ).toThrowError(expect.objectContaining({ code: "E_AI_PAYLOAD_INVALID" }));
+  });
+
+  it("rejects whitespace-only prose fields (finding 4)", () => {
+    expect(() => buildWith(validContent({ summary: "   " }))).toThrowError(
+      expect.objectContaining({ code: "E_AI_RESPONSE_INVALID" }),
+    );
+    expect(() =>
+      buildWith(validContent({ caveats: [" "] })),
     ).toThrowError(expect.objectContaining({ code: "E_AI_RESPONSE_INVALID" }));
   });
 
