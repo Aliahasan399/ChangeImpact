@@ -14,9 +14,11 @@
     "typecheck": "tsc -b --pretty false"
   },
   "dependencies": {
+    "@changeimpact/ai": "workspace:*",
     "@changeimpact/analyzer-ts": "workspace:*",
     "@changeimpact/core": "workspace:*",
     "@changeimpact/engine": "workspace:*",
+    "@changeimpact/git-intel": "workspace:*",
     "@changeimpact/report": "workspace:*",
     "@changeimpact/repo-intel": "workspace:*",
     "commander": "15.1.0"

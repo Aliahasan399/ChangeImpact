@@ -11,6 +11,8 @@
     { "path": "../../packages/repo-intel" },
     { "path": "../../packages/analyzer-ts" },
     { "path": "../../packages/report" },
-    { "path": "../../packages/engine" }
+    { "path": "../../packages/engine" },
+    { "path": "../../packages/ai" },
+    { "path": "../../packages/git-intel" }
   ]
 }

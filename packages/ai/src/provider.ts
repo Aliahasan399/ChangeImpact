@@ -341,20 +341,27 @@ export function createOpenAiCompatibleProvider(
   // values fail as config instead of reaching header construction (M1).
   let apiKey: string | undefined;
   if (options.apiKey !== undefined) {
-    const keyChars = [...options.apiKey];
-    const invalidKey =
-      keyChars.length === 0 ||
-      keyChars.some((char) => {
+    // Empty string means absent (env normalization); non-strings and
+    // whitespace/control-bearing values fail typed, never raw (P5-1 R-M1).
+    if (typeof options.apiKey !== "string") {
+      throw aiError(
+        "E_AI_PROVIDER_CONFIG",
+        "AI provider API key is invalid.",
+      );
+    }
+    if (options.apiKey.length > 0) {
+      const invalidKey = [...options.apiKey].some((char) => {
         const code = char.codePointAt(0) ?? 0;
         return code <= 0x20 || code === 0x7f;
       });
-    if (invalidKey) {
-      throw aiError(
-        "E_AI_PROVIDER_CONFIG",
-        "AI provider API key contains invalid characters.",
-      );
+      if (invalidKey) {
+        throw aiError(
+          "E_AI_PROVIDER_CONFIG",
+          "AI provider API key contains invalid characters.",
+        );
+      }
+      apiKey = options.apiKey;
     }
-    apiKey = options.apiKey;
   }
   if (config.kind === "remote" && apiKey === undefined) {
     throw aiError(

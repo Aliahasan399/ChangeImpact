@@ -100,6 +100,25 @@ describe("provider configuration", () => {
       ).toThrowError(expect.objectContaining({ code: "E_AI_PROVIDER_CONFIG" }));
     }
   });
+  it("empty-string key means absent; non-string key fails typed (P5-2)", () => {
+    // Remote + "" => behaves as missing key.
+    expect(() =>
+      createOpenAiCompatibleProvider(
+        { kind: "remote", baseUrl: "https://api.example.test", model: "m" },
+        { apiKey: "", transport: okTransport([]), lookup: PUBLIC_LOOKUP },
+      ),
+    ).toThrowError(expect.objectContaining({ code: "E_AI_PROVIDER_CONFIG" }));
+    // Non-string (JS caller) => typed config error, never raw TypeError.
+    expect(() =>
+      createOpenAiCompatibleProvider(
+        { kind: "local", baseUrl: "http://127.0.0.1:1", model: "m" },
+        {
+          apiKey: 42 as unknown as string,
+          transport: okTransport([]),
+        },
+      ),
+    ).toThrowError(expect.objectContaining({ code: "E_AI_PROVIDER_CONFIG" }));
+  });
   it("http remote base URL fails as endpoint rejection at factory time", () => {
     expect(() =>
       createOpenAiCompatibleProvider(
