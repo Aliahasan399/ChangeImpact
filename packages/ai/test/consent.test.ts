@@ -73,8 +73,10 @@ describe("resolveConfigDir (R-K)", () => {
     ).toThrowError(expect.objectContaining({ code: "E_AI_PROVIDER_CONFIG" }));
   });
   it("uses APPDATA on win32 and fails closed when unset", () => {
+    // path.join is platform-separator aware in both impl and expectation,
+    // so this passes on POSIX CI too (impl joins with the host separator).
     expect(resolveConfigDir({ APPDATA: "C:\\Users\\u\\AppData\\Roaming" }, "win32")).toBe(
-      "C:\\Users\\u\\AppData\\Roaming\\changeimpact",
+      path.join("C:\\Users\\u\\AppData\\Roaming", "changeimpact"),
     );
     expect(() => resolveConfigDir({}, "win32")).toThrowError(
       expect.objectContaining({ code: "E_AI_PROVIDER_CONFIG" }),
