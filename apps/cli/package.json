@@ -22,6 +22,8 @@
     "@changeimpact/report": "workspace:*",
     "@changeimpact/repo-intel": "workspace:*",
     "@changeimpact/server-store": "workspace:*",
-    "commander": "15.1.0"
+    "commander": "15.1.0",
+    "typescript": "6.0.3",
+    "zod": "4.6.7"
   }
 }

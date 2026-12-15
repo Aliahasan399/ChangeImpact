@@ -93,6 +93,7 @@ export const GAP_CODES = [
   "unknown-edge",
   "history-unavailable",
   "history-shallow",
+  "scope-excluded",
 ] as const;
 export type GapCode = (typeof GAP_CODES)[number];
 

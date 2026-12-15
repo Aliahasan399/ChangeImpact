@@ -12,6 +12,9 @@ export const ScanConfigSchema = z.strictObject({
   maxDepth: z.number().int().min(1).max(256).default(32),
   maxGaps: z.number().int().min(1).max(100_000).default(500),
   exclude: z.array(z.string().min(1)).max(1_000).default([]),
+  // Phase 7 (ADR-034 R-C): root-relative POSIX picomatch scope patterns.
+  // Non-empty include restricts scannable files; drops are gapped.
+  include: z.array(z.string().min(1)).max(1_000).default([]),
 });
 
 export type ScanConfig = z.infer<typeof ScanConfigSchema>;

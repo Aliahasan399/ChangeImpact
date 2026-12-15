@@ -611,13 +611,36 @@ export async function runChangeAnalysis(
   // manifest. Traversal truncation is reported as gaps, never a failure.
   await options.onStage?.("impact");
   const entryPointPaths = collectEntryPointPaths(headManifest);
-  const impact = computeImpact(headArtifacts, changeSet, mapping.symbolChanges, {
+  const computedImpact = computeImpact(headArtifacts, changeSet, mapping.symbolChanges, {
     ...options.impactOptions,
     entryPointPaths: new Set([
       ...entryPointPaths,
       ...(options.impactOptions?.entryPointPaths ?? []),
     ]),
   });
+  // ADR-034 R-C: manifest scope gaps (include/exclude drops) are not
+  // carried in analyzer artifacts; merge them here so reduced scope is
+  // explicit in the report and forces partial.
+  const scopeGaps = [...baseManifest.gaps, ...headManifest.gaps].filter(
+    (gap) => gap.code === "scope-excluded",
+  );
+  const impact =
+    scopeGaps.length > 0
+      ? {
+          ...computedImpact,
+          gaps: [
+            ...computedImpact.gaps,
+            {
+              code: "scope-excluded" as const,
+              detail:
+                scopeGaps[0]?.detail ??
+                "Files or directories were dropped by include/exclude scope patterns; analysis scope is reduced.",
+              count: scopeGaps.reduce((sum, gap) => sum + gap.count, 0),
+            },
+          ],
+          stats: { ...computedImpact.stats, partial: true },
+        }
+      : computedImpact;
 
   // Phase 4 test intelligence (P4-1): bounded history from the pinned head
   // OID plus discovery/mapping over eligible findings. Typed history

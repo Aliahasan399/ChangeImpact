@@ -213,6 +213,14 @@ export async function scanRepository(
     config.exclude.length === 0
       ? () => false
       : picomatch(config.exclude, { dot: true });
+  // Phase 7 (ADR-034 R-C): include restricts scannable files; every drop
+  // by include/exclude scope patterns is counted into one scope-excluded
+  // gap so reduced scope is never silent.
+  const includeMatcher =
+    config.include.length === 0
+      ? null
+      : picomatch(config.include, { dot: true });
+  let scopeExcluded = 0;
   const files: ScannedFile[] = [];
   const unsupported = new Map<string, number>();
   let totalBytes = 0;
@@ -298,6 +306,7 @@ export async function scanRepository(
           continue;
         }
         if (isExcluded(excludeMatcher, relativePath)) {
+          scopeExcluded += 1;
           continue;
         }
 
@@ -326,6 +335,11 @@ export async function scanRepository(
         continue;
       }
       if (isExcluded(excludeMatcher, relativePath)) {
+        scopeExcluded += 1;
+        continue;
+      }
+      if (includeMatcher !== null && !includeMatcher(relativePath)) {
+        scopeExcluded += 1;
         continue;
       }
 
@@ -425,6 +439,14 @@ export async function scanRepository(
 
   await walk(root, 0);
 
+  if (scopeExcluded > 0) {
+    gaps.add(
+      "scope-excluded",
+      "Files or directories were dropped by include/exclude scope patterns; analysis scope is reduced.",
+      undefined,
+      scopeExcluded,
+    );
+  }
   return finishManifest(root, files, unsupported, gaps);
 }
 
@@ -635,6 +657,11 @@ export function scanVirtualFiles(
   }
   const excludeMatcher =
     config.exclude.length === 0 ? () => false : picomatch(config.exclude, { dot: true });
+  const includeMatcher =
+    config.include.length === 0
+      ? null
+      : picomatch(config.include, { dot: true });
+  let scopeExcluded = 0;
 
   const tooDeepDirectories = new Set<string>();
   let totalBytes = 0;
@@ -690,6 +717,11 @@ export function scanVirtualFiles(
       ancestorDirs.some((dir) => isExcluded(excludeMatcher, dir)) ||
       isExcluded(excludeMatcher, entry.decoded)
     ) {
+      scopeExcluded += 1;
+      continue;
+    }
+    if (includeMatcher !== null && !includeMatcher(entry.decoded)) {
+      scopeExcluded += 1;
       continue;
     }
     const tooDeepIndex = ancestorDirs.findIndex(
@@ -757,5 +789,13 @@ export function scanVirtualFiles(
     }
   }
 
+  if (scopeExcluded > 0) {
+    gaps.add(
+      "scope-excluded",
+      "Files or directories were dropped by include/exclude scope patterns; analysis scope is reduced.",
+      undefined,
+      scopeExcluded,
+    );
+  }
   return finishManifest("/", files, unsupported, gaps);
 }

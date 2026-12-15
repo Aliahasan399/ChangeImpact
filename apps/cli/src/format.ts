@@ -2,6 +2,7 @@ import type {
   ChangeReport,
   GraphSummary,
   ImpactReport,
+  ImpactReportV11,
 } from "@changeimpact/report";
 
 /** Strip terminal control/escape sequences from repository-controlled text. */
@@ -9,13 +10,80 @@ export function sanitizeTerminal(value: string): string {
   return value.replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, "\ufffd");
 }
 
+export interface ChangedOnlyProjection {
+  /** Self-consistent filtered copy for Markdown rendering. */
+  report: ImpactReportV11;
+  findings: ImpactReportV11["findings"];
+  totalFindings: number;
+}
+
+/**
+ * ADR-034 R-B changed-only projection: filters presentation to findings
+ * whose target file changed. The full analysis (and JSON output) always
+ * retains every finding — transitive context is never dropped.
+ */
+export function projectChangedOnly(
+  report: ImpactReportV11,
+  changeReport: ChangeReport,
+): ChangedOnlyProjection {
+  const changedPaths = new Set<string>();
+  for (const file of changeReport.files) {
+    const display = file.newPath?.display ?? file.oldPath?.display;
+    if (display !== undefined) changedPaths.add(display);
+  }
+  const findings = report.findings.filter((f) => changedPaths.has(f.targetPath));
+  const ids = new Set(findings.map((f) => f.id));
+  const riskAssessments = report.riskAssessments.filter((a) => ids.has(a.findingId));
+  const recommendations = report.recommendations.filter((r) => ids.has(r.findingId));
+  const testGaps = report.testGaps.filter((g) => ids.has(g.findingId));
+  const referencedEvidence = new Set<string>();
+  for (const finding of findings) {
+    for (const ref of finding.evidenceRefs) referencedEvidence.add(ref);
+  }
+  for (const assessment of riskAssessments) {
+    for (const factor of assessment.factors) {
+      for (const ref of factor.evidenceIds) referencedEvidence.add(ref);
+    }
+  }
+  const evidence = report.evidence.filter((row) => referencedEvidence.has(row.id));
+  const riskModelMode =
+    riskAssessments.length === 0
+      ? ("none" as const)
+      : riskAssessments.every((a) => a.mode === "full")
+        ? ("full" as const)
+        : ("reduced" as const);
+  return {
+    findings,
+    totalFindings: report.findings.length,
+    report: {
+      ...report,
+      findings,
+      evidence,
+      riskAssessments,
+      recommendations,
+      testGaps,
+      scan: {
+        ...report.scan,
+        findingCount: findings.length,
+        evidenceCount: evidence.length,
+        recommendationCount: recommendations.length,
+        testGapCount: testGaps.length,
+        riskAssessmentCount: riskAssessments.length,
+        riskModelMode,
+      },
+    },
+  };
+}
+
 export function formatImpactSummary(
   report: ImpactReport,
   outputPath?: string,
+  projection?: ChangedOnlyProjection,
 ): string {
   const { scan } = report;
+  const shownFindings = projection?.findings ?? report.findings;
   const byClassification = new Map<string, number>();
-  for (const finding of report.findings) {
+  for (const finding of shownFindings) {
     byClassification.set(
       finding.classification,
       (byClassification.get(finding.classification) ?? 0) + 1,
@@ -46,13 +114,18 @@ export function formatImpactSummary(
     );
   }
 
-  for (const finding of report.findings.slice(0, 20)) {
+  if (projection !== undefined) {
+    lines.push(
+      `Changed-only: showing ${projection.findings.length} of ${projection.totalFindings} findings (full analysis retained in JSON output).`,
+    );
+  }
+  for (const finding of shownFindings.slice(0, 20)) {
     lines.push(
       `  ${finding.classification} ${finding.targetType} ${sanitizeTerminal(finding.targetPath)} (depth ${finding.depth}, ${finding.certainty} ${finding.confidence.toFixed(2)})`,
     );
   }
-  if (report.findings.length > 20) {
-    lines.push(`  … and ${report.findings.length - 20} more`);
+  if (shownFindings.length > 20) {
+    lines.push(`  … and ${shownFindings.length - 20} more`);
   }
 
   if (report.gaps.length > 0) {
