@@ -100,6 +100,20 @@ import {
 import { computeRiskAssessments, RISK_MODEL_VERSION } from "./risk.js";
 import { TOOL_VERSION } from "@changeimpact/report";
 
+/** Observable analysis stages, in emission order (ADR-033 R-A). */
+export const ANALYSIS_STAGES = [
+  "resolving",
+  "diffing",
+  "scanning",
+  "analyzing",
+  "mapping",
+  "impact",
+  "tests",
+  "risk",
+  "reporting",
+] as const;
+export type AnalysisStage = (typeof ANALYSIS_STAGES)[number];
+
 export interface RunChangeAnalysisOptions {
   /** Repository root (or a directory inside it). */
   readonly root: string;
@@ -123,6 +137,13 @@ export interface RunChangeAnalysisOptions {
   readonly onWorktreeCaptureAttempt?: (
     attempt: number,
   ) => void | Promise<void>;
+  /**
+   * Stage observer (ADR-033 R-A): invoked at real internal boundaries in
+   * ANALYSIS_STAGES order; awaited, so async observers (e.g. SSE persist)
+   * complete before work continues. Observational only — throwing hooks
+   * fail the analysis with that error. No output effect.
+   */
+  readonly onStage?: (stage: AnalysisStage) => void | Promise<void>;
   /** Phase 3 impact traversal bounds (entry points are derived from the head manifest). */
   readonly impactOptions?: ImpactOptions;
   /** Phase 4 history window + recommendation bounds (ADR-031). */
@@ -279,6 +300,7 @@ export async function runChangeAnalysis(
   const comparison: ComparisonMode = options.comparison ?? gitConfig.comparison;
   const isWorktree = options.head === "WORKING_TREE";
 
+  await options.onStage?.("resolving");
   const repo = await GitRepository.open(options.root, {
     gitConfig,
     ...(options.gitExecutable !== undefined
@@ -307,6 +329,7 @@ export async function runChangeAnalysis(
     baseSnapshot = await repo.buildCommitSnapshot(effectiveBaseOid, gitConfig);
     headSnapshot = await repo.buildCommitSnapshot(headOid, gitConfig);
 
+    await options.onStage?.("diffing");
     const retrieval = await repo.readRawDiffCommit(effectiveBaseOid, headOid, gitConfig, {
       retainSpans: true,
     });
@@ -335,8 +358,10 @@ export async function runChangeAnalysis(
     });
 
     // M2-6 virtual analysis of both commit snapshots (ADR-023).
+    await options.onStage?.("scanning");
     baseManifest = await virtualManifestForCommitSnapshot(repo, baseSnapshot, gitConfig, scanConfig);
     headManifest = await virtualManifestForCommitSnapshot(repo, headSnapshot, gitConfig, scanConfig);
+    await options.onStage?.("analyzing");
     baseArtifacts = await analyzeManifest(baseManifest);
     headArtifacts = await analyzeManifest(headManifest);
   } else {
@@ -350,6 +375,8 @@ export async function runChangeAnalysis(
       probe: Awaited<ReturnType<GitRepository["readWorkingTreeChangeProbe"]>>;
     } | undefined;
     const maxAttempts = 1 + gitConfig.worktreeConsistencyRetries;
+    await options.onStage?.("diffing");
+    await options.onStage?.("scanning");
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
       const pinnedOid = await repo.resolveCommit("HEAD");
       const selectionForProbe = await selectBase(repo, requestedBaseOid, pinnedOid, comparison);
@@ -555,6 +582,7 @@ export async function runChangeAnalysis(
     // worktree manifest from the accepted capture attempt.
     baseManifest = await virtualManifestForCommitSnapshot(repo, baseSnapshot, gitConfig, scanConfig);
     headManifest = accepted.manifest;
+    await options.onStage?.("analyzing");
     baseArtifacts = await analyzeManifest(baseManifest);
     headArtifacts = await analyzeManifest(headManifest);
   }
@@ -562,6 +590,7 @@ export async function runChangeAnalysis(
   // M2-4/M2-6 changed-symbol mapping over the assembled change set.
   // Contents enable comment-only proof; worktree files carry no hunks in
   // this milestone, so their symbol changes are empty by construction.
+  await options.onStage?.("mapping");
   const mapping = mapChangedSymbols(baseArtifacts, headArtifacts, changeSet, {
     maxSymbolMatchesPerHunk: gitConfig.maxSymbolMatchesPerHunk,
     baseContents: contentsByPath(baseManifest),
@@ -580,6 +609,7 @@ export async function runChangeAnalysis(
   // Phase 3 impact traversal over the head graph (M3-1/M3-2): seeds are the
   // changed head symbols/files; package entry points come from the head
   // manifest. Traversal truncation is reported as gaps, never a failure.
+  await options.onStage?.("impact");
   const entryPointPaths = collectEntryPointPaths(headManifest);
   const impact = computeImpact(headArtifacts, changeSet, mapping.symbolChanges, {
     ...options.impactOptions,
@@ -593,6 +623,7 @@ export async function runChangeAnalysis(
   // OID plus discovery/mapping over eligible findings. Typed history
   // failures degrade to the explicit history-unavailable gap (Tier 1/2
   // continue); non-typed errors propagate. No eligible findings → no fetch.
+  await options.onStage?.("tests");
   const hasEligibleFindings = impact.findings.some(
     (f) =>
       (f.certainty === "confirmed" || f.certainty === "probable") &&
@@ -636,6 +667,7 @@ export async function runChangeAnalysis(
   });
 
   // Phase 4 risk (P4-3): one provisional assessment per eligible finding.
+  await options.onStage?.("risk");
   const riskAssessments = computeRiskAssessments({
     baseArtifacts,
     headArtifacts,
@@ -687,6 +719,7 @@ export async function runChangeAnalysis(
     phase4Digest,
   });
 
+  await options.onStage?.("reporting");
   return {
     changeSet,
     analysisId: id,

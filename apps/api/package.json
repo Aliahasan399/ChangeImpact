@@ -19,7 +19,9 @@
   },
   "dependencies": {
     "@changeimpact/core": "workspace:*",
+    "@changeimpact/engine": "workspace:*",
     "@changeimpact/git-intel": "workspace:*",
+    "@changeimpact/report": "workspace:*",
     "@changeimpact/server-store": "workspace:*",
     "fastify": "5.12.9"
   }

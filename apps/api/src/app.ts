@@ -1,14 +1,19 @@
+import { createHash } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import {
+  AnalysisCreateRequestSchema,
   AuthMeResponseSchema,
   HealthResponseSchema,
   ReadyResponseSchema,
   RepositoryListResponseSchema,
   RepositoryRegisterRequestSchema,
   RepositoryResponseSchema,
+  RunSummaryResponseSchema,
+  type RunSummaryResponse,
   type TokenScope,
 } from "@changeimpact/core/api";
+import { stableStringify } from "@changeimpact/report";
 import {
   discoverRepositoryLayout,
   resolveRepositoryIdentity,
@@ -19,12 +24,15 @@ import {
   displayNameForPath,
   type FileServerStore,
   type RepositoryRecord,
+  type RunRecord,
+  type SseEventRecord,
 } from "@changeimpact/server-store";
 import Fastify, {
   type FastifyInstance,
   type FastifyReply,
   type FastifyRequest,
 } from "fastify";
+import { AnalysisService } from "./analysis-service.js";
 import {
   FixedWindowRateLimiter,
   authenticate,
@@ -44,6 +52,35 @@ export interface BuildAppOptions {
   config: ApiConfig;
   /** Structured audit sink (token ids only — never secrets). */
   audit?: (event: Record<string, unknown>) => void;
+  analysisService?: AnalysisService;
+}
+
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+
+function toRunSummary(record: RunRecord): RunSummaryResponse {
+  return RunSummaryResponseSchema.parse({
+    id: record.id,
+    repositoryId: record.apiRepositoryId,
+    gitRepositoryId: record.gitRepositoryId,
+    status: record.status,
+    base: record.base,
+    head: record.head,
+    worktree: record.worktree,
+    comparison: record.comparison,
+    includeUntracked: record.includeUntracked,
+    createdAt: record.createdAt,
+    startedAt: record.startedAt,
+    completedAt: record.completedAt,
+    analysisId: record.analysisId,
+    errorCode: record.errorCode,
+    partial: record.partial,
+    summary: record.summary,
+  });
+}
+
+function sha256Hex(value: string): string {
+  return createHash("sha256").update(value, "utf8").digest("hex");
 }
 
 function defaultAudit(event: Record<string, unknown>): void {
@@ -113,6 +150,9 @@ function toRepositoryResponse(record: RepositoryRecord) {
 export function buildApp(options: BuildAppOptions): FastifyInstance {
   const { store, config } = options;
   const audit = options.audit ?? defaultAudit;
+  const analysisService =
+    options.analysisService ??
+    new AnalysisService(store, config.maxConcurrentAnalyses, audit);
   const limiter = new FixedWindowRateLimiter();
   const app = Fastify({ bodyLimit: 1024 * 1024, logger: false });
 
@@ -382,6 +422,323 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
           repositories: records.map(toRepositoryResponse),
         }),
       );
+    },
+  );
+
+  app.post(
+    "/v1/analyses",
+    { preHandler: authGuard("analysis:run") },
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      const principal = request.principal;
+      if (principal === undefined) {
+        unauthorized(reply);
+        return;
+      }
+      const retry = limiter.check(
+        `analyses:${principal.tokenId}`,
+        config.rateLimits.analysesPerMinute,
+      );
+      if (retry !== null) {
+        rateLimited(reply, retry);
+        return;
+      }
+      const idempotencyKey = request.headers["idempotency-key"];
+      if (
+        typeof idempotencyKey !== "string" ||
+        idempotencyKey.length === 0 ||
+        idempotencyKey.length > 256
+      ) {
+        validationFailed(
+          reply,
+          "Idempotency-Key header is required.",
+        );
+        return;
+      }
+      const parsed = AnalysisCreateRequestSchema.safeParse(request.body);
+      if (!parsed.success) {
+        validationFailed(
+          reply,
+          "Analysis request is invalid.",
+          parsed.error.issues.map((issue) => ({
+            path: issue.path.join("."),
+            message: issue.message,
+          })),
+        );
+        return;
+      }
+      const repository = await store.getRepository(
+        principal.workspaceId,
+        parsed.data.repositoryId,
+      );
+      if (repository === null) {
+        sendProblem(reply, 404, "not_found", "Not Found", "Resource not found.");
+        return;
+      }
+      const canonical = {
+        repositoryId: parsed.data.repositoryId,
+        base: parsed.data.base,
+        head: parsed.data.head ?? null,
+        worktree: parsed.data.worktree ?? false,
+        comparison: parsed.data.comparison ?? "merge-base",
+        includeUntracked: parsed.data.includeUntracked ?? false,
+      };
+      let outcome;
+      try {
+        outcome = await store.createRunIdempotent({
+          workspaceId: principal.workspaceId,
+          apiRepositoryId: repository.id,
+          gitRepositoryId: repository.gitRepositoryId,
+          base: canonical.base,
+          head: canonical.head,
+          worktree: canonical.worktree,
+          comparison: canonical.comparison,
+          includeUntracked: canonical.includeUntracked,
+          requestHash: sha256Hex(stableStringify(canonical)),
+          idempotencyKeyHash: sha256Hex(idempotencyKey),
+        });
+      } catch (error) {
+        if (error instanceof ServerStoreError && error.code === "STORE_CONFLICT") {
+          sendProblem(
+            reply,
+            409,
+            "conflict",
+            "Conflict",
+            "Idempotency key was already used with a different request.",
+          );
+          return;
+        }
+        throw error;
+      }
+      if (outcome.created) {
+        audit({
+          event: "analysis.created",
+          tokenId: principal.tokenId,
+          runId: outcome.record.id,
+          repositoryId: repository.id,
+        });
+        analysisService.enqueue(outcome.record, repository.canonicalPath);
+        return reply.status(202).send(toRunSummary(outcome.record));
+      }
+      reply.header("idempotent-replayed", "true");
+      return reply.status(200).send(toRunSummary(outcome.record));
+    },
+  );
+
+  const loadRunOr404 = async (
+    request: FastifyRequest,
+    reply: FastifyReply,
+  ): Promise<RunRecord | null> => {
+    const principal = request.principal;
+    const runId = (request.params as { runId?: string }).runId ?? "";
+    if (principal === undefined) {
+      unauthorized(reply);
+      return null;
+    }
+    if (!UUID_RE.test(runId)) {
+      sendProblem(reply, 404, "not_found", "Not Found", "Resource not found.");
+      return null;
+    }
+    const record = await store.getRun(principal.workspaceId, runId);
+    if (record === null) {
+      sendProblem(reply, 404, "not_found", "Not Found", "Resource not found.");
+      return null;
+    }
+    return record;
+  };
+
+  app.get(
+    "/v1/analyses/:runId",
+    { preHandler: authGuard("report:read") },
+    async (request, reply) => {
+      const record = await loadRunOr404(request, reply);
+      if (record === null) return;
+      return reply.send(toRunSummary(record));
+    },
+  );
+
+  app.post(
+    "/v1/analyses/:runId/cancel",
+    { preHandler: authGuard("analysis:run") },
+    async (request, reply) => {
+      const record = await loadRunOr404(request, reply);
+      if (record === null) return;
+      const principal = request.principal;
+      if (principal === undefined) {
+        unauthorized(reply);
+        return;
+      }
+      try {
+        const cancelled = await store.transitionRun(
+          principal.workspaceId,
+          record.id,
+          "cancelled",
+          { completedAt: new Date().toISOString() },
+        );
+        audit({
+          event: "analysis.cancelled",
+          tokenId: principal.tokenId,
+          runId: record.id,
+        });
+        return reply.send(toRunSummary(cancelled));
+      } catch (error) {
+        if (error instanceof ServerStoreError && error.code === "STORE_CONFLICT") {
+          const fresh = await store
+            .getRun(principal.workspaceId, record.id)
+            .catch(() => null);
+          sendProblem(
+            reply,
+            409,
+            "conflict",
+            "Conflict",
+            fresh?.status === "running"
+              ? "Running analyses cannot be cancelled in Phase 6."
+              : "Run is already in a terminal state.",
+          );
+          return;
+        }
+        throw error;
+      }
+    },
+  );
+
+  app.get(
+    "/v1/analyses/:runId/events",
+    { preHandler: authGuard("report:read") },
+    async (request, reply) => {
+      const record = await loadRunOr404(request, reply);
+      if (record === null) return;
+      const principal = request.principal;
+      if (principal === undefined) {
+        unauthorized(reply);
+        return;
+      }
+      const lastEventIdHeader = request.headers["last-event-id"];
+      let lastId: number | undefined;
+      if (lastEventIdHeader !== undefined) {
+        if (
+          typeof lastEventIdHeader !== "string" ||
+          !/^\d+$/u.test(lastEventIdHeader)
+        ) {
+          validationFailed(reply, "Last-Event-ID must be a non-negative integer.");
+          return;
+        }
+        lastId = Number(lastEventIdHeader);
+        if (lastId > record.nextEventSeq - 1) {
+          validationFailed(
+            reply,
+            "Last-Event-ID is ahead of the run event stream.",
+          );
+          return;
+        }
+      }
+      if (analysisService.subscriberCount(record.id) >= 8) {
+        sendProblem(
+          reply,
+          429,
+          "rate_limited",
+          "Too Many Requests",
+          "Too many concurrent event streams for this run.",
+        );
+        return;
+      }
+
+      reply.hijack();
+      reply.raw.writeHead(200, {
+        "content-type": "text/event-stream",
+        "cache-control": "no-store",
+        connection: "keep-alive",
+        "x-accel-buffering": "no",
+      });
+      const frame = (event: SseEventRecord): string =>
+        `id: ${event.seq}\nevent: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`;
+      let closed = false;
+      let lastSent = lastId ?? 0;
+      const buffered: SseEventRecord[] = [];
+      let live = false;
+      let pendingWrites = 0;
+      const write = (chunk: string): void => {
+        if (closed) return;
+        try {
+          const drained = reply.raw.write(chunk);
+          if (!drained) {
+            pendingWrites += 1;
+            // Slow-client cap (R-E): close the connection rather than
+            // buffering without bound or silently dropping events.
+            if (pendingWrites > 100) cleanup();
+          }
+        } catch {
+          cleanup();
+        }
+      };
+      reply.raw.on("drain", () => {
+        pendingWrites = 0;
+      });
+      const writeEvent = (event: SseEventRecord): void => {
+        if (closed || event.seq <= lastSent) return;
+        lastSent = event.seq;
+        write(frame(event));
+        // Terminal events close the stream (R-E).
+        if (event.type === "done" || event.type === "error") cleanup();
+      };
+      const unsubscribe = analysisService.subscribe(record.id, (event) => {
+        if (!live) {
+          buffered.push(event);
+          return;
+        }
+        writeEvent(event);
+      });
+      const heartbeat = setInterval(() => write(": hb\n\n"), 15_000);
+      heartbeat.unref();
+      const cleanup = (): void => {
+        if (closed) return;
+        closed = true;
+        clearInterval(heartbeat);
+        unsubscribe();
+        try {
+          reply.raw.end();
+        } catch {
+          // Already closed by the peer.
+        }
+      };
+      request.raw.on("close", cleanup);
+
+      // Refresh after subscribing (replay-gap fix): events appended
+      // between the snapshot load and subscribe are picked up here,
+      // deduped against the live buffer by seq.
+      const refreshed = await store
+        .getRun(principal.workspaceId, record.id)
+        .catch(() => null);
+      const replayRecord = refreshed ?? record;
+      const firstRetainedSeq =
+        replayRecord.events[0]?.seq ?? replayRecord.nextEventSeq;
+      if (lastId !== undefined && lastId < firstRetainedSeq - 1) {
+        // Persisted (consumes a seq) so reconnects dedupe correctly.
+        const expired = await store.appendEvent(
+          principal.workspaceId,
+          record.id,
+          { type: "error", code: "events-expired" },
+        );
+        write(frame(expired));
+        cleanup();
+        return;
+      }
+      for (const event of replayRecord.events) {
+        writeEvent(event);
+        if (closed) return;
+      }
+      const terminal = ["completed", "failed", "cancelled"].includes(
+        replayRecord.status,
+      );
+      if (terminal) {
+        cleanup();
+        return;
+      }
+      live = true;
+      buffered.sort((a, b) => a.seq - b.seq);
+      for (const event of buffered) {
+        writeEvent(event);
+        if (closed) return;
+      }
     },
   );
 
