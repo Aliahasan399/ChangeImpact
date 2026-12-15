@@ -11,6 +11,7 @@
     { "path": "packages/ai" },
     { "path": "packages/server-store" },
     { "path": "apps/api" },
-    { "path": "apps/web" }
+    { "path": "apps/web" },
+    { "path": "integrations/github" }
   ]
 }

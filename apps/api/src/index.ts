@@ -29,6 +29,12 @@ export async function main(): Promise<number> {
     const meta = await store.init();
     await assertDataDirOutsideRepositories(store, config.dataDir);
     const recovered = await store.recoverInterruptedRuns(meta.workspaceId);
+    const githubRecovered = await store.recoverGitHubDeliveries();
+    if (githubRecovered.recovered > 0 || githubRecovered.pruned > 0) {
+      process.stdout.write(
+        `${JSON.stringify({ event: "github.recovered", recovered: githubRecovered.recovered, pruned: githubRecovered.pruned })}\n`,
+      );
+    }
     if (recovered.recovered > 0 || recovered.corrupt > 0) {
       process.stdout.write(
         `${JSON.stringify({
