@@ -2025,6 +2025,19 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
           rateLimited(reply, retry);
           return;
         }
+        const mediaType = (request.headers["content-type"] ?? "")
+          .split(";")[0]
+          ?.trim()
+          .toLowerCase();
+        if (mediaType !== "application/json" || !Buffer.isBuffer(request.body)) {
+          return sendProblem(
+            reply,
+            415,
+            "validation_failed",
+            "Unsupported Media Type",
+            "Webhook content type must be application/json.",
+          );
+        }
         const rawBody = request.body as Buffer;
         const signature = request.headers["x-hub-signature-256"];
         if (
@@ -2098,6 +2111,7 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
           return reply.status(202).send({
             accepted: true,
             deduplicated: recorded.deduplicated,
+            ...(recorded.requeued ? { requeued: true } : {}),
           });
         } catch (error) {
           if (

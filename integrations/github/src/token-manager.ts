@@ -41,6 +41,7 @@ export class InstallationTokenManager {
   readonly #timeoutMs: number;
   readonly #cache = new Map<string, CachedToken>();
   readonly #inflight = new Map<string, Promise<string>>();
+  #generation = 0;
 
   constructor(options: InstallationTokenManagerOptions) {
     this.#appId = options.appId;
@@ -61,7 +62,12 @@ export class InstallationTokenManager {
     }
     const inflight = this.#inflight.get(key);
     if (inflight !== undefined) return inflight;
-    const pending = this.#mint(installationId, repositoryId, key);
+    const pending = this.#mint(
+      installationId,
+      repositoryId,
+      key,
+      this.#generation,
+    );
     this.#inflight.set(key, pending);
     try {
       return await pending;
@@ -76,12 +82,15 @@ export class InstallationTokenManager {
 
   clear(): void {
     this.#cache.clear();
+    // Mints started before clear() must not re-cache afterwards.
+    this.#generation += 1;
   }
 
   async #mint(
     installationId: number,
     repositoryId: number,
     key: string,
+    generation: number,
   ): Promise<string> {
     const jwt = createAppJwt({
       appId: this.#appId,
@@ -118,9 +127,16 @@ export class InstallationTokenManager {
       );
     }
     if (!response.ok) {
-      if (response.status === 401 || response.status === 403) {
-        // Suspended installations and forbidden app credentials both land
-        // here; status was verified by tests against the mock contract.
+      if (response.status === 401) {
+        throw new GitHubIntegrationError(
+          "github_auth_failed",
+          "GitHub App authentication failed.",
+          { status: response.status },
+        );
+      }
+      if (response.status === 403) {
+        // Heuristic: suspended installations and permission denials both
+        // surface as 403 here; treated as installation-level failure.
         throw new GitHubIntegrationError(
           "github_installation_suspended",
           "GitHub installation token could not be created.",
@@ -133,17 +149,21 @@ export class InstallationTokenManager {
         { status: response.status },
       );
     }
-    const text = await response.text();
-    if (Buffer.byteLength(text, "utf8") > MAX_TOKEN_RESPONSE_BYTES) {
+    const text = await readCappedText(response, MAX_TOKEN_RESPONSE_BYTES);
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text) as unknown;
+    } catch {
       throw new GitHubIntegrationError(
         "github_token_invalid",
         "GitHub installation token response is invalid.",
       );
     }
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(text) as unknown;
-    } catch {
+    if (
+      parsed === null ||
+      typeof parsed !== "object" ||
+      Array.isArray(parsed)
+    ) {
       throw new GitHubIntegrationError(
         "github_token_invalid",
         "GitHub installation token response is invalid.",
@@ -167,7 +187,42 @@ export class InstallationTokenManager {
         "GitHub installation token response is invalid.",
       );
     }
-    this.#cache.set(key, { token: record.token, expiresAtMs });
+    if (generation === this.#generation) {
+      this.#cache.set(key, { token: record.token, expiresAtMs });
+    }
     return record.token;
   }
+}
+
+async function readCappedText(
+  response: Response,
+  maxBytes: number,
+): Promise<string> {
+  const reader = response.body?.getReader();
+  if (reader === undefined || reader === null) {
+    const text = await response.text();
+    if (Buffer.byteLength(text, "utf8") > maxBytes) {
+      throw new GitHubIntegrationError(
+        "github_token_invalid",
+        "GitHub installation token response is invalid.",
+      );
+    }
+    return text;
+  }
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => undefined);
+      throw new GitHubIntegrationError(
+        "github_token_invalid",
+        "GitHub installation token response is invalid.",
+      );
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString("utf8");
 }

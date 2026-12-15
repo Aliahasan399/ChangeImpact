@@ -140,6 +140,16 @@ describe("InstallationTokenManager", () => {
       code: "github_installation_suspended",
     });
 
+    const nullBody = new InstallationTokenManager({
+      appId: "99",
+      privateKeyPem,
+      fetchFn: (async () =>
+        new Response("null", { status: 201 })) as unknown as typeof fetch,
+    });
+    await expect(nullBody.getToken(1, 2)).rejects.toMatchObject({
+      code: "github_token_invalid",
+    });
+
     const malformed = new InstallationTokenManager({
       appId: "99",
       privateKeyPem,
@@ -188,7 +198,56 @@ describe("GitHubRestClient", () => {
       sleepFn,
     });
     await expect(strict.request("POST", "/x", { body: {} })).rejects.toMatchObject({
-      code: "github_rate_limited",
+      code: "github_secondary_rate_limited",
+    });
+  });
+
+  it("does not misclassify a plain 403 (with rate-limit headers) as rate-limited", async () => {
+    const reset = String(Math.floor(Date.now() / 1000) + 3000);
+    const client = new GitHubRestClient({
+      tokenProvider: async () => "tok",
+      fetchFn: (async () =>
+        new Response("{}", {
+          status: 403,
+          headers: {
+            "x-ratelimit-limit": "5000",
+            "x-ratelimit-remaining": "4999",
+            "x-ratelimit-reset": reset,
+          },
+        })) as unknown as typeof fetch,
+      sleepFn: async () => {
+        throw new Error("must not sleep/retry a plain 403");
+      },
+    });
+    await expect(
+      client.request("GET", "/repos/o/r/pulls/1", { idempotent: true }),
+    ).rejects.toMatchObject({ code: "github_forbidden" });
+  });
+
+  it("classifies 403+Retry-After as secondary rate limit", async () => {
+    const client = new GitHubRestClient({
+      tokenProvider: async () => "tok",
+      fetchFn: (async () =>
+        new Response("{}", {
+          status: 403,
+          headers: { "retry-after": "5", "x-ratelimit-remaining": "4999" },
+        })) as unknown as typeof fetch,
+    });
+    await expect(client.request("GET", "/x")).rejects.toMatchObject({
+      code: "github_secondary_rate_limited",
+    });
+  });
+
+  it("rejects dot-segment and backslash API paths", async () => {
+    const client = new GitHubRestClient({ tokenProvider: async () => "tok" });
+    await expect(client.request("GET", "/%2e%2e/user")).rejects.toMatchObject({
+      code: "github_config_invalid",
+    });
+    await expect(client.request("GET", "/a/../b")).rejects.toMatchObject({
+      code: "github_config_invalid",
+    });
+    await expect(client.request("GET", "/a\\b")).rejects.toMatchObject({
+      code: "github_config_invalid",
     });
   });
 

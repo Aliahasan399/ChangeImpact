@@ -357,6 +357,7 @@ const MAX_METADATA_BYTES = 1024 * 1024;
 async function readJsonCapped<T>(
   file: string,
   schema: z.ZodType<T>,
+  maxBytes: number = MAX_METADATA_BYTES,
 ): Promise<T> {
   let stat;
   try {
@@ -364,11 +365,11 @@ async function readJsonCapped<T>(
   } catch {
     throw corruptError();
   }
-  if (!stat.isFile() || stat.size > MAX_METADATA_BYTES) throw corruptError();
+  if (!stat.isFile() || stat.size > maxBytes) throw corruptError();
   const bytes = await fs.readFile(file).catch(() => {
     throw corruptError();
   });
-  if (bytes.length > MAX_METADATA_BYTES) throw corruptError();
+  if (bytes.length > maxBytes) throw corruptError();
   let parsed: unknown;
   try {
     parsed = JSON.parse(bytes.toString("utf8"));
@@ -583,6 +584,11 @@ const GitHubBindingsFileSchema = z.strictObject({
 
 const MAX_GITHUB_DELIVERIES = 10_000;
 const GITHUB_DELIVERY_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+// Deliveries/bindings files legitimately exceed the 1 MiB metadata cap at
+// their count ceilings (~600 B/record); read them with a file-appropriate
+// cap so the store can never brick itself by succeeding (review F1).
+const MAX_GITHUB_FILE_BYTES = 16 * 1024 * 1024;
+const MAX_GITHUB_ATTEMPTS = 5;
 
 const RUN_TRANSITIONS: Readonly<Record<RunStatus, readonly RunStatus[]>> = {
   queued: ["running", "cancelled", "failed"],
@@ -708,8 +714,8 @@ export class FileServerStore {
     await readJsonCapped(this.tokensPath(), TokenFileSchema);
     await readJsonCapped(this.repositoriesPath(), RepositoriesFileSchema);
     await readJsonCapped(this.runsIndexPath(), RunsIndexSchema);
-    await readJsonCapped(this.githubDeliveriesPath(), GitHubDeliveriesFileSchema);
-    await readJsonCapped(this.githubBindingsPath(), GitHubBindingsFileSchema);
+    await readJsonCapped(this.githubDeliveriesPath(), GitHubDeliveriesFileSchema, MAX_GITHUB_FILE_BYTES);
+    await readJsonCapped(this.githubBindingsPath(), GitHubBindingsFileSchema, MAX_GITHUB_FILE_BYTES);
     const keyText = await fs.readFile(this.cursorKeyPath(), "utf8").catch(() => {
       throw corruptError();
     });
@@ -1257,6 +1263,7 @@ export class FileServerStore {
     const parsed = await readJsonCapped(
       this.githubDeliveriesPath(),
       GitHubDeliveriesFileSchema,
+      MAX_GITHUB_FILE_BYTES,
     );
     return parsed.records;
   }
@@ -1265,6 +1272,7 @@ export class FileServerStore {
     const parsed = await readJsonCapped(
       this.githubBindingsPath(),
       GitHubBindingsFileSchema,
+      MAX_GITHUB_FILE_BYTES,
     );
     return parsed.bindings;
   }
@@ -1275,13 +1283,48 @@ export class FileServerStore {
    */
   async recordGitHubDelivery(
     input: NewGitHubDelivery,
-  ): Promise<{ record: GitHubDeliveryRecord; deduplicated: boolean }> {
+  ): Promise<{ record: GitHubDeliveryRecord; deduplicated: boolean; requeued: boolean }> {
     if (!this.initialized) await this.init();
     return withStoreLock(this.dir, async () => {
-      const records = await this.loadGitHubDeliveries();
+      const loaded = await this.loadGitHubDeliveries();
+      // In-band retention prune (review F1): aged terminal records are
+      // dropped under the same lock before append so the inbox cannot
+      // grow past its cap through long-lived terminal residue.
+      const nowMs = Date.now();
+      const records = loaded.filter((r) => {
+        const terminal =
+          r.state === "completed" || r.state === "failed" || r.state === "superseded";
+        if (!terminal) return true;
+        const updatedMs = Date.parse(r.updatedAt);
+        return !(
+          Number.isFinite(updatedMs) &&
+          nowMs - updatedMs > GITHUB_DELIVERY_RETENTION_MS
+        );
+      });
       const existing = records.find((r) => r.deliveryId === input.deliveryId);
       if (existing !== undefined) {
-        return { record: existing, deduplicated: true };
+        if (existing.state === "failed" && existing.attempts < MAX_GITHUB_ATTEMPTS) {
+          // ADR-034 A7: redelivery of a retryable failed record requeues it.
+          const requeuedRecord: GitHubDeliveryRecord = {
+            ...existing,
+            state: "queued",
+            updatedAt: new Date().toISOString(),
+          };
+          await writeJsonAtomic(this.githubDeliveriesPath(), {
+            version: 1,
+            records: records.map((r) =>
+              r.deliveryId === existing.deliveryId ? requeuedRecord : r,
+            ),
+          });
+          return { record: requeuedRecord, deduplicated: true, requeued: true };
+        }
+        if (records.length !== loaded.length) {
+          await writeJsonAtomic(this.githubDeliveriesPath(), {
+            version: 1,
+            records,
+          });
+        }
+        return { record: existing, deduplicated: true, requeued: false };
       }
       if (records.length >= MAX_GITHUB_DELIVERIES) {
         throw new ServerStoreError(
@@ -1315,7 +1358,7 @@ export class FileServerStore {
         version: 1,
         records: [...records, record],
       });
-      return { record, deduplicated: false };
+      return { record, deduplicated: false, requeued: false };
     });
   }
 
@@ -1415,7 +1458,9 @@ export class FileServerStore {
       for (const record of records) {
         const updatedMs = Date.parse(record.updatedAt);
         if (
-          (record.state === "completed" || record.state === "failed") &&
+          (record.state === "completed" ||
+            record.state === "failed" ||
+            record.state === "superseded") &&
           Number.isFinite(updatedMs) &&
           now - updatedMs > GITHUB_DELIVERY_RETENTION_MS
         ) {
@@ -1423,6 +1468,15 @@ export class FileServerStore {
           continue;
         }
         if (record.state === "processing") {
+          if (record.attempts >= MAX_GITHUB_ATTEMPTS) {
+            kept.push({
+              ...record,
+              state: "failed",
+              lastErrorCode: "interrupted-exhausted",
+              updatedAt: nowIso,
+            });
+            continue;
+          }
           recovered += 1;
           kept.push({
             ...record,

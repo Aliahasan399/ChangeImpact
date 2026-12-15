@@ -103,6 +103,17 @@ export function classifyWebhookDelivery(
   if (eventHeader !== "pull_request") {
     return { kind: "ignored" };
   }
+  if (
+    payload !== null &&
+    typeof payload === "object" &&
+    "pull_request" in payload &&
+    typeof (payload as { action?: unknown }).action !== "string"
+  ) {
+    throw new WebhookPayloadError(
+      "event_mismatch",
+      "Webhook payload action is missing or invalid.",
+    );
+  }
   const parsed = PullRequestWebhookSchema.safeParse(payload);
   if (!parsed.success) {
     throw new WebhookPayloadError(

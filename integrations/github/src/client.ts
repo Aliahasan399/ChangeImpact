@@ -108,11 +108,32 @@ export class GitHubRestClient {
     path: string,
     options: GitHubRequestOptions = {},
   ): Promise<T> {
-    if (!path.startsWith("/") || path.includes("://")) {
+    if (
+      !path.startsWith("/") ||
+      path.includes("://") ||
+      path.includes("\\")
+    ) {
       throw new GitHubIntegrationError(
         "github_config_invalid",
         "GitHub API path is invalid.",
       );
+    }
+    for (const segment of path.split("/")) {
+      let decoded: string;
+      try {
+        decoded = decodeURIComponent(segment);
+      } catch {
+        throw new GitHubIntegrationError(
+          "github_config_invalid",
+          "GitHub API path is invalid.",
+        );
+      }
+      if (decoded === "." || decoded === ".." || decoded.includes("\\")) {
+        throw new GitHubIntegrationError(
+          "github_config_invalid",
+          "GitHub API path is invalid.",
+        );
+      }
     }
     const maxRetries = options.idempotent === true ? (options.maxRetries ?? 2) : 0;
     let attempt = 0;
@@ -154,18 +175,26 @@ export class GitHubRestClient {
       }
       this.rateLimit = readRateLimit(response.headers);
       const retryAfterMs = parseRetryAfterMs(response.headers, Date.now());
-      const rateLimited =
+      // Primary limit: 429, or 403 with remaining exhausted. Secondary
+      // limit: 403 carrying an explicit Retry-After. A bare 403 (even
+      // with x-ratelimit-* headers, sent on every response) is NOT a
+      // rate limit — classifying it as one mislabels permission errors.
+      const hasRetryAfter = response.headers.get("retry-after") !== null;
+      const primaryLimited =
         response.status === 429 ||
-        (response.status === 403 &&
-          (retryAfterMs !== null || this.rateLimit.remaining === 0));
-      if (rateLimited) {
+        (response.status === 403 && this.rateLimit.remaining === 0);
+      const secondaryLimited =
+        response.status === 403 && hasRetryAfter && !primaryLimited;
+      if (primaryLimited || secondaryLimited) {
         if (attempt <= maxRetries) {
           const wait = Math.min(retryAfterMs ?? 1000, MAX_RETRY_WAIT_MS);
           await this.#sleepFn(wait);
           continue;
         }
         throw new GitHubIntegrationError(
-          "github_rate_limited",
+          secondaryLimited
+            ? "github_secondary_rate_limited"
+            : "github_rate_limited",
           "GitHub API rate limit reached.",
           { status: response.status, retryAfterMs },
         );
@@ -174,9 +203,11 @@ export class GitHubRestClient {
         throw new GitHubIntegrationError(
           response.status === 404
             ? "github_not_found"
-            : response.status === 401 || response.status === 403
-              ? "github_forbidden"
-              : "github_api_error",
+            : response.status === 401
+              ? "github_auth_failed"
+              : response.status === 403
+                ? "github_forbidden"
+                : "github_api_error",
           "GitHub API request failed.",
           { status: response.status, retryAfterMs },
         );

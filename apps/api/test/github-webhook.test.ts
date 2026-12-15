@@ -211,6 +211,25 @@ describe("webhook verification and inbox", () => {
     await app.close();
   });
 
+  it("rejects non-JSON media types with 415 before verification", async () => {
+    const app = await makeApp(true);
+    const body = prBody();
+    const res = await app.inject({
+      method: "POST",
+      url: "/v1/github/webhook",
+      headers: {
+        "content-type": "text/plain",
+        "x-hub-signature-256": sign(body),
+        "x-github-delivery": DELIVERY,
+        "x-github-event": "pull_request",
+      },
+      payload: body,
+    });
+    expect(res.statusCode).toBe(415);
+    expect(await store.getGitHubDelivery(DELIVERY)).toBeNull();
+    await app.close();
+  });
+
   it("caps oversized bodies with 413", async () => {
     const app = await makeApp(true);
     const big = prBody({ padding: "x".repeat(1024 * 1024) });

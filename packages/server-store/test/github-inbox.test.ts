@@ -99,6 +99,44 @@ describe("GitHub delivery inbox", () => {
   });
 });
 
+describe("deliveries file size ceiling", () => {
+  it("reads a deliveries file larger than the 1 MiB metadata cap", async () => {
+    // Synthesize >1 MiB of schema-valid records directly (record #1 is the
+    // one we then read back through the capped reader).
+    const records = [];
+    for (let i = 0; i < 2200; i += 1) {
+      records.push({
+        deliveryId: `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`,
+        workspaceId,
+        installationId: 77,
+        repositoryId: 111,
+        pullNumber: 12,
+        action: "opened",
+        draft: false,
+        baseSha: SHA_A,
+        headSha: SHA_B,
+        baseRepositoryId: 111,
+        headRepositoryId: 555,
+        state: "queued",
+        attempts: 0,
+        lastErrorCode: null,
+        runId: null,
+        semanticKey: null,
+        effectiveConfig: null,
+        receivedAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      });
+    }
+    const file = path.join(dir, "github-deliveries.json");
+    const text = JSON.stringify({ version: 1, records });
+    expect(Buffer.byteLength(text, "utf8")).toBeGreaterThan(1024 * 1024);
+    await fs.writeFile(file, text, "utf8");
+    const found = await store.getGitHubDelivery(records[0]?.deliveryId as string);
+    expect(found?.pullNumber).toBe(12);
+    await expect(store.validateReady()).resolves.toBeUndefined();
+  });
+});
+
 describe("GitHub bindings", () => {
   it("upserts, lists workspace-scoped, and deletes", async () => {
     const apiRepoId = "123e4567-e89b-42d3-a456-426614174000";
