@@ -1,3 +1,12 @@
+import { join } from "node:path";
+import {
+  consentIdentityFor,
+  resolveAiEnvSettings,
+  resolveProviderSettings,
+  type AiEnvSettings,
+  type ConsentIdentity,
+  type ResolvedProviderSettings,
+} from "@changeimpact/ai";
 import { resolveServerDataDir } from "@changeimpact/server-store";
 
 export class ApiConfigError extends Error {
@@ -7,12 +16,30 @@ export class ApiConfigError extends Error {
   }
 }
 
+/**
+ * Server-side AI state (ADR-033 P6-6): resolved once from server env at
+ * startup, disabled by default. Provider identity (kind/baseUrl/model)
+ * comes only from server env — never from requests. The API key stays in
+ * memory here and is never serialized into responses.
+ */
+export interface ApiAiConfig {
+  featuresEnabled: boolean;
+  workspaceAllowed: boolean;
+  /** True when a consent identity is derivable and remote auth exists. */
+  configured: boolean;
+  consentDir: string;
+  identity: ConsentIdentity | null;
+  resolved: ResolvedProviderSettings | null;
+  envSettings: AiEnvSettings | null;
+}
+
 export interface ApiConfig {
   dataDir: string;
   host: string;
   port: number;
   maxConcurrentAnalyses: number;
   corsOrigins: readonly string[];
+  ai: ApiAiConfig;
   /** Fixed-window rate limits per minute (ADR-033 R-L). */
   rateLimits: {
     unauthenticatedPerMinute: number;
@@ -43,6 +70,56 @@ function parseOrigins(raw: string | undefined): readonly string[] {
     .filter((origin) => origin.length > 0);
 }
 
+/**
+ * Resolve server AI settings. Invalid AI env fails closed to
+ * disabled/unconfigured instead of preventing API startup; the non-AI API
+ * surface stays available. Consent store lives in a dedicated server-dir
+ * subdirectory (never a repository working tree by construction).
+ */
+function resolveServerAi(
+  env: NodeJS.ProcessEnv,
+  dataDir: string,
+): ApiAiConfig {
+  const consentDir = join(dataDir, "ai");
+  const base: ApiAiConfig = {
+    featuresEnabled: false,
+    workspaceAllowed: false,
+    configured: false,
+    consentDir,
+    identity: null,
+    resolved: null,
+    envSettings: null,
+  };
+  try {
+    const envSettings = resolveAiEnvSettings({
+      ...env,
+      CHANGEIMPACT_CONFIG_DIR: consentDir,
+    });
+    const resolved = resolveProviderSettings({}, envSettings);
+    let identity: ConsentIdentity | null = null;
+    try {
+      identity = consentIdentityFor(resolved);
+    } catch {
+      identity = null;
+    }
+    const configured =
+      identity !== null &&
+      (identity.providerKind !== "remote" ||
+        envSettings.apiKey !== undefined);
+    return {
+      featuresEnabled: envSettings.enabled,
+      workspaceAllowed: envSettings.workspaceAllowed,
+      configured,
+      consentDir,
+      identity,
+      resolved,
+      envSettings,
+    };
+  } catch {
+    return base;
+  }
+}
+
 /** Load API config from env. Loopback bind is the default (ADR-033 §3). */
 export function loadApiConfig(
   env: NodeJS.ProcessEnv = process.env,
@@ -70,12 +147,14 @@ export function loadApiConfig(
       );
     }
   }
+  const ai = resolveServerAi(env, dataDir);
   return {
     dataDir,
     host: env["CHANGEIMPACT_SERVER_HOST"] ?? "127.0.0.1",
     port: parsePort(env["CHANGEIMPACT_SERVER_PORT"]),
     maxConcurrentAnalyses,
     corsOrigins: parseOrigins(env["CHANGEIMPACT_CORS_ORIGINS"]),
+    ai,
     rateLimits: {
       unauthenticatedPerMinute: 60,
       perTokenPerMinute: 300,

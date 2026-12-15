@@ -6,6 +6,7 @@ import {
 } from "@changeimpact/core/api";
 import { parseImpactReport, type ImpactReport } from "@changeimpact/report";
 import { AlertTriangle } from "lucide-react";
+import { LiveRunProgress } from "@/components/live-run-progress";
 import { StatusBadge } from "@/components/status-badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { apiFetch, requireSession } from "@/lib/api-server";
@@ -231,9 +232,11 @@ export default async function RunDetailPage({
         <p role="alert" className="text-sm text-red-600 dark:text-red-400">
           The stored report could not be loaded or failed validation.
         </p>
+      ) : run.status === "queued" || run.status === "running" ? (
+        <LiveRunProgress runId={run.id} initialStatus={run.status} />
       ) : (
         <p className="text-sm text-zinc-600 dark:text-zinc-300">
-          Progress streams live into this page once the run starts (SSE).
+          This run has no report yet.
         </p>
       )}
     </div>

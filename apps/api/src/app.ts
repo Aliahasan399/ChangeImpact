@@ -5,6 +5,12 @@ import {
   AnalysisCreateRequestSchema,
   AnalysisListQuerySchema,
   AnalysisListResponseSchema,
+  AiConsentGrantRequestSchema,
+  AiConsentRevokeQuerySchema,
+  AiConsentStatusQuerySchema,
+  AiConsentStatusResponseSchema,
+  AiExplanationArtifactSchema,
+  AiExplanationRequestSchema,
   AuthMeResponseSchema,
   EvidenceDetailSchema,
   FindingDetailResponseSchema,
@@ -18,11 +24,27 @@ import {
   RepositoryRegisterRequestSchema,
   RepositoryResponseSchema,
   RunSummaryResponseSchema,
+  type AiConsentStatusResponse,
+  type AiPublicIdentity,
   type GraphEdge,
   type GraphNode,
   type RunSummaryResponse,
   type TokenScope,
 } from "@changeimpact/core/api";
+import {
+  EXPLAIN_PROMPT_VERSION,
+  ProviderConfigSchema,
+  checkConsent,
+  createOpenAiCompatibleProvider,
+  explainFindingWithProvider,
+  grantConsent,
+  loadConsentStore,
+  revokeConsent,
+  validateConsent,
+  type ConsentExpectation,
+  type ExplanationProvider,
+} from "@changeimpact/ai";
+import { isChangeImpactError } from "@changeimpact/core";
 import {
   parseChangeReport,
   parseImpactReport,
@@ -73,6 +95,12 @@ export interface BuildAppOptions {
   /** Structured audit sink (token ids only — never secrets). */
   audit?: (event: Record<string, unknown>) => void;
   analysisService?: AnalysisService;
+  /**
+   * Test seam (mirrors the CLI): when present, must present the exact
+   * server-configured consent identity or explanation requests fail
+   * closed with ai_not_configured. Never settable via HTTP.
+   */
+  aiProviderOverride?: ExplanationProvider;
 }
 
 const UUID_RE =
@@ -1626,6 +1654,345 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
           edges: projection.edges,
         }),
       );
+    },
+  );
+
+  // --- P6-6 server AI: consent status/grant/revoke + explanations ---
+  // Consent lives in a dedicated server-dir store (config.ai.consentDir);
+  // provider identity derives ONLY from server env at startup. Browser
+  // input can never supply provider/key/model (ADR-033).
+
+  const aiConsentReasons = new Set([
+    "missing",
+    "revoked",
+    "stale-policy",
+    "provider-kind",
+    "provider",
+    "endpoint",
+    "model",
+    "prompt-version",
+    "snippets",
+    "payload-budget",
+    "data-categories",
+    "policy-unverifiable",
+    "retention-unacknowledged",
+    "revoked-during-grant",
+  ]);
+
+  const aiPublicIdentity = (): AiPublicIdentity | null => {
+    const { identity, resolved } = config.ai;
+    if (identity === null || resolved === null) return null;
+    return {
+      providerKind: identity.providerKind,
+      providerId: identity.providerId,
+      endpointIdentity: identity.endpointIdentity,
+      modelId: identity.modelId,
+      promptVersion: EXPLAIN_PROMPT_VERSION,
+      maxPayloadBytes: resolved.maxPayloadBytes,
+    };
+  };
+
+  const consentExpectation = (
+    repositoryId: string,
+  ): ConsentExpectation | null => {
+    const identity = aiPublicIdentity();
+    if (identity === null) return null;
+    return {
+      repositoryId,
+      providerKind: identity.providerKind,
+      providerId: identity.providerId,
+      endpointIdentity: identity.endpointIdentity,
+      modelId: identity.modelId,
+      promptVersion: identity.promptVersion,
+      maxPayloadBytes: identity.maxPayloadBytes,
+    };
+  };
+
+  const consentStatusFor = async (
+    repositoryId: string,
+  ): Promise<AiConsentStatusResponse> => {
+    let record: AiConsentStatusResponse["record"] = null;
+    let granted = false;
+    let reason: string | null;
+    try {
+      const store = await loadConsentStore(config.ai.consentDir);
+      const found = store.records.find(
+        (entry) => entry.repositoryId === repositoryId,
+      );
+      if (found !== undefined) {
+        record = {
+          repositoryId: found.repositoryId,
+          policyVersion: found.policyVersion,
+          providerKind: found.providerKind,
+          providerId: found.providerId,
+          endpointIdentity: found.endpointIdentity,
+          modelId: found.modelId,
+          promptVersion: found.promptVersion,
+          maxPayloadBytes: found.maxPayloadBytes,
+          retentionAcknowledged: found.retentionAcknowledged,
+          grantedAt: found.grantedAt,
+          revokedAt: found.revokedAt,
+        };
+      }
+      const expected = consentExpectation(repositoryId);
+      if (expected !== null) {
+        validateConsent(store, expected);
+        granted = true;
+        reason = null;
+      } else {
+        reason = "not-configured";
+      }
+    } catch (error) {
+      if (isChangeImpactError(error)) {
+        const rawReason = error.details["reason"];
+        reason =
+          typeof rawReason === "string" && aiConsentReasons.has(rawReason)
+            ? rawReason
+            : "unverifiable";
+      } else {
+        reason = "unverifiable";
+      }
+    }
+    return AiConsentStatusResponseSchema.parse({
+      repositoryId,
+      featuresEnabled: config.ai.featuresEnabled,
+      workspaceAllowed: config.ai.workspaceAllowed,
+      configured: config.ai.configured,
+      identity: aiPublicIdentity(),
+      granted,
+      reason,
+      record,
+    });
+  };
+
+  const sendAiError = (reply: FastifyReply, error: unknown): FastifyReply => {
+    if (isChangeImpactError(error)) {
+      switch (error.code) {
+        case "E_AI_DISABLED":
+          return sendProblem(reply, 409, "ai_disabled", "AI Disabled", "Server AI features are disabled or not allowed for this workspace.");
+        case "E_AI_CONSENT_REQUIRED":
+        case "E_AI_POLICY_UNVERIFIED":
+          return sendProblem(reply, 403, "ai_consent_required", "AI Consent Required", "Valid AI consent is required for this repository and provider.");
+        case "E_AI_PROVIDER_CONFIG":
+        case "E_AI_PROVIDER_UNSUPPORTED":
+        case "E_AI_ENDPOINT_REJECTED":
+          return sendProblem(reply, 409, "ai_not_configured", "AI Not Configured", "The server AI provider is not configured correctly.");
+        default:
+          return sendProblem(reply, 502, "internal", "Bad Gateway", "AI provider request failed.");
+      }
+    }
+    return sendProblem(reply, 500, "internal", "Internal Server Error", "AI request failed.");
+  };
+
+  /** Gate 1+2+config (ADR-032): returns false after sending the problem. */
+  const assertAiAvailable = (reply: FastifyReply): boolean => {
+    if (!config.ai.featuresEnabled || !config.ai.workspaceAllowed) {
+      sendProblem(reply, 409, "ai_disabled", "AI Disabled", "Server AI features are disabled or not allowed for this workspace.");
+      return false;
+    }
+    if (!config.ai.configured || consentExpectation("0".repeat(64)) === null) {
+      sendProblem(reply, 409, "ai_not_configured", "AI Not Configured", "The server AI provider is not configured correctly.");
+      return false;
+    }
+    return true;
+  };
+
+  app.get(
+    "/v1/ai/consent",
+    { preHandler: authGuard("report:read") },
+    async (request, reply) => {
+      const parsed = AiConsentStatusQuerySchema.safeParse(request.query);
+      if (!parsed.success) {
+        return validationFailed(reply, "Consent query is invalid.");
+      }
+      return reply.send(
+        await consentStatusFor(parsed.data.repositoryId),
+      );
+    },
+  );
+
+  app.post(
+    "/v1/ai/consent",
+    { preHandler: authGuard("admin") },
+    async (request, reply) => {
+      const parsed = AiConsentGrantRequestSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return validationFailed(reply, "Consent grant is invalid.");
+      }
+      const principal = request.principal;
+      if (principal === undefined) return unauthorized(reply);
+      if (!assertAiAvailable(reply)) return;
+      const repositories = await store.listRepositories(
+        principal.workspaceId,
+      );
+      if (
+        !repositories.some(
+          (entry) => entry.gitRepositoryId === parsed.data.repositoryId,
+        )
+      ) {
+        return sendProblem(reply, 404, "not_found", "Not Found", "Repository not found.");
+      }
+      const expected = consentExpectation(parsed.data.repositoryId);
+      if (expected === null) {
+        return sendProblem(reply, 409, "ai_not_configured", "AI Not Configured", "The server AI provider is not configured correctly.");
+      }
+      try {
+        await grantConsent(config.ai.consentDir, {
+          repositoryId: parsed.data.repositoryId,
+          providerKind: expected.providerKind,
+          providerId: expected.providerId,
+          endpointIdentity: expected.endpointIdentity,
+          modelId: expected.modelId,
+          promptVersion: expected.promptVersion,
+          maxPayloadBytes: expected.maxPayloadBytes,
+          retentionAcknowledged: true,
+        });
+      } catch (error) {
+        return sendAiError(reply, error);
+      }
+      audit({
+        event: "ai.consent.granted",
+        tokenId: principal.tokenId,
+        repositoryId: parsed.data.repositoryId,
+      });
+      return reply.send(
+        await consentStatusFor(parsed.data.repositoryId),
+      );
+    },
+  );
+
+  app.delete(
+    "/v1/ai/consent",
+    { preHandler: authGuard("admin") },
+    async (request, reply) => {
+      const parsed = AiConsentRevokeQuerySchema.safeParse(request.query);
+      if (!parsed.success) {
+        return validationFailed(reply, "Consent revoke query is invalid.");
+      }
+      const principal = request.principal;
+      if (principal === undefined) return unauthorized(reply);
+      try {
+        await revokeConsent(
+          config.ai.consentDir,
+          parsed.data.repositoryId,
+        );
+      } catch (error) {
+        return sendAiError(reply, error);
+      }
+      audit({
+        event: "ai.consent.revoked",
+        tokenId: principal.tokenId,
+        repositoryId: parsed.data.repositoryId,
+      });
+      return reply.send(
+        await consentStatusFor(parsed.data.repositoryId),
+      );
+    },
+  );
+
+  app.post(
+    "/v1/analyses/:runId/explanations",
+    { preHandler: authGuard("ai:invoke") },
+    async (request, reply) => {
+      // Precedence: unknown run 404 → body 400 → not-completed 409 →
+      // AI gates 409 → consent 403 → unknown finding 404 → provider 502.
+      const record = await loadRunOr404(request, reply);
+      if (record === null) return;
+      const parsed = AiExplanationRequestSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return validationFailed(reply, "Explanation request is invalid.");
+      }
+      const loaded = await loadImpactForRecord(record, reply);
+      if (loaded === null) return;
+      if (!assertAiAvailable(reply)) return;
+      const { impact } = loaded;
+      const expected = consentExpectation(impact.scan.repositoryId);
+      if (expected === null) {
+        return sendProblem(reply, 409, "ai_not_configured", "AI Not Configured", "The server AI provider is not configured correctly.");
+      }
+      try {
+        await checkConsent(config.ai.consentDir, expected);
+      } catch (error) {
+        return sendAiError(reply, error);
+      }
+      if (!impact.findings.some((entry) => entry.id === parsed.data.findingId)) {
+        return sendProblem(reply, 404, "not_found", "Not Found", "Finding not found.");
+      }
+      const resolved = config.ai.resolved;
+      const envSettings = config.ai.envSettings;
+      if (resolved === null || envSettings === null) {
+        return sendProblem(reply, 409, "ai_not_configured", "AI Not Configured", "The server AI provider is not configured correctly.");
+      }
+      let provider: ExplanationProvider;
+      try {
+        if (options.aiProviderOverride !== undefined) {
+          const override = options.aiProviderOverride;
+          const identity = aiPublicIdentity();
+          if (
+            identity === null ||
+            override.id !== identity.providerId ||
+            override.kind !== identity.providerKind ||
+            override.endpointIdentity !== identity.endpointIdentity ||
+            override.model !== identity.modelId
+          ) {
+            return sendProblem(reply, 409, "ai_not_configured", "AI Not Configured", "The server AI provider is not configured correctly.");
+          }
+          const configCheck = ProviderConfigSchema.safeParse({
+            kind: identity.providerKind,
+            baseUrl: resolved.baseUrl ?? "",
+            model: identity.modelId,
+            timeoutMs: resolved.timeoutMs,
+            maxResponseBytes: resolved.maxResponseBytes,
+          });
+          if (
+            !configCheck.success ||
+            (identity.providerKind === "remote" &&
+              envSettings.apiKey === undefined)
+          ) {
+            return sendProblem(reply, 409, "ai_not_configured", "AI Not Configured", "The server AI provider is not configured correctly.");
+          }
+          provider = override;
+        } else {
+          provider = createOpenAiCompatibleProvider(
+            {
+              kind: expected.providerKind,
+              baseUrl: resolved.baseUrl ?? "",
+              model: expected.modelId,
+              timeoutMs: resolved.timeoutMs,
+              maxResponseBytes: resolved.maxResponseBytes,
+            },
+            {
+              ...(envSettings.apiKey !== undefined
+                ? { apiKey: envSettings.apiKey }
+                : {}),
+            },
+          );
+        }
+      } catch (error) {
+        return sendAiError(reply, error);
+      }
+      try {
+        const artifact = await explainFindingWithProvider(
+          impact,
+          parsed.data.findingId,
+          provider,
+          {
+            maxPayloadBytes: expected.maxPayloadBytes,
+            signal: AbortSignal.timeout(resolved.timeoutMs + 5000),
+          },
+        );
+        const principal = request.principal;
+        audit({
+          event: "ai.explanation",
+          tokenId: principal?.tokenId ?? null,
+          runId: record.id,
+          findingId: parsed.data.findingId,
+          status: artifact.status,
+        });
+        return reply.send(AiExplanationArtifactSchema.parse(artifact));
+      } catch (error) {
+        return sendAiError(reply, error);
+      }
     },
   );
 

@@ -7,6 +7,7 @@
   },
   "include": ["src/**/*.ts"],
   "references": [
+    { "path": "../../packages/ai" },
     { "path": "../../packages/core" },
     { "path": "../../packages/server-store" },
     { "path": "../../packages/git-intel" },

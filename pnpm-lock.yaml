@@ -38,6 +38,9 @@ importers:
 
   apps/api:
     dependencies:
+      '@changeimpact/ai':
+        specifier: workspace:*
+        version: link:../../packages/ai
       '@changeimpact/core':
         specifier: workspace:*
         version: link:../../packages/core

@@ -1,7 +1,16 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { AiConsentPanel } from "../src/components/ai-consent-panel.js";
+import { ExplainWithAi } from "../src/components/explain-with-ai.js";
 import { GraphTextAlternative } from "../src/components/graph-text-alternative.js";
+import { LiveRunProgress } from "../src/components/live-run-progress.js";
 import { LoginForm } from "../src/components/login-form.js";
 import { RiskBadge } from "../src/components/risk-badge.js";
 import { StartAnalysisForm } from "../src/components/start-analysis-form.js";
@@ -14,10 +23,65 @@ vi.mock("next/navigation", () => ({
 }));
 
 afterEach(() => {
+  cleanup();
   vi.unstubAllGlobals();
   push.mockClear();
   refresh.mockClear();
 });
+
+class MockEventSource {
+  static readonly CONNECTING = 0;
+  static readonly OPEN = 1;
+  static readonly CLOSED = 2;
+  static instances: MockEventSource[] = [];
+  readyState = 1;
+  onerror: (() => void) | null = null;
+  private listeners = new Map<string, Array<(event: Event) => void>>();
+  closed = false;
+
+  constructor(public url: string) {
+    MockEventSource.instances.push(this);
+  }
+
+  addEventListener(name: string, handler: (event: Event) => void): void {
+    const list = this.listeners.get(name) ?? [];
+    list.push(handler);
+    this.listeners.set(name, list);
+  }
+
+  removeEventListener(name: string, handler: (event: Event) => void): void {
+    const list = this.listeners.get(name) ?? [];
+    this.listeners.set(name, list.filter((h) => h !== handler));
+  }
+
+  close(): void {
+    this.closed = true;
+    this.readyState = 2;
+  }
+
+  emit(name: string, data: unknown): void {
+    const event = new MessageEvent("message", { data: JSON.stringify(data) });
+    for (const handler of this.listeners.get(name) ?? []) handler(event);
+  }
+}
+
+const CONSENT_STATUS = {
+  repositoryId: "b".repeat(64),
+  featuresEnabled: true,
+  workspaceAllowed: true,
+  configured: true,
+  identity: {
+    providerKind: "local" as const,
+    providerId: "openai-compatible:local",
+    endpointIdentity: "e".repeat(64),
+    modelId: "test-model",
+    promptVersion: "explain-finding@1.0.0",
+    maxPayloadBytes: 16384,
+  },
+  granted: false,
+  reason: "missing",
+  record: null,
+};
 
 describe("StatusBadge", () => {
   it("renders the run status accessibly", () => {
@@ -76,6 +140,106 @@ describe("GraphTextAlternative", () => {
     const link = screen.getByRole("link", { name: /open finding/i });
     expect(link.getAttribute("href")).toBe("/runs/run-1/findings/f1");
     expect(screen.getByText(/finding:f1 —evidence-ref→ evidence:e1/i)).toBeTruthy();
+  });
+});
+
+describe("LiveRunProgress", () => {
+  it("shows stage progress and refreshes on done", async () => {
+    MockEventSource.instances = [];
+    vi.stubGlobal("EventSource", MockEventSource);
+    render(<LiveRunProgress runId="run-1" initialStatus="running" />);
+    const source = MockEventSource.instances[0]!;
+    expect(source.url).toBe("/api/analyses/run-1/events");
+    source.emit("stage", {
+      seq: 1,
+      runId: "run-1",
+      type: "stage",
+      stage: "scanning",
+      stageIndex: 1,
+      stageCount: 9,
+    });
+    await waitFor(() =>
+      expect(screen.getByText(/scanning \(stage 2 of 9\)/i)).toBeTruthy(),
+    );
+    expect(screen.getByRole("progressbar").getAttribute("aria-valuenow")).toBe("22");
+    source.emit("done", { seq: 2, runId: "run-1", type: "done" });
+    await waitFor(() => expect(refresh).toHaveBeenCalled());
+    expect(source.closed).toBe(true);
+  });
+});
+
+describe("AiConsentPanel", () => {
+  it("requires acknowledgement, then grants via the proxy with CSRF header", async () => {
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({ ...CONSENT_STATUS, granted: true, reason: null }),
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+    render(<AiConsentPanel status={CONSENT_STATUS} />);
+    const grantButton = screen.getByRole("button", { name: /grant consent/i });
+    expect((grantButton as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(
+      screen.getByLabelText(/I understand that finding evidence/i),
+    );
+    fireEvent.click(grantButton);
+    await waitFor(() =>
+      expect(screen.getByText(/Consent granted for this repository/i)).toBeTruthy(),
+    );
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [
+      string,
+      RequestInit & { headers: Record<string, string> },
+    ];
+    expect(url).toBe("/api/ai/consent");
+    expect(init.headers["x-changeimpact-request"]).toBe("1");
+    const body = JSON.parse(init.body as string) as Record<string, unknown>;
+    expect(body["retentionAcknowledged"]).toBe(true);
+    expect(body["repositoryId"]).toBe("b".repeat(64));
+  });
+});
+
+describe("ExplainWithAi", () => {
+  it("renders a returned artifact labelled as AI-generated", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({
+        ok: true,
+        json: async () => ({
+          schemaVersion: "ai-explanation/1.0",
+          report: { analysisId: "a".repeat(64), reportSchemaVersion: "1.1" },
+          findingId: "f1",
+          status: "ai-generated",
+          provider: "p",
+          model: "m",
+          promptVersion: "explain-finding@1.0.0",
+          summary: "S.",
+          mechanism: "M.",
+          riskRationale: "R.",
+          caveats: ["C."],
+          claims: [{ text: "T.", evidenceIds: ["e1"] }],
+          citations: [{ evidenceId: "e1", purpose: "claim" }],
+        }),
+      })),
+    );
+    render(<ExplainWithAi runId="run-1" findingId="f1" />);
+    fireEvent.click(screen.getByRole("button", { name: /explain with ai/i }));
+    await waitFor(() => expect(screen.getByText("S.")).toBeTruthy());
+    expect(screen.getByRole("status").textContent).toContain("AI-generated");
+    expect(screen.getByText(/\[e1\]/i)).toBeTruthy();
+  });
+
+  it("maps consent errors to a Settings link", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({
+        ok: false,
+        json: async () => ({ code: "ai_consent_required" }),
+      })),
+    );
+    render(<ExplainWithAi runId="run-1" findingId="f1" />);
+    fireEvent.click(screen.getByRole("button", { name: /explain with ai/i }));
+    await waitFor(() =>
+      expect(screen.getByRole("link", { name: /settings/i })).toBeTruthy(),
+    );
   });
 });
 

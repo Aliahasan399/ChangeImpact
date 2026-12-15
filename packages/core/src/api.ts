@@ -345,6 +345,119 @@ export type FindingDetailResponse = z.infer<
   typeof FindingDetailResponseSchema
 >;
 
+const HEX64_ID = z.string().regex(/^[a-f0-9]{64}$/u);
+
+export const AiConsentStatusQuerySchema = z.strictObject({
+  repositoryId: HEX64_ID,
+});
+export type AiConsentStatusQuery = z.infer<
+  typeof AiConsentStatusQuerySchema
+>;
+
+export const AiConsentGrantRequestSchema = z.strictObject({
+  repositoryId: HEX64_ID,
+  retentionAcknowledged: z.literal(true),
+});
+export type AiConsentGrantRequest = z.infer<
+  typeof AiConsentGrantRequestSchema
+>;
+
+export const AiConsentRevokeQuerySchema = z.strictObject({
+  repositoryId: HEX64_ID,
+});
+export type AiConsentRevokeQuery = z.infer<
+  typeof AiConsentRevokeQuerySchema
+>;
+
+export const AiPublicIdentitySchema = z.strictObject({
+  providerKind: z.enum(["remote", "local"]),
+  providerId: z.string().min(1),
+  endpointIdentity: z.string().min(1),
+  modelId: z.string().min(1),
+  promptVersion: z.string().min(1),
+  maxPayloadBytes: z.number().int().min(1024).max(65536),
+});
+export type AiPublicIdentity = z.infer<typeof AiPublicIdentitySchema>;
+
+export const AiConsentRecordSummarySchema = z.strictObject({
+  repositoryId: HEX64_ID,
+  policyVersion: z.string().min(1),
+  providerKind: z.enum(["remote", "local"]),
+  providerId: z.string().min(1),
+  endpointIdentity: z.string().min(1),
+  modelId: z.string().min(1),
+  promptVersion: z.string().min(1),
+  maxPayloadBytes: z.number().int().min(1024).max(65536),
+  retentionAcknowledged: z.boolean(),
+  grantedAt: z.string().min(1),
+  revokedAt: z.string().min(1).nullable(),
+});
+export type AiConsentRecordSummary = z.infer<
+  typeof AiConsentRecordSummarySchema
+>;
+
+export const AiConsentStatusResponseSchema = z.strictObject({
+  repositoryId: HEX64_ID,
+  featuresEnabled: z.boolean(),
+  workspaceAllowed: z.boolean(),
+  configured: z.boolean(),
+  identity: AiPublicIdentitySchema.nullable(),
+  granted: z.boolean(),
+  reason: z.string().min(1).nullable(),
+  record: AiConsentRecordSummarySchema.nullable(),
+});
+export type AiConsentStatusResponse = z.infer<
+  typeof AiConsentStatusResponseSchema
+>;
+
+export const AiExplanationRequestSchema = z.strictObject({
+  findingId: z.string().min(1).max(1024),
+});
+export type AiExplanationRequest = z.infer<
+  typeof AiExplanationRequestSchema
+>;
+
+/**
+ * Server AI explanation artifact (P6-6): mirrors the Phase-5 producer
+ * schema in @changeimpact/ai and is the wire contract for
+ * POST /v1/analyses/:runId/explanations. Artifacts stay separate from
+ * report hashes and never mutate stored reports.
+ */
+export const AiExplanationArtifactSchema = z.strictObject({
+  schemaVersion: z.string().min(1),
+  report: z.strictObject({
+    analysisId: HEX64_ID,
+    reportSchemaVersion: z.enum(["1.0", "1.1"]),
+  }),
+  findingId: z.string().min(1),
+  status: z.enum(["ai-generated", "deterministic-fallback"]),
+  provider: z.string().min(1),
+  model: z.string().min(1),
+  promptVersion: z.string().min(1),
+  summary: z.string().min(1).max(1000),
+  mechanism: z.string().min(1).max(2000),
+  riskRationale: z.string().min(1).max(1000),
+  caveats: z.array(z.string().min(1).max(200)).max(5),
+  claims: z
+    .array(
+      z.strictObject({
+        text: z.string().min(1).max(500),
+        evidenceIds: z.array(z.string().min(1)).min(1).max(5),
+      }),
+    )
+    .min(1)
+    .max(10),
+  citations: z.array(
+    z.strictObject({
+      evidenceId: z.string().min(1),
+      purpose: z.literal("claim"),
+    }),
+  ),
+});
+export type AiExplanationArtifact = z.infer<
+  typeof AiExplanationArtifactSchema
+>;
+
 export const SseEventSchema = z.strictObject({
   seq: z.number().int().positive(),
   runId: z.string().uuid(),
