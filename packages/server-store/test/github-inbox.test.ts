@@ -134,6 +134,23 @@ describe("deliveries file size ceiling", () => {
     const found = await store.getGitHubDelivery(records[0]?.deliveryId as string);
     expect(found?.pullNumber).toBe(12);
     await expect(store.validateReady()).resolves.toBeUndefined();
+    // Fresh-instance init must also survive the >1MiB file (boot path).
+    const fresh = new FileServerStore(dir);
+    await expect(fresh.init()).resolves.toBeDefined();
+    expect((await fresh.getGitHubDelivery(records[0]?.deliveryId as string))?.pullNumber).toBe(12);
+  });
+
+  it("persists a sole exhausted processing record as failed", async () => {
+    const recorded = await store.recordGitHubDelivery(delivery());
+    await store.updateGitHubDelivery(recorded.record.deliveryId, {
+      state: "processing",
+      attempts: 5,
+    });
+    const result = await store.recoverGitHubDeliveries();
+    expect(result).toEqual({ recovered: 0, pruned: 0, exhausted: 1 });
+    const after = await store.getGitHubDelivery(recorded.record.deliveryId);
+    expect(after?.state).toBe("failed");
+    expect(after?.lastErrorCode).toBe("interrupted-exhausted");
   });
 });
 

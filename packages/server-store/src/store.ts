@@ -691,11 +691,15 @@ export class FileServerStore {
       this.githubDeliveriesPath(),
       { version: 1, records: [] },
       GitHubDeliveriesFileSchema,
+      undefined,
+      MAX_GITHUB_FILE_BYTES,
     );
     await this.createIfMissing(
       this.githubBindingsPath(),
       { version: 1, bindings: [] },
       GitHubBindingsFileSchema,
+      undefined,
+      MAX_GITHUB_FILE_BYTES,
     );
     // Validate existing files fail-closed at boot (incl. cursor key).
     await readJsonCapped(this.tokensPath(), TokenFileSchema);
@@ -732,6 +736,7 @@ export class FileServerStore {
     value: T | null,
     schema: z.ZodType<T> | null,
     textFactory?: () => string,
+    maxBytes: number = MAX_METADATA_BYTES,
   ): Promise<T> {
     const temp = `${file}.${process.pid}.${randomUUID()}.tmp`;
     try {
@@ -775,7 +780,7 @@ export class FileServerStore {
       return text.trim() as T;
     }
     if (schema === null) throw corruptError();
-    return readJsonCapped(file, schema);
+    return readJsonCapped(file, schema, maxBytes);
   }
 
   async workspaceId(): Promise<string> {
@@ -1446,7 +1451,7 @@ export class FileServerStore {
    * never terminal for mere interruption); completed/failed records
    * older than the retention window are pruned.
    */
-  async recoverGitHubDeliveries(): Promise<{ recovered: number; pruned: number }> {
+  async recoverGitHubDeliveries(): Promise<{ recovered: number; pruned: number; exhausted: number }> {
     if (!this.initialized) await this.init();
     return withStoreLock(this.dir, async () => {
       const records = await this.loadGitHubDeliveries();
@@ -1454,6 +1459,7 @@ export class FileServerStore {
       const nowIso = new Date(now).toISOString();
       let recovered = 0;
       let pruned = 0;
+      let exhausted = 0;
       const kept: GitHubDeliveryRecord[] = [];
       for (const record of records) {
         const updatedMs = Date.parse(record.updatedAt);
@@ -1469,6 +1475,7 @@ export class FileServerStore {
         }
         if (record.state === "processing") {
           if (record.attempts >= MAX_GITHUB_ATTEMPTS) {
+            exhausted += 1;
             kept.push({
               ...record,
               state: "failed",
@@ -1488,13 +1495,13 @@ export class FileServerStore {
         }
         kept.push(record);
       }
-      if (recovered > 0 || pruned > 0) {
+      if (recovered > 0 || pruned > 0 || exhausted > 0) {
         await writeJsonAtomic(this.githubDeliveriesPath(), {
           version: 1,
           records: kept,
         });
       }
-      return { recovered, pruned };
+      return { recovered, pruned, exhausted };
     });
   }
 

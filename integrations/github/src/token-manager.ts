@@ -212,9 +212,21 @@ async function readCappedText(
   const chunks: Uint8Array[] = [];
   let total = 0;
   for (;;) {
-    const { done, value } = await reader.read();
+    let done: boolean;
+    let value: Uint8Array | undefined;
+    try {
+      const step = await reader.read();
+      done = step.done;
+      value = step.value;
+    } catch {
+      throw new GitHubIntegrationError(
+        "github_network",
+        "GitHub API response stream failed.",
+      );
+    }
     if (done) break;
-    total += value.byteLength;
+    const chunk = value as Uint8Array;
+    total += chunk.byteLength;
     if (total > maxBytes) {
       await reader.cancel().catch(() => undefined);
       throw new GitHubIntegrationError(
@@ -222,7 +234,7 @@ async function readCappedText(
         "GitHub installation token response is invalid.",
       );
     }
-    chunks.push(value);
+    chunks.push(chunk);
   }
   return Buffer.concat(chunks).toString("utf8");
 }
