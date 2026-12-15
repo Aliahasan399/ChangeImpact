@@ -30,6 +30,12 @@ export default async function RootLayout({
               >
                 Runs
               </Link>
+              <Link
+                href="/settings"
+                className="text-zinc-600 hover:text-zinc-900 dark:text-zinc-300 dark:hover:text-white"
+              >
+                Settings
+              </Link>
             </nav>
             <div className="ml-auto">
               {session !== null ? <LogoutButton /> : null}

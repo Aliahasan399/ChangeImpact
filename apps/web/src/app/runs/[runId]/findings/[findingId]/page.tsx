@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { FindingDetailResponseSchema } from "@changeimpact/core/api";
+import { ExplainWithAi } from "@/components/explain-with-ai";
 import { RiskBadge } from "@/components/risk-badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { formatPercent } from "@/lib/findings-query";
@@ -209,6 +210,8 @@ export default async function FindingDetailPage({
           </CardContent>
         </Card>
       </div>
+
+      <ExplainWithAi runId={runId} findingId={finding.id} />
 
       <div className="grid gap-4 lg:grid-cols-2">
         <Card>

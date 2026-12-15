@@ -18,6 +18,7 @@
     "start": "node dist/index.js"
   },
   "dependencies": {
+    "@changeimpact/ai": "workspace:*",
     "@changeimpact/core": "workspace:*",
     "@changeimpact/engine": "workspace:*",
     "@changeimpact/git-intel": "workspace:*",
