@@ -13,8 +13,7 @@ Rule: a milestone is complete only when its acceptance criteria and tests pass i
 | 3 | Dependency & impact engine | Reverse traversal, findings, evidence, JSON report | 2 |
 | 4 | Test & risk intelligence | Test recommendations, explainable risk, Markdown report | 3 |
 | 5 | AI intelligence | Consent-gated, evidence-only explanations | 4 |
-| 6 | Web dashboard | Run/findings/graph UI over the API | 3 (API), 4 |
-| 6 | …as implemented (ADR-033) | Fastify API + Next.js dashboard, token auth, SSE, server AI | 5 |
+| 6 | Web dashboard + local API | Fastify API + Next.js dashboard, token auth, SSE, server AI (ADR-033) | 3 (API), 4, 5 |
 | 7 | CLI & GitHub integration | CI gate, PR comments, check runs | 4 |
 | 8 | Production hardening | Persistence, queue, observability, release | 6, 7 |
 
@@ -372,7 +371,7 @@ Add optional explanations that improve comprehension without compromising eviden
 
 ## Phase 6 — Web dashboard
 
-**Status: in progress (P6-0 design under ADR-033).** Standalone Fastify API + Next.js dashboard over validated reports; file-backed local storage adapter behind interfaces (PostgreSQL/Prisma remains Phase 8); token auth with scopes and single-workspace isolation; SSE progress; bounded server-side graph projection; server-side AI consent kept disabled by default.
+**Status: complete (P6-0…P6-7, PRs #35–#42, final merge `709bb19`).** Standalone Fastify API + Next.js dashboard over validated reports; file-backed local storage adapter behind interfaces (PostgreSQL/Prisma remains Phase 8); token auth with scopes and single-workspace isolation; SSE progress; bounded server-side graph projection; server-side AI consent kept disabled by default. See [PHASE6_IMPLEMENTATION_REPORT.md](PHASE6_IMPLEMENTATION_REPORT.md).
 
 ### Objectives
 Make reports explorable without reading JSON: runs, findings, evidence, graph.
@@ -421,6 +420,8 @@ Make reports explorable without reading JSON: runs, findings, evidence, graph.
 ---
 
 ## Phase 7 — CLI and GitHub integration
+
+**Status: in progress (P7-0 design under ADR-034).** CLI production polish (safe config discovery, `init`, `--changed-only`, `--include/--exclude`, `--no-network`), GitHub App package with JWT/installation tokens, signed webhook + durable inbox, registered-local-mirror snapshot analysis, one idempotent PR comment + Check Run, Fixture Repo F, and a version-pinned GitHub Actions CI-gate example. No Phase 8 infrastructure.
 
 ### Objectives
 Make ChangeImpact a CI gate and a PR reviewer.

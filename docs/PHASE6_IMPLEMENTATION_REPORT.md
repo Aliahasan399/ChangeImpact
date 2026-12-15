@@ -21,7 +21,7 @@ file-backed store with a documented Phase-8 swap path.
 | P6-4 web foundation | #39 | `777c670` | Next.js app, HttpOnly sid session + thin proxy, runs dashboard, start-analysis form |
 | P6-5 findings/graph UI | #40 | `f727d5a` | Findings filters/detail, evidence path, React Flow explorer + textual alternative |
 | P6-6 SSE/Settings/AI | #41 | `0e4bd54` | Live progress in web, Settings page, server AI consent + explanations endpoints |
-| P6-7 e2e/a11y/perf/docs | (this PR) | — | Playwright + axe + Lighthouse CI job, docs, final security review |
+| P6-7 e2e/a11y/perf/docs | #42 | `709bb19` | Playwright + axe + Lighthouse CI job, docs, final security review |
 
 Every milestone followed the same governance: fresh branch from verified
 `origin/main`, implementation, focused/full gates, independent
