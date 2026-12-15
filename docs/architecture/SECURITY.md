@@ -24,7 +24,7 @@ Scope: CLI, engine, server mode, GitHub integration, optional AI
 | T6 | AI data exfiltration | Private source | Oversized payload, provider retention | IP loss | Off by default, consent, allowlist, size caps, local provider option, no raw prompts stored |
 | T7 | Unauthorized API access | Server data | Missing/weak auth, path injection | Data disclosure | Bearer auth, registered paths only, scopes, rate limits |
 | T8 | Cross-tenant access | Tenant data | IDOR in run/report endpoints | Data disclosure | Workspace scoping on every query; UUIDs + authorization checks |
-| T9 | GitHub webhook forgery | PR/report integrity | Unsigned/replayed webhooks | Spoofed comments | HMAC verification, delivery ID dedupe, timestamp check |
+| T9 | GitHub webhook forgery | PR/report integrity | Unsigned/replayed webhooks | Spoofed comments | HMAC-SHA256 over raw body (constant-time), delivery-ID dedupe + semantic PR/head idempotency; no signed timestamp exists in GitHub's contract (ADR-034) |
 | T10 | Malicious dependency | Build/run | Compromised npm package | Supply chain RCE | Lockfile, `pnpm audit`, Dependabot, no postinstall scripts in CI, provenance |
 | T11 | Report tampering | Decision integrity | Edited JSON | Wrong decisions | Content hash, schema validation, report signature (later) |
 | T12 | Log injection | Logs/SIEM | Newlines/control chars in paths | Forged log entries | Structured JSON logging, sanitize control chars |

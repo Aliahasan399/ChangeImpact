@@ -767,3 +767,80 @@ Phase 1 scan caps continue to apply to virtual manifests; the absence of an anal
 - **R-J Server AI pinning (M7).** Server consent uses `@changeimpact/ai` dir-parameterized store functions with the **server data dir passed explicitly** (never `envSettings.configDir` from `resolveAiEnvSettings`); provider identity/budget derive from server-process env at request time (per-request resolution; CLI/server sharing env names in one shell is documented coupling). Grant endpoint body is exactly `{repositoryId (git hex64), retentionAcknowledged: true}` (strict; provider/model/endpoint/budget from server env; incomplete server env → 503 `ai_not_configured`). Startup/registration guard: server data dir inside any registered repository root (canonicalized) → boot/registration refusal. Status endpoint returns booleans + policyVersion only (`configured`, `present`, `valid`, `revoked`, `policyVersion`) — no endpoint/model/budget leak to `report:read`. Feature-off explanations → 403 `ai_disabled`; the deterministic fallback needs no endpoint at all (client-side from finding detail).
 - **R-K Shared contracts location (M8).** `@changeimpact/core` gains a pure subpath export `./api` (Zod schemas + Problem+JSON types only; no `node:crypto` — cursor HMAC lives in `apps/api` with `timingSafeEqual`). Client components import types only. `apps/web` gets its own tsconfig (Next conventions + DOM lib) rather than the node-only base. `turbo.json` needs no change (workspace globs auto-include new apps/packages); root `tsconfig.json` references gain `packages/server-store`, `apps/api`, `apps/web`.
 - **R-L Composition parity (L4) + semantics (L5).** P6-2 extracts one shared composition — engine `buildAnalysisReports(result)` returning `{changeReport, impactReport}` incl. the `additionalEvidence` fan-in filtering — used by CLI `analyze` and the API (CLI behavior pinned by existing goldens). Run summary exposes report `partial`; API `completed` + `partial:true` maps to DATA_MODEL's future `complete-with-gaps`. Concurrency env invalid → fail-fast at boot. Rate-limit matrix: unauthenticated per-IP 60/min, per-token 300/min, `POST /v1/analyses` 30/min per token (SSE connects count against the token bucket). Audit events (structured log, token **id** only): `auth.failure`, `token.created`, `token.revoked`, `repository.registered`, `analysis.created`, `analysis.cancelled`, `ai.consent.granted`, `ai.consent.revoked`, `ai.explanation.requested`.
+
+## ADR-034 — Phase 7: CLI production polish, GitHub App, webhook PR analysis (2026-12-15)
+
+**Status: accepted (P7-0 design).** Governs P7-1…P7-5. Amends SECURITY T9 (timestamp semantics) and extends ADR-025/030/033 boundaries without altering accepted report/engine contracts.
+
+### Investigation summary (verified at `709bb19`)
+
+- CLI today: `scan|changes|analyze|ai consent|ai revoke|explain|server token …`. `--fail-on` exists but only counts assessed findings (partial/unassessed can exit 0). Scan/Git configs already support `exclude` (picomatch, root-relative); no `include`, no config discovery, no `init`, no `--changed-only`, no `--no-network`.
+- Engine: `runChangeAnalysis({root, base, head, scanConfig, gitConfig, …})` + shared `buildAnalysisReports` (CLI/API parity, goldens pinned). Analysis requires a real local Git object store containing both commits; virtual scan reads blobs via `cat-file --batch`.
+- Repository identity is **location-specific** (`repositoryRootDigest` of the absolute path; ADR-023 remote-hash not implemented). The Git allowlist (ADR-030) has no `remote`/`fetch` shapes.
+- Phase 6 API: single-process, file-backed `server-store` (atomic writes, heartbeat lock, idempotent run creation, bounded-concurrency `AnalysisService`, retained SSE logs). No GitHub code exists yet.
+
+### R-A CLI config security (P7-1)
+
+Discovery: `changeimpact.config.json` (strict Zod schema, parsed never executed) or `changeimpact.config.ts` (static AST literal extraction via the TypeScript parser only — no emit, import, `require`, or evaluation), searched from the resolved repository root of the target path; explicit `--config <path>` overrides discovery. Restricted TS grammar: one `export const config = {…}` or default-exported object literal containing only literals (string/number/boolean/null, arrays, nested objects). Imports, calls, computed keys, getters/setters, methods, spreads of non-literals, template expressions, and identifiers are rejected with `E_CONFIG_UNSUPPORTED` (new core error code); schema violations use `E_CONFIG_INVALID`. Config fields are the safe analysis subset only: `failOn`, `comparison`, `includeUntracked`, `include[]`, `exclude[]`, `changedOnly`, `noNetwork`, scan caps (`maxFiles`, `maxDirectories`, `maxEntries`, `maxFileBytes`, `maxTotalBytes`, `maxDepth`), and `prCommentMaxFindings`. Unknown fields are rejected. Precedence: defaults < config file < explicit env (`CHANGEIMPACT_FAIL_ON`, `CHANGEIMPACT_NO_NETWORK=1` only — env can never enable AI or GitHub) < CLI flags (highest).
+
+### R-B `--changed-only` is output projection
+
+Full graph analysis always runs (no facts dropped). For `analyze` text/Markdown rendering only, findings are projected to those whose `targetPath` is a changed file (plus their recommendations/gaps); JSON output is the unmodified strict report (projection would break the contract). Documented in CLI help/docs; tests prove transitive findings survive in JSON while text is projected.
+
+### R-C `--include` / `--exclude`
+
+Add `include` to `ScanConfigSchema` beside existing `exclude`: picomatch, root-relative POSIX paths, `dot: true`, applied after built-in + `.gitignore`/`.changeimpactignore` rules. Patterns starting with `!` (negation) are rejected in CLI/config validation. When non-empty include/exclude actually drops otherwise-scannable files, the scan emits an explicit scope gap and marks the analysis partial — exclusions never silently shrink completeness claims. CLI flags replace (not merge) config values.
+
+### R-D `--no-network` process guard
+
+CLI composition-root guard (only when flag/config/env enables it): replace `globalThis.fetch` and patch `http`/`https` request/get to throw `E_NO_NETWORK` (new core code). Local Git subprocesses unaffected. AI `--allow-ai` under the guard fails typed before any socket use. Tests install the guard and assert a rejecting boundary plus a successful local analysis.
+
+### R-E `--fail-on` fails closed on incompleteness
+
+With `--fail-on` set, exit 1 when (a) any assessed finding is at/above threshold (existing), (b) the analysis is partial, or (c) any finding lacks a risk assessment. Messages distinguish threshold vs incomplete. Without `--fail-on`, partial analyses keep exit 0 (existing behavior preserved). Absent assessment is never treated as low risk.
+
+### R-F `changeimpact init`
+
+Writes `changeimpact.config.json` starter (declarative JSON, no secrets, no network); refuses to overwrite any existing config without `--force`; `--github-actions[=<full-sha-pin>]` additionally writes `.github/workflows/changeimpact.yml` from the pinned template (R-Q). Empty-directory safe; unrelated files preserved.
+
+### R-G GitHub package (`integrations/github`, `@changeimpact/github`)
+
+New workspace package (add `integrations/*` to pnpm workspace). Owns: env config schema, App JWT (RS256, `iat` backdated 60 s, `exp` ≤ 10 min), installation-token manager (in-memory cache keyed by installation+repository scope, refresh when ≤ 5 min remain, never persisted/logged), bounded REST client (fixed `https://api.github.com`, `X-GitHub-Api-Version: 2022-11-28` pinned, timeouts, response caps, `Retry-After`-respecting bounded retries only for idempotent operations, schema-validated responses), webhook verification/schemas, comment renderer, check/annotations renderer, and orchestration logic behind injected ports (client, inbox store, mirror resolver, analysis runner, clock). It must not import `apps/*`. `apps/api` is the HTTP composition root.
+
+### R-H Snapshot acquisition: registered local mirror + explicit bindings (Option A)
+
+Alternatives considered: (B) GitHub API tree/blob reconstruction — rejected for Phase 7: the engine needs a real Git object store for base/head blob virtualization, API pagination/caps make completeness fragile, and partial trees risk false-complete reports; (C) restricted fetch inside `git-intel` — deferred to Phase 8: new network Git boundary (credential transport, hostile-URL/helper hardening, ADR-030 amendment) is disproportionate while Option A suffices for self-hosted operation.
+
+Decision: the operator registers a local mirror clone via the Phase 6 API, then binds it to a GitHub repository id in the server store (`github-bindings.json`: `githubRepositoryId → apiRepositoryId`, workspace-scoped, admin-managed via `POST/GET/DELETE /v1/github/bindings`). The processor verifies the binding, validates payload OIDs as 40-hex, and lets the engine resolve both commits in the mirror; missing base/head (including private/deleted/unfetched forks) yields a neutral Check Run with an explicit reason — never a fabricated or partial-as-complete report. No network Git execution is added; ADR-030 allowlist unchanged. The expression `remoteUrlHash` identity (ADR-023) remains unimplemented and unused here.
+
+### R-I Webhook endpoint & deployment mode
+
+`POST /v1/github/webhook` exists only when `CHANGEIMPACT_GITHUB_WEBHOOK_SECRET` is set (explicit opt-in; bind stays loopback unless the operator separately sets the Phase 6 host env behind their own TLS-terminating reverse proxy — never auto-`0.0.0.0`, no forwarded-header trust). Raw-body HMAC-SHA256 verified **before** JSON parsing (custom Fastify parser captures the exact bytes, 1 MiB cap), strict `sha256=<64hex>` format, constant-time compare; missing/invalid signature → 401 fixed detail, body never logged. Headers validated: `X-GitHub-Delivery` (UUID form), `X-GitHub-Event`, `application/json`. Only `pull_request` with actions `opened|reopened|synchronize|ready_for_review` is actionable (draft policy: `opened` on a draft PR is accepted but held neutral until `ready_for_review`/`synchronize` per R-L); everything else is acknowledged-and-ignored after verification. Header/payload action mismatch → 400. Separate per-IP rate bucket for the webhook route. Verified deliveries are persisted to the durable inbox (minimal normalized record: delivery id, installation id, repository id, PR number, base/head SHAs, action, received-at, state, semantic key) and only then acknowledged `202`; duplicates return `202 {deduplicated:true}` without new work. No raw payloads, signatures, or secrets stored.
+
+### R-J Two-layer idempotency
+
+Layer 1: `X-GitHub-Delivery` uniqueness in the inbox (atomic under the store lock; concurrent duplicates cannot double-enqueue; redelivery keeps the same id). Layer 2: semantic key `sha256(installationId|repositoryId|pullNumber|headSha|baseSha|configDigest|policyVersion)` used as the Phase 6 run idempotency key (`createRunIdempotent`), so repeat deliveries of the same head reuse one analysis while a new head always creates a new run. Publication idempotency is lookup-before-create (comment marker search; check `external_id` = semantic key) with bounded recovery after uncertain outcomes — never blind re-create.
+
+### R-K Durable inbox & dispatcher (server-store extension)
+
+`@changeimpact/server-store` gains a webhook inbox + bindings module (same atomic/lock discipline): delivery records move `queued → processing → completed|failed` (plus `superseded` when the PR head moved). Startup recovery marks stale `processing` as `failed/interrupted` (at-least-once processing, exactly-once *effects* via R-J upserts). The API runs a bounded in-process dispatcher (concurrency from the existing analyses cap); no Redis/BullMQ, no distributed claims (Phase 8).
+
+### R-L PR analysis orchestration & conclusions
+
+Flow: verified event → binding/mirror resolution → narrowed installation token → in-progress Check Run → Phase 6 run (engine via `AnalysisService`, semantic idempotency) → report validation → gate decision → comment upsert → check completion → head recheck before final publish (stale results mark `superseded`, never overwrite a newer head). Conclusions: complete+below threshold `success`; complete+threshold met `failure`; incomplete/unsupported/missing-mirror `neutral` with reason; operator-cancelled `cancelled`; internal failure `failure`. Repo config may set analysis preferences (`failOn`, bounds, `prCommentMaxFindings`) but can never select endpoints, credentials, or disable operator policy.
+
+### R-M Comment & Check Run publication
+
+One PR comment per PR, found/updated via marker `<!-- changeimpact:pr:<githubRepositoryId>:<pullNumber> -->`; human comments never edited. Renderer escapes all repo-controlled strings (backticks, fences, pipes, `<`, newlines → single-line safe text), bounds findings (default top 10), respects GitHub size limits, and links only to an operator-set HTTPS `CHANGEIMPACT_PUBLIC_BASE_URL` (loopback/internal hosts rejected; otherwise the link is omitted — never invented). Check Run name `ChangeImpact`, `external_id` = semantic key; upsert by list-filter on name+external_id for the head ref. Annotations only for findings with a proven changed-file line/range from evidence spans (≤50 per request, batched, truncation reported in summary; unmappable findings stay in the comment only).
+
+### R-N Permissions & tokens (least privilege)
+
+Endpoints used and required App permissions (repository permissions requested on the narrowed installation token via `repository_ids` + explicit `permissions`): metadata (implicit read), `pull_requests: read` (PR + files), `issues: write` (issue-comment create/update), `checks: write` (check create/update/annotations). **No `contents` permission at all** under Option A (no API snapshot reads), and never contents/actions/workflows/administration/secrets write. Event subscriptions: `pull_request` only. Tokens: RS256 JWT → `POST /app/installations/{id}/access_tokens` with `repository_ids:[id]` and the permission set above; cached in memory per installation+repository until 5 min before expiry; validated by presence + `expires_at` from the response contract (no length/format assumptions); never persisted or logged; no PAT fallback ever.
+
+### R-O Timestamp/replay semantics (amends SECURITY T9)
+
+GitHub webhooks carry no signed timestamp; the contract is HMAC-SHA256 over the raw body + `X-GitHub-Delivery`. Replay protection is therefore: signature verification, delivery dedupe, semantic PR/head idempotency, and pre-publish head recheck. `updated_at` is never a freshness proof. SECURITY.md T9 updated accordingly in P7-0.
+
+### R-P Milestones & exclusions
+
+P7-0 design (this ADR + doc reconciliation) → P7-1 CLI polish → P7-2 GitHub package/auth/webhook inbox → P7-3 snapshot + PR analysis orchestration → P7-4 comment/Check Run publication → P7-5 Fixture Repo F + mocked full-workflow e2e + security review + closure docs/report. (Part 2 table numbering in the Phase 7 program maps P7-3≙snapshot/analysis and P7-4≙publication per Part 19.) Phase 8 exclusions stand: no PostgreSQL/Prisma/Redis/BullMQ/Docker/publishing/multi-tenancy; the file-backed inbox is a documented single-process transitional design. No live GitHub App registration or real credentials are part of this program; live installation + HTTPS delivery remain operator prerequisites, never claimed as verified from mocks.
