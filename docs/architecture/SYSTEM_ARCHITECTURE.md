@@ -216,7 +216,7 @@ API conventions:
 - **Pagination**: cursor-based, stable ordering by `(riskScore desc, findingId)`.
 - **Errors**: `application/problem+json` with `type`, `title`, `status`, `detail`, `instance`, `code`.
 - **Limits**: request body ≤ 1 MB; analysis paths must be pre-registered; no arbitrary filesystem paths from unauthenticated callers.
-- **Progress**: SSE events `stage`, `progress`, `finding`, `gap`, `done`, `error`. Durable state is in Postgres; SSE is best-effort.
+- **Progress**: SSE events `stage`, `progress`, `done`, `error` (Phase 6 emits no live `finding`/`gap` events — ADR-033 R-A/R-E). Durable state is Postgres in the Phase 8 target; Phase 6 uses the local file-backed adapter behind the same interfaces (ADR-033 §1).
 
 ## 8. Background job architecture
 

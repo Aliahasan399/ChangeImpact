@@ -1,0 +1,235 @@
+import { promises as fs } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  FileServerStore,
+  ServerStoreError,
+  canonicalKeyFor,
+  displayNameForPath,
+  resolveServerDataDir,
+  withStoreLock,
+} from "../src/index.js";
+
+let dir: string;
+
+beforeEach(async () => {
+  dir = await fs.mkdtemp(path.join(os.tmpdir(), "changeimpact-server-store-"));
+});
+
+afterEach(async () => {
+  await fs.rm(dir, { recursive: true, force: true });
+});
+
+describe("resolveServerDataDir", () => {
+  it("honors an absolute override and rejects relative ones", () => {
+    expect(
+      resolveServerDataDir({ CHANGEIMPACT_SERVER_DATA_DIR: "/tmp/srv" }, "linux"),
+    ).toBe("/tmp/srv");
+    expect(() =>
+      resolveServerDataDir({ CHANGEIMPACT_SERVER_DATA_DIR: "relative" }, "linux"),
+    ).toThrowError(expect.objectContaining({ code: "STORE_CONFIG" }));
+  });
+  it("uses APPDATA on win32 (target-platform semantics)", () => {
+    expect(
+      resolveServerDataDir({ APPDATA: "C:\\Users\\u\\AppData\\Roaming" }, "win32"),
+    ).toBe(path.win32.join("C:\\Users\\u\\AppData\\Roaming", "changeimpact-server"));
+    expect(() => resolveServerDataDir({}, "win32")).toThrowError(
+      expect.objectContaining({ code: "STORE_CONFIG" }),
+    );
+    expect(() =>
+      resolveServerDataDir({ APPDATA: "relative" }, "win32"),
+    ).toThrowError(expect.objectContaining({ code: "STORE_CONFIG" }));
+  });
+  it("honors absolute XDG and ignores relative XDG", () => {
+    expect(resolveServerDataDir({ XDG_CONFIG_HOME: "/xdg" }, "linux")).toBe(
+      path.posix.join("/xdg", "changeimpact-server"),
+    );
+    expect(
+      resolveServerDataDir({ XDG_CONFIG_HOME: "relative", HOME: "/home/u" }, "linux"),
+    ).toBe(path.posix.join("/home/u", ".config", "changeimpact-server"));
+  });
+});
+
+describe("init", () => {
+  it("creates workspace/meta/token/repository files wx-style", async () => {
+    const store = new FileServerStore(dir);
+    const meta = await store.init();
+    expect(meta.workspaceId).toMatch(/^[0-9a-f-]{36}$/u);
+    expect(await store.cursorKey()).toMatch(/^[a-f0-9]{64}$/u);
+    // Second instance reads the same workspace (loser-reads-winner).
+    const other = new FileServerStore(dir);
+    expect((await other.init()).workspaceId).toBe(meta.workspaceId);
+    expect(await other.cursorKey()).toBe(await store.cursorKey());
+  });
+
+  it("corrupt cursor.key fails init (MEDIUM-3)", async () => {
+    const first = new FileServerStore(dir);
+    await first.init();
+    await fs.writeFile(path.join(dir, "cursor.key"), "xyz\n", "utf8");
+    const fresh = new FileServerStore(dir);
+    await expect(fresh.init()).rejects.toMatchObject({ code: "STORE_CORRUPT" });
+  });
+
+  it("validateReady never recreates deleted files (MEDIUM-4)", async () => {
+    const store = new FileServerStore(dir);
+    await store.init();
+    await store.validateReady();
+    await fs.rm(path.join(dir, "tokens.json"));
+    await expect(store.validateReady()).rejects.toMatchObject({
+      code: "STORE_CORRUPT",
+    });
+    await expect(fs.stat(path.join(dir, "tokens.json"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+  });
+
+  it("corrupt tokens file fails init closed", async () => {
+    const store = new FileServerStore(dir);
+    await store.init();
+    await fs.writeFile(path.join(dir, "tokens.json"), "{nope", "utf8");
+    const fresh = new FileServerStore(dir);
+    await expect(fresh.init()).rejects.toMatchObject({ code: "STORE_CORRUPT" });
+  });
+});
+
+describe("tokens", () => {
+  it("create → verify → revoke lifecycle; raw secret never persisted", async () => {
+    const store = new FileServerStore(dir);
+    const { workspaceId } = await store.init();
+    const created = await store.createToken({
+      workspaceId,
+      scopes: ["repo:read", "report:read"],
+      label: "test",
+      expiresAt: null,
+    });
+    expect(created.rawToken).toMatch(/^ci_[0-9a-f-]{36}\.[A-Za-z0-9_-]{43}$/u);
+    const secret = created.rawToken.split(".")[1] ?? "";
+    const fileText = await fs.readFile(path.join(dir, "tokens.json"), "utf8");
+    expect(fileText).not.toContain(secret);
+    expect(fileText).not.toContain(created.rawToken);
+
+    const principal = await store.verifyToken(created.rawToken);
+    expect(principal?.scopes).toEqual(["repo:read", "report:read"]);
+    expect(await store.verifyToken("bogus")).toBeNull();
+    expect(await store.verifyToken(created.rawToken + "x")).toBeNull();
+
+    // Read-through: a second store instance sees the token immediately,
+    // and revocation through it is visible to the first instance.
+    const other = new FileServerStore(dir);
+    await other.init();
+    expect(await other.verifyToken(created.rawToken)).not.toBeNull();
+    expect(await other.revokeToken(workspaceId, created.record.tokenId)).toBe(true);
+    expect(await store.verifyToken(created.rawToken)).toBeNull();
+    expect(await other.revokeToken(workspaceId, created.record.tokenId)).toBe(false);
+  });
+
+  it("expired tokens do not verify", async () => {
+    const store = new FileServerStore(dir);
+    const { workspaceId } = await store.init();
+    const created = await store.createToken({
+      workspaceId,
+      scopes: ["repo:read"],
+      label: null,
+      expiresAt: new Date(Date.now() - 1000).toISOString(),
+    });
+    expect(await store.verifyToken(created.rawToken)).toBeNull();
+  });
+
+  it("rejects empty/invalid scopes and overlong labels typed", async () => {
+    const store = new FileServerStore(dir);
+    const { workspaceId } = await store.init();
+    await expect(
+      store.createToken({
+        workspaceId,
+        scopes: [],
+        label: null,
+        expiresAt: null,
+      }),
+    ).rejects.toBeInstanceOf(ServerStoreError);
+    await expect(
+      store.createToken({
+        workspaceId,
+        scopes: ["repo:read"],
+        label: "x".repeat(129),
+        expiresAt: null,
+      }),
+    ).rejects.toMatchObject({ code: "STORE_CONFIG" });
+  });
+});
+
+describe("repositories", () => {
+  it("dedupes by canonical key and isolates workspaces", async () => {
+    const store = new FileServerStore(dir);
+    const { workspaceId } = await store.init();
+    const first = await store.registerRepository({
+      workspaceId,
+      canonicalPath: "/work/repo",
+      canonicalKey: canonicalKeyFor("/work/repo", "linux"),
+      gitRepositoryId: "a".repeat(64),
+      displayName: "repo",
+    });
+    expect(first.created).toBe(true);
+    const dup = await store.registerRepository({
+      workspaceId,
+      canonicalPath: "/work/repo",
+      canonicalKey: canonicalKeyFor("/work/repo", "linux"),
+      gitRepositoryId: "a".repeat(64),
+      displayName: "repo",
+    });
+    expect(dup.created).toBe(false);
+    expect(dup.record.id).toBe(first.record.id);
+    expect(await store.getRepository("other-ws", first.record.id)).toBeNull();
+    expect(
+      (await store.getRepository(workspaceId, first.record.id))?.id,
+    ).toBe(first.record.id);
+  });
+
+  it("canonicalKey lowercases only on win32", () => {
+    expect(canonicalKeyFor("C:\\Repo", "win32")).toBe("c:\\repo");
+    expect(canonicalKeyFor("/Work/Repo", "linux")).toBe("/Work/Repo");
+  });
+
+  it("displayName sanitizes and falls back", () => {
+    expect(displayNameForPath("/work/my-repo", "linux")).toBe("my-repo");
+    expect(displayNameForPath("C:\\bad\u0001name", "win32")).toBe("badname");
+    expect(displayNameForPath("/", "linux")).toBe("repository");
+  });
+});
+
+describe("store lock", () => {
+  it("steals an aged lock and times out on a fresh foreign lock", async () => {
+    const lockPath = path.join(dir, "store.lock");
+    await fs.writeFile(
+      lockPath,
+      JSON.stringify({
+        pid: process.pid,
+        token: "foreign",
+        createdAt: new Date().toISOString(),
+      }),
+      "utf8",
+    );
+    await expect(
+      withStoreLock(dir, async () => 1, 250),
+    ).rejects.toMatchObject({ code: "STORE_LOCK_TIMEOUT" });
+    const past = new Date(Date.now() - 120_000);
+    await fs.utimes(lockPath, past, past);
+    await expect(withStoreLock(dir, async () => 42, 250)).resolves.toBe(42);
+  });
+
+  it("live pid with aged createdAt but fresh mtime is never stolen (D1)", async () => {
+    const lockPath = path.join(dir, "store.lock");
+    await fs.writeFile(
+      lockPath,
+      JSON.stringify({
+        pid: process.pid,
+        token: "long-holder",
+        createdAt: new Date(Date.now() - 600_000).toISOString(),
+      }),
+      "utf8",
+    );
+    await expect(
+      withStoreLock(dir, async () => 1, 250),
+    ).rejects.toMatchObject({ code: "STORE_LOCK_TIMEOUT" });
+  });
+});

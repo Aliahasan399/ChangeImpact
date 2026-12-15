@@ -8,6 +8,7 @@ function source(path: string): string {
 export default defineConfig({
   resolve: {
     alias: {
+      "@changeimpact/core/api": source("./packages/core/src/api.ts"),
       "@changeimpact/core": source("./packages/core/src/index.ts"),
       "@changeimpact/repo-intel": source("./packages/repo-intel/src/index.ts"),
       "@changeimpact/analyzer-ts": source("./packages/analyzer-ts/src/index.ts"),
@@ -16,6 +17,9 @@ export default defineConfig({
       "@changeimpact/git-intel": source("./packages/git-intel/src/index.ts"),
       "@changeimpact/cli": source("./apps/cli/src/index.ts"),
       "@changeimpact/ai": source("./packages/ai/src/index.ts"),
+      "@changeimpact/server-store": source(
+        "./packages/server-store/src/index.ts",
+      ),
     },
   },
   test: {

@@ -21,6 +21,7 @@
     "@changeimpact/git-intel": "workspace:*",
     "@changeimpact/report": "workspace:*",
     "@changeimpact/repo-intel": "workspace:*",
+    "@changeimpact/server-store": "workspace:*",
     "commander": "15.1.0"
   }
 }

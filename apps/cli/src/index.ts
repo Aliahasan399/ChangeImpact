@@ -47,6 +47,10 @@ import {
   resolveRepositoryIdentity,
 } from "@changeimpact/git-intel";
 import {
+  FileServerStore,
+  resolveServerDataDir,
+} from "@changeimpact/server-store";
+import {
   buildChangeReport,
   buildImpactReport,
   parseImpactReport,
@@ -1122,6 +1126,194 @@ export async function executeExplain(
   return { artifact, dryRun: null };
 }
 
+const SERVER_TOKEN_SCOPES = [
+  "repo:read",
+  "analysis:run",
+  "report:read",
+  "ai:invoke",
+  "admin",
+] as const;
+
+export interface ServerTokenCreateOptions {
+  scopes?: string;
+  label?: string;
+  expiresDays?: number;
+  dataDir?: string;
+  env?: NodeJS.ProcessEnv;
+  print?: (text: string) => void;
+  audit?: (line: string) => void;
+}
+
+export interface ServerTokenListOptions {
+  dataDir?: string;
+  env?: NodeJS.ProcessEnv;
+  print?: (text: string) => void;
+}
+
+export interface ServerTokenRevokeOptions {
+  tokenId?: string;
+  dataDir?: string;
+  env?: NodeJS.ProcessEnv;
+  print?: (text: string) => void;
+  audit?: (line: string) => void;
+}
+
+function serverStoreFor(options: {
+  dataDir?: string;
+  env?: NodeJS.ProcessEnv;
+}): FileServerStore {
+  if (options.dataDir !== undefined && options.dataDir.length > 0) {
+    if (!path.isAbsolute(options.dataDir)) {
+      throw new ChangeImpactError(
+        "E_USAGE",
+        "The --data-dir value must be an absolute path.",
+      );
+    }
+    return new FileServerStore(options.dataDir);
+  }
+  return new FileServerStore(
+    resolveServerDataDir(options.env ?? process.env),
+  );
+}
+
+function serverAudit(
+  options: { audit?: (line: string) => void },
+  event: Record<string, unknown>,
+): void {
+  const line = JSON.stringify(event);
+  if (options.audit !== undefined) options.audit(line);
+  else process.stderr.write(`${line}\n`);
+}
+
+function parseServerScopes(raw: string | undefined): string[] {
+  if (raw === undefined || raw.trim().length === 0) {
+    throw new ChangeImpactError(
+      "E_USAGE",
+      "The --scopes option is required (comma-separated, no default).",
+    );
+  }
+  const scopes = raw
+    .split(",")
+    .map((scope) => scope.trim())
+    .filter((scope) => scope.length > 0);
+  const allowed = new Set<string>(SERVER_TOKEN_SCOPES);
+  if (
+    scopes.length === 0 ||
+    scopes.some((scope) => !allowed.has(scope))
+  ) {
+    throw new ChangeImpactError(
+      "E_USAGE",
+      `Unsupported scope in "${sanitizeTerminal(raw).slice(0, 64)}". Use: ${SERVER_TOKEN_SCOPES.join(", ")}.`,
+    );
+  }
+  return [...new Set(scopes)];
+}
+
+/**
+ * `server token create` (ADR-033 R-B): explicit local admin action. The
+ * raw token is printed ONCE; only its SHA-256 hash is persisted.
+ */
+export async function executeServerTokenCreate(
+  options: ServerTokenCreateOptions = {},
+): Promise<{ tokenId: string; rawToken: string; scopes: string[] }> {
+  const print =
+    options.print ?? ((text: string) => process.stdout.write(text));
+  const scopes = parseServerScopes(options.scopes);
+  if (
+    options.expiresDays !== undefined &&
+    (!Number.isSafeInteger(options.expiresDays) ||
+      options.expiresDays < 1 ||
+      options.expiresDays > 3650)
+  ) {
+    throw new ChangeImpactError(
+      "E_USAGE",
+      "The --expires-days value must be between 1 and 3650.",
+    );
+  }
+  const store = serverStoreFor(options);
+  const meta = await store.init();
+  const expiresAt =
+    options.expiresDays !== undefined
+      ? new Date(
+          Date.now() + options.expiresDays * 24 * 60 * 60 * 1000,
+        ).toISOString()
+      : null;
+  const created = await store.createToken({
+    workspaceId: meta.workspaceId,
+    scopes,
+    label: options.label ?? null,
+    expiresAt,
+  });
+  serverAudit(options, {
+    event: "token.created",
+    tokenId: created.record.tokenId,
+    workspaceId: meta.workspaceId,
+    scopes,
+  });
+  print(`Token: ${created.rawToken}\n`);
+  print(`Token ID: ${created.record.tokenId}\n`);
+  print(`Scopes: ${scopes.join(",")}\n`);
+  print("Store this token now — it will not be shown again.\n");
+  return {
+    tokenId: created.record.tokenId,
+    rawToken: created.rawToken,
+    scopes,
+  };
+}
+
+export async function executeServerTokenList(
+  options: ServerTokenListOptions = {},
+): Promise<number> {
+  const print =
+    options.print ?? ((text: string) => process.stdout.write(text));
+  const store = serverStoreFor(options);
+  const meta = await store.init();
+  const tokens = await store.listTokens(meta.workspaceId);
+  if (tokens.length === 0) {
+    print("No tokens.\n");
+    return 0;
+  }
+  for (const record of tokens) {
+    print(
+      `${record.tokenId} scopes=${record.scopes.join(",")} label=${sanitizeTerminal(record.label ?? "-")} created=${record.createdAt} expires=${record.expiresAt ?? "never"} revoked=${record.revokedAt ?? "-"}\n`,
+    );
+  }
+  return 0;
+}
+
+export async function executeServerTokenRevoke(
+  options: ServerTokenRevokeOptions = {},
+): Promise<number> {
+  const print =
+    options.print ?? ((text: string) => process.stdout.write(text));
+  if (options.tokenId === undefined || options.tokenId.length === 0) {
+    throw new ChangeImpactError(
+      "E_USAGE",
+      "The --token-id option is required for server token revoke.",
+    );
+  }
+  const store = serverStoreFor(options);
+  const meta = await store.init();
+  const revoked = await store.revokeToken(meta.workspaceId, options.tokenId);
+  // Echo/audit only well-formed ids: never reflect arbitrary pasted input
+  // (a mistakenly pasted raw token must not land in stdout or audit).
+  const displayId = /^[0-9a-f-]{36}$/iu.test(options.tokenId)
+    ? options.tokenId
+    : "(invalid id)";
+  serverAudit(options, {
+    event: "token.revoked",
+    tokenId: displayId,
+    workspaceId: meta.workspaceId,
+    revoked,
+  });
+  print(
+    revoked
+      ? `Token ${displayId} revoked.\n`
+      : `No active token ${displayId} found.\n`,
+  );
+  return 0;
+}
+
 const AI_USAGE_CODES = new Set([
   "E_AI_DISABLED",
   "E_AI_CONSENT_REQUIRED",
@@ -1286,6 +1478,45 @@ export async function main(
     )
     .action(async (options: ExplainCommandOptions) => {
       await executeExplain(options);
+    });
+
+  const serverCommand = program
+    .command("server")
+    .description("Local server administration (tokens are shown once)");
+  const tokenCommand = serverCommand
+    .command("token")
+    .description("Manage API bearer tokens (hashes only at rest)");
+  tokenCommand
+    .command("create")
+    .description("Create a token (raw secret printed once)")
+    .requiredOption(
+      "--scopes <list>",
+      "comma-separated scopes (no default; admin is never implicit)",
+    )
+    .option("--label <label>", "human-readable token label")
+    .option(
+      "--expires-days <days>",
+      "expire after N days (default: never)",
+      parsePositiveInteger,
+    )
+    .option("--data-dir <path>", "server data directory (default: resolved)")
+    .action(async (options: ServerTokenCreateOptions) => {
+      await executeServerTokenCreate(options);
+    });
+  tokenCommand
+    .command("list")
+    .description("List tokens (ids and scopes only)")
+    .option("--data-dir <path>", "server data directory (default: resolved)")
+    .action(async (options: ServerTokenListOptions) => {
+      await executeServerTokenList(options);
+    });
+  tokenCommand
+    .command("revoke")
+    .description("Revoke a token by id")
+    .requiredOption("--token-id <id>", "token id to revoke")
+    .option("--data-dir <path>", "server data directory (default: resolved)")
+    .action(async (options: ServerTokenRevokeOptions) => {
+      await executeServerTokenRevoke(options);
     });
 
   try {

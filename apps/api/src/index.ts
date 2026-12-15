@@ -1,0 +1,69 @@
+#!/usr/bin/env node
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { FileServerStore } from "@changeimpact/server-store";
+import { assertDataDirOutsideRepositories, buildApp } from "./app.js";
+import { loadApiConfig } from "./config.js";
+
+export { buildApp, assertDataDirOutsideRepositories } from "./app.js";
+export { loadApiConfig, ApiConfigError, type ApiConfig } from "./config.js";
+
+export async function main(): Promise<number> {
+  let config;
+  try {
+    config = loadApiConfig();
+  } catch (error) {
+    process.stderr.write(
+      `Error: ${error instanceof Error ? error.message : String(error)}\n`,
+    );
+    return 2;
+  }
+  const loopbackHosts = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
+  if (!loopbackHosts.has(config.host)) {
+    process.stderr.write(
+      `${JSON.stringify({ event: "server.network_warning", host: config.host, message: "Non-loopback bind without TLS is unsafe for bearer tokens." })}\n`,
+    );
+  }
+  const store = new FileServerStore(config.dataDir);
+  try {
+    await store.init();
+    await assertDataDirOutsideRepositories(store, config.dataDir);
+  } catch (error) {
+    process.stderr.write(
+      `Error: ${error instanceof Error ? error.message : String(error)}\n`,
+    );
+    return 2;
+  }
+  const app = buildApp({ store, config });
+  const shutdown = async (): Promise<void> => {
+    await app.close();
+  };
+  process.once("SIGTERM", () => {
+    void shutdown();
+  });
+  process.once("SIGINT", () => {
+    void shutdown();
+  });
+  await app.listen({ host: config.host, port: config.port });
+  process.stdout.write(
+    `${JSON.stringify({ event: "server.listening", host: config.host, port: config.port })}\n`,
+  );
+  return 0;
+}
+
+const invokedPath = process.argv[1];
+if (
+  invokedPath !== undefined &&
+  import.meta.url === pathToFileURL(path.resolve(invokedPath)).href
+) {
+  main()
+    .then((code) => {
+      process.exitCode = code;
+    })
+    .catch((error: unknown) => {
+      process.stderr.write(
+        `Error: ${error instanceof Error ? error.message : String(error)}\n`,
+      );
+      process.exitCode = 2;
+    });
+}
