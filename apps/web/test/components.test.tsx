@@ -172,6 +172,18 @@ describe("LiveRunProgress", () => {
     await waitFor(() => expect(refresh).toHaveBeenCalled());
     expect(source.closed).toBe(true);
   });
+
+  it("ignores data-less connection errors (native reconnect owns them)", async () => {
+    MockEventSource.instances = [];
+    vi.stubGlobal("EventSource", MockEventSource);
+    render(<LiveRunProgress runId="run-3" initialStatus="running" />);
+    const source = MockEventSource.instances[0]!;
+    refresh.mockClear();
+    source.emit("error", undefined);
+    // Give effects a tick; nothing should close or refresh.
+    await waitFor(() => expect(source.closed).toBe(false));
+    expect(refresh).not.toHaveBeenCalled();
+  });
 });
 
 describe("AiConsentPanel", () => {

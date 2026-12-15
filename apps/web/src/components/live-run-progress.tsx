@@ -41,10 +41,13 @@ export function LiveRunProgress({
     const onEvent = (kind: string) => (event: Event) => {
       let data: Record<string, unknown>;
       try {
-        data = JSON.parse((event as MessageEvent<string>).data) as Record<
-          string,
-          unknown
-        >;
+        const parsed: unknown = JSON.parse(
+          (event as MessageEvent<string>).data,
+        );
+        data =
+          parsed !== null && typeof parsed === "object"
+            ? (parsed as Record<string, unknown>)
+            : {};
       } catch {
         data = {};
       }
@@ -69,9 +72,12 @@ export function LiveRunProgress({
         if (code === "events-expired") {
           source.close();
           setProgress((prev) => ({ ...prev, closed: true }));
-        } else if (!doneRef.current) {
-          // Terminal analysis failure: refresh so the page shows the
-          // failed state instead of spinning forever (MEDIUM-2).
+        } else if (code !== null && !doneRef.current) {
+          // Terminal analysis failure (named event WITH a code): refresh
+          // so the page shows the failed state instead of spinning
+          // forever (MEDIUM-2). Data-less connection errors fire this
+          // same listener with code===null and must fall through to
+          // native EventSource reconnect — never close the source.
           doneRef.current = true;
           source.close();
           router.refresh();
