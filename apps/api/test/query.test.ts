@@ -10,7 +10,7 @@ import { loadApiConfig } from "../src/config.js";
 let dir: string;
 let store: FileServerStore;
 let repoDir: string;
-let adminToken: string;
+let _adminToken: string;
 let readerToken: string;
 let workspaceId: string;
 let apiRepositoryId: string;
@@ -105,7 +105,7 @@ beforeEach(async () => {
   store = new FileServerStore(dir);
   const meta = await store.init();
   workspaceId = meta.workspaceId;
-  adminToken = (
+  _adminToken = (
     await store.createToken({
       workspaceId,
       scopes: ["admin", "repo:read", "report:read"],
