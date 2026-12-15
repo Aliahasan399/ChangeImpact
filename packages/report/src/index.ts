@@ -35,6 +35,7 @@ export {
   type ImpactReportV11,
 } from "./impact-schema.js";
 export { escapeMarkdown, renderMarkdownReport } from "./markdown.js";
+export { renderImpactHtml } from "./html.js";
 export {
   buildImpactReport,
   stringifyImpactReport,

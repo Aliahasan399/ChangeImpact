@@ -23,6 +23,7 @@
     "@changeimpact/git-intel": "workspace:*",
     "@changeimpact/report": "workspace:*",
     "@changeimpact/server-store": "workspace:*",
-    "fastify": "5.12.9"
+    "fastify": "5.12.9",
+    "zod": "4.6.7"
   }
 }

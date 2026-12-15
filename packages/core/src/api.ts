@@ -163,6 +163,188 @@ export type RunSummaryResponse = z.infer<typeof RunSummaryResponseSchema>;
 export const SSE_EVENT_TYPES = ["stage", "progress", "done", "error"] as const;
 export type SseEventType = (typeof SSE_EVENT_TYPES)[number];
 
+export const AnalysisListQuerySchema = z.strictObject({
+  repositoryId: z.string().uuid().optional(),
+  status: RunStatusSchema.optional(),
+  cursor: z.string().min(1).max(4096).optional(),
+  limit: z.coerce.number().int().min(1).max(200).optional(),
+});
+export type AnalysisListQuery = z.infer<typeof AnalysisListQuerySchema>;
+
+export const AnalysisListResponseSchema = z.strictObject({
+  runs: z.array(RunSummaryResponseSchema),
+  nextCursor: z.string().nullable(),
+  corruptRunCount: z.number().int().nonnegative(),
+});
+export type AnalysisListResponse = z.infer<
+  typeof AnalysisListResponseSchema
+>;
+
+export const FindingListItemSchema = z.strictObject({
+  id: z.string().min(1),
+  targetType: z.enum(["file", "symbol"]),
+  targetId: z.string().min(1),
+  targetPath: z.string().min(1),
+  classification: z.string().min(1),
+  depth: z.number().int().positive(),
+  certainty: z.string().min(1),
+  confidence: z.number().min(0).max(1),
+  seedId: z.string().min(1),
+  evidenceRefs: z.array(z.string().min(1)),
+  riskScore: z.number().int().min(0).max(100).nullable(),
+  riskBand: z.enum(["low", "medium", "high", "critical"]).nullable(),
+});
+export type FindingListItem = z.infer<typeof FindingListItemSchema>;
+
+export const FindingsQuerySchema = z.strictObject({
+  band: z.enum(["low", "medium", "high", "critical"]).optional(),
+  severity: z.enum(["low", "medium", "high", "critical"]).optional(),
+  classification: z.string().min(1).max(64).optional(),
+  kind: z.string().min(1).max(64).optional(),
+  certainty: z.enum(["confirmed", "probable", "inferred", "unknown"]).optional(),
+  minConfidence: z.coerce.number().min(0).max(1).optional(),
+  cursor: z.string().min(1).max(4096).optional(),
+  limit: z.coerce.number().int().min(1).max(200).optional(),
+});
+export type FindingsQuery = z.infer<typeof FindingsQuerySchema>;
+
+export const FindingsPageSchema = z.strictObject({
+  findings: z.array(FindingListItemSchema),
+  nextCursor: z.string().nullable(),
+  total: z.number().int().nonnegative(),
+});
+export type FindingsPage = z.infer<typeof FindingsPageSchema>;
+
+export const EvidenceDetailSchema = z.strictObject({
+  id: z.string().min(1),
+  kind: z.string().min(1),
+  filePath: z.string().min(1),
+  edgeId: z.string().min(1),
+  certainty: z.string().min(1),
+  confidence: z.number().min(0).max(1),
+  spanStart: z.number().int().nonnegative().optional(),
+  spanEnd: z.number().int().nonnegative().optional(),
+  specifier: z.string().min(1).optional(),
+});
+export type EvidenceDetail = z.infer<typeof EvidenceDetailSchema>;
+
+export const GraphQuerySchema = z.strictObject({
+  rootId: z.string().min(1).max(1024),
+  depth: z.coerce.number().int().min(0).max(4).optional(),
+  nodeLimit: z.coerce.number().int().min(1).max(500).optional(),
+  edgeLimit: z.coerce.number().int().min(1).max(1000).optional(),
+});
+export type GraphQuery = z.infer<typeof GraphQuerySchema>;
+
+export const GraphNodeSchema = z.strictObject({
+  id: z.string().min(1),
+  kind: z.enum(["finding", "evidence", "file", "seed", "target"]),
+  label: z.string().min(1).max(512),
+  data: z.record(z.string(), z.unknown()).optional(),
+});
+export type GraphNode = z.infer<typeof GraphNodeSchema>;
+
+export const GraphEdgeSchema = z.strictObject({
+  id: z.string().min(1),
+  from: z.string().min(1),
+  to: z.string().min(1),
+  kind: z.string().min(1),
+  certainty: z.string().min(1).optional(),
+  confidence: z.number().min(0).max(1).optional(),
+});
+export type GraphEdge = z.infer<typeof GraphEdgeSchema>;
+
+export const GraphProjectionResponseSchema = z.strictObject({
+  kind: z.literal("finding-evidence-projection"),
+  runId: z.string().uuid(),
+  rootId: z.string().min(1),
+  requestedRootId: z.string().min(1),
+  depth: z.number().int().min(0).max(4),
+  truncated: z.boolean(),
+  omittedNodes: z.number().int().nonnegative(),
+  omittedEdges: z.number().int().nonnegative(),
+  nodes: z.array(GraphNodeSchema),
+  edges: z.array(GraphEdgeSchema),
+});
+export type GraphProjectionResponse = z.infer<
+  typeof GraphProjectionResponseSchema
+>;
+
+export const FindingDetailResponseSchema = z.strictObject({
+  finding: FindingListItemSchema,
+  riskAssessment: z
+    .strictObject({
+      id: z.string().min(1),
+      score: z.number().int().min(0).max(100),
+      band: z.enum(["low", "medium", "high", "critical"]),
+      modelVersion: z.string().min(1),
+      mode: z.enum(["full", "reduced"]),
+      factors: z.array(
+        z.strictObject({
+          id: z.string().min(1),
+          rawValue: z.number(),
+          normalized: z.number().min(0).max(1),
+          weight: z.number().min(0).max(1),
+          contribution: z.number().min(0).max(1),
+          evidenceIds: z.array(z.string().min(1)),
+        }),
+      ),
+    })
+    .nullable(),
+  recommendations: z.array(
+    z.strictObject({
+      id: z.string().min(1),
+      testPath: z.string().min(1),
+      tier: z.union([z.literal(1), z.literal(2), z.literal(4)]),
+      certainty: z.string().min(1),
+      confidence: z.number().min(0).max(1),
+      basis: z.string().min(1),
+    }),
+  ),
+  testGaps: z.array(
+    z.strictObject({
+      id: z.string().min(1),
+      reason: z.string().min(1),
+      coverageState: z.string().min(1),
+    }),
+  ),
+  coverageObservation: z.discriminatedUnion("kind", [
+    z.strictObject({
+      kind: z.literal("symbol"),
+      symbolId: z.string().min(1),
+      path: z.string().min(1),
+      fraction: z.number().min(0).max(1).nullable(),
+      state: z.string().min(1),
+      provenance: z.literal("runtime-observed"),
+    }),
+    z.strictObject({
+      kind: z.literal("file"),
+      path: z.string().min(1),
+      format: z.enum(["istanbul", "v8"]),
+      stale: z.boolean(),
+      fraction: z.number().min(0).max(1).nullable(),
+    }),
+  ]).nullable(),
+  evidencePath: z.array(
+    z.strictObject({
+      position: z.number().int().nonnegative(),
+      evidenceId: z.string().min(1),
+      evidence: EvidenceDetailSchema.nullable(),
+    }),
+  ),
+  linkedGaps: z.array(
+    z.strictObject({
+      code: z.string().min(1),
+      detail: z.string(),
+      count: z.number().int().nonnegative(),
+      filePath: z.string().min(1).optional(),
+    }),
+  ),
+});
+export type FindingDetailResponse = z.infer<
+  typeof FindingDetailResponseSchema
+>;
+
 export const SseEventSchema = z.strictObject({
   seq: z.number().int().positive(),
   runId: z.string().uuid(),

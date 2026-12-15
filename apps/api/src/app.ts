@@ -3,17 +3,36 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import {
   AnalysisCreateRequestSchema,
+  AnalysisListQuerySchema,
+  AnalysisListResponseSchema,
   AuthMeResponseSchema,
+  EvidenceDetailSchema,
+  FindingDetailResponseSchema,
+  FindingsPageSchema,
+  FindingsQuerySchema,
+  GraphProjectionResponseSchema,
+  GraphQuerySchema,
   HealthResponseSchema,
   ReadyResponseSchema,
   RepositoryListResponseSchema,
   RepositoryRegisterRequestSchema,
   RepositoryResponseSchema,
   RunSummaryResponseSchema,
+  type GraphEdge,
+  type GraphNode,
   type RunSummaryResponse,
   type TokenScope,
 } from "@changeimpact/core/api";
-import { stableStringify } from "@changeimpact/report";
+import {
+  parseChangeReport,
+  parseImpactReport,
+  renderImpactHtml,
+  renderMarkdownReport,
+  stableStringify,
+  stringifyImpactReport,
+  type ImpactReport,
+} from "@changeimpact/report";
+import { z } from "zod";
 import {
   discoverRepositoryLayout,
   resolveRepositoryIdentity,
@@ -33,6 +52,7 @@ import Fastify, {
   type FastifyRequest,
 } from "fastify";
 import { AnalysisService } from "./analysis-service.js";
+import { decodeCursor, encodeCursor } from "./cursor.js";
 import {
   FixedWindowRateLimiter,
   authenticate,
@@ -81,6 +101,262 @@ function toRunSummary(record: RunRecord): RunSummaryResponse {
 
 function sha256Hex(value: string): string {
   return createHash("sha256").update(value, "utf8").digest("hex");
+}
+
+type FindingDetailCoverage =
+  | {
+      kind: "symbol";
+      symbolId: string;
+      path: string;
+      fraction: number | null;
+      state: string;
+      provenance: "runtime-observed";
+    }
+  | {
+      kind: "file";
+      path: string;
+      format: "istanbul" | "v8";
+      stale: boolean;
+      fraction: number | null;
+    };
+
+function assessmentsOf(assessment: {
+  id: string;
+  score: number;
+  band: "low" | "medium" | "high" | "critical";
+  modelVersion: string;
+  mode: "full" | "reduced";
+  factors: Array<{
+    id: string;
+    rawValue: number;
+    normalized: number;
+    weight: number;
+    contribution: number;
+    evidenceIds: string[];
+  }>;
+}) {
+  return {
+    id: assessment.id,
+    score: assessment.score,
+    band: assessment.band,
+    modelVersion: assessment.modelVersion,
+    mode: assessment.mode,
+    factors: assessment.factors.map((factor) => ({
+      id: factor.id,
+      rawValue: factor.rawValue,
+      normalized: factor.normalized,
+      weight: factor.weight,
+      contribution: factor.contribution,
+      evidenceIds: [...factor.evidenceIds],
+    })),
+  };
+}
+
+function truncateLabel(value: string): string {
+  return [...value].slice(0, 512).join("");
+}
+
+function seedOrTargetLabel(id: string): string {
+  if (id.startsWith("symbol:")) {
+    const rest = id.slice("symbol:".length);
+    const at = rest.indexOf("@");
+    return truncateLabel(at > 0 ? rest.slice(0, at) : rest);
+  }
+  if (id.startsWith("file:")) return truncateLabel(id.slice("file:".length));
+  return truncateLabel(id);
+}
+
+/**
+ * Bounded finding/evidence projection (ADR-033 R-G): BFS over the
+ * report-backed bipartite graph (findings, evidence rows, files, seeds,
+ * targets) with deterministic neighbour order and inclusion-time caps.
+ */
+function projectGraph(
+  impact: ImpactReport,
+  requestedRootId: string,
+  depth: number,
+  nodeLimit: number,
+  edgeLimit: number,
+): {
+  rootId: string;
+  truncated: boolean;
+  omittedNodes: number;
+  omittedEdges: number;
+  nodes: GraphNode[];
+  edges: GraphEdge[];
+} | null {
+  const nodes = new Map<string, GraphNode>();
+  const adjacency = new Map<string, { neighbor: string; edge: GraphEdge }[]>();
+  const edgeKeys = new Set<string>();
+  const evidenceById = new Map(impact.evidence.map((row) => [row.id, row]));
+  const assessments = new Map<string, { score: number; band: string }>();
+  if (impact.schemaVersion === "1.1") {
+    for (const assessment of impact.riskAssessments) {
+      assessments.set(assessment.findingId, {
+        score: assessment.score,
+        band: assessment.band,
+      });
+    }
+  }
+  const addNode = (node: GraphNode): void => {
+    if (!nodes.has(node.id)) nodes.set(node.id, node);
+  };
+  const addEdge = (edge: GraphEdge): void => {
+    const key = `${edge.from}\u0000${edge.to}\u0000${edge.kind}`;
+    if (edgeKeys.has(key)) return;
+    edgeKeys.add(key);
+    for (const [from, neighbor] of [
+      [edge.from, edge.to],
+      [edge.to, edge.from],
+    ] as const) {
+      const list = adjacency.get(from) ?? [];
+      list.push({ neighbor, edge });
+      adjacency.set(from, list);
+    }
+  };
+
+  const sortedFindings = [...impact.findings].sort((a, b) =>
+    a.id.localeCompare(b.id),
+  );
+  for (const finding of sortedFindings) {
+    const risk = assessments.get(finding.id);
+    const findingNodeId = `finding:${finding.id}`;
+    addNode({
+      id: findingNodeId,
+      kind: "finding",
+      label: truncateLabel(finding.targetPath),
+      data: {
+        findingId: finding.id,
+        targetId: finding.targetId,
+        classification: finding.classification,
+        certainty: finding.certainty,
+        confidence: finding.confidence,
+        riskScore: risk?.score ?? null,
+        riskBand: risk?.band ?? null,
+      },
+    });
+    const seedNodeId = `seed:${finding.seedId}`;
+    addNode({
+      id: seedNodeId,
+      kind: "seed",
+      label: seedOrTargetLabel(finding.seedId),
+      data: { seedId: finding.seedId },
+    });
+    addEdge({
+      id: `${findingNodeId}->${seedNodeId}#seed`,
+      from: findingNodeId,
+      to: seedNodeId,
+      kind: "seed",
+    });
+    const targetNodeId = `target:${finding.targetId}`;
+    addNode({
+      id: targetNodeId,
+      kind: "target",
+      label: seedOrTargetLabel(finding.targetId),
+      data: { targetId: finding.targetId, targetPath: finding.targetPath },
+    });
+    addEdge({
+      id: `${findingNodeId}->${targetNodeId}#target`,
+      from: findingNodeId,
+      to: targetNodeId,
+      kind: "target",
+    });
+    for (const ref of finding.evidenceRefs) {
+      const row = evidenceById.get(ref);
+      const evidenceNodeId = `evidence:${ref}`;
+      addNode({
+        id: evidenceNodeId,
+        kind: "evidence",
+        label: truncateLabel(row?.filePath ?? ref),
+        data: {
+          evidenceId: ref,
+          ...(row !== undefined
+            ? {
+                evidenceKind: row.kind,
+                certainty: row.certainty,
+                confidence: row.confidence,
+                missing: false,
+              }
+            : { missing: true }),
+        },
+      });
+      addEdge({
+        id: `${findingNodeId}->${evidenceNodeId}#evidence-ref`,
+        from: findingNodeId,
+        to: evidenceNodeId,
+        kind: "evidence-ref",
+        ...(row !== undefined
+          ? { certainty: row.certainty, confidence: row.confidence }
+          : {}),
+      });
+      if (row !== undefined) {
+        const fileNodeId = `file:${row.filePath}`;
+        addNode({
+          id: fileNodeId,
+          kind: "file",
+          label: truncateLabel(row.filePath),
+          data: { path: row.filePath },
+        });
+        addEdge({
+          id: `${evidenceNodeId}->${fileNodeId}#evidence-file`,
+          from: evidenceNodeId,
+          to: fileNodeId,
+          kind: "evidence-file",
+          certainty: row.certainty,
+          confidence: row.confidence,
+        });
+      }
+    }
+  }
+
+  let rootId: string | undefined;
+  if (sortedFindings.some((finding) => finding.id === requestedRootId)) {
+    rootId = `finding:${requestedRootId}`;
+  } else if (
+    sortedFindings.some((finding) => finding.targetId === requestedRootId)
+  ) {
+    rootId = `target:${requestedRootId}`;
+  } else if (nodes.has(`file:${requestedRootId}`)) {
+    rootId = `file:${requestedRootId}`;
+  }
+  if (rootId === undefined) return null;
+
+  const included = new Set<string>([rootId]);
+  const queue: { id: string; depth: number }[] = [{ id: rootId, depth: 0 }];
+  let omittedNodes = 0;
+  for (let head = 0; head < queue.length; head += 1) {
+    const current = queue[head];
+    if (current === undefined || current.depth >= depth) continue;
+    for (const { neighbor } of adjacency.get(current.id) ?? []) {
+      if (included.has(neighbor)) continue;
+      if (included.size >= nodeLimit) {
+        omittedNodes += 1;
+        continue;
+      }
+      included.add(neighbor);
+      queue.push({ id: neighbor, depth: current.depth + 1 });
+    }
+  }
+  const normalized: GraphEdge[] = [];
+  const seenEdges = new Set<string>();
+  for (const nodeId of included) {
+    for (const { edge } of adjacency.get(nodeId) ?? []) {
+      if (!included.has(edge.from) || !included.has(edge.to)) continue;
+      if (seenEdges.has(edge.id)) continue;
+      seenEdges.add(edge.id);
+      normalized.push(edge);
+    }
+  }
+  const truncatedEdges = normalized.slice(0, edgeLimit);
+  const omittedEdges = normalized.length - truncatedEdges.length;
+  return {
+    rootId,
+    truncated: omittedNodes > 0 || omittedEdges > 0,
+    omittedNodes,
+    omittedEdges,
+    nodes: [...included].map((id) => nodes.get(id) as GraphNode),
+    edges: truncatedEdges,
+  };
 }
 
 function defaultAudit(event: Record<string, unknown>): void {
@@ -739,6 +1015,573 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
         writeEvent(event);
         if (closed) return;
       }
+    },
+  );
+
+  // --- P6-3 query API (runs, findings, evidence, reports, graph) ---
+
+  const loadCompletedImpact = async (
+    request: FastifyRequest,
+    reply: FastifyReply,
+  ): Promise<{ record: RunRecord; impact: ImpactReport } | null> => {
+    const record = await loadRunOr404(request, reply);
+    if (record === null) return null;
+    if (record.status !== "completed") {
+      sendProblem(
+        reply,
+        409,
+        "conflict",
+        "Conflict",
+        "Run has not completed.",
+      );
+      return null;
+    }
+    const text = await store.loadReportText(record.id, "impact");
+    if (text === null) {
+      sendProblem(
+        reply,
+        409,
+        "conflict",
+        "Conflict",
+        "Run report is unavailable.",
+      );
+      return null;
+    }
+    try {
+      return {
+        record,
+        impact: parseImpactReport(JSON.parse(text) as unknown),
+      };
+    } catch {
+      audit({ event: "store.error", code: "corrupt-report", runId: record.id });
+      sendProblem(
+        reply,
+        500,
+        "internal",
+        "Internal Server Error",
+        "Stored report is invalid.",
+      );
+      return null;
+    }
+  };
+
+  const RunsCursorSchema = z.strictObject({
+    v: z.literal(1),
+    filtersHash: z.string().regex(/^[a-f0-9]{64}$/u),
+    lastCreatedAt: z.string().min(1),
+    lastRunId: z.string().min(1),
+  });
+  const FindingsCursorSchema = z.strictObject({
+    v: z.literal(1),
+    runId: z.string().min(1),
+    filtersHash: z.string().regex(/^[a-f0-9]{64}$/u),
+    lastScore: z.number().nullable(),
+    lastFindingId: z.string().min(1),
+  });
+
+  app.get(
+    "/v1/analyses",
+    { preHandler: authGuard("report:read") },
+    async (request, reply) => {
+      const principal = request.principal;
+      if (principal === undefined) {
+        unauthorized(reply);
+        return;
+      }
+      const parsed = AnalysisListQuerySchema.safeParse(request.query);
+      if (!parsed.success) {
+        validationFailed(
+          reply,
+          "Analysis list query is invalid.",
+          parsed.error.issues.map((issue) => ({
+            path: issue.path.join("."),
+            message: issue.message,
+          })),
+        );
+        return;
+      }
+      const query = parsed.data;
+      const filtersHash = sha256Hex(
+        stableStringify({
+          repositoryId: query.repositoryId ?? null,
+          status: query.status ?? null,
+        }),
+      );
+      const key = await store.cursorKey();
+      let cursor: z.infer<typeof RunsCursorSchema> | null = null;
+      if (query.cursor !== undefined) {
+        cursor = decodeCursor(query.cursor, key, RunsCursorSchema);
+        if (cursor === null || cursor.filtersHash !== filtersHash) {
+          validationFailed(reply, "Cursor is invalid or does not match this query.");
+          return;
+        }
+      }
+      const entries = (await store.listRunIndex(principal.workspaceId)).filter(
+        (entry) =>
+          (query.repositoryId === undefined ||
+            entry.apiRepositoryId === query.repositoryId) &&
+          (query.status === undefined || entry.status === query.status),
+      );
+      let startIndex = 0;
+      if (cursor !== null) {
+        const found = entries.findIndex(
+          (entry) =>
+            entry.createdAt === cursor?.lastCreatedAt &&
+            entry.runId === cursor.lastRunId,
+        );
+        if (found < 0) {
+          validationFailed(reply, "Cursor is stale for this query.");
+          return;
+        }
+        startIndex = found + 1;
+      }
+      const limit = query.limit ?? 50;
+      const runs: RunSummaryResponse[] = [];
+      let corruptRunCount = 0;
+      let lastEntry: (typeof entries)[number] | undefined;
+      let index = startIndex;
+      while (runs.length < limit && index < entries.length) {
+        const entry = entries[index];
+        index += 1;
+        if (entry === undefined) continue;
+        try {
+          const record = await store.getRun(principal.workspaceId, entry.runId);
+          if (record === null) {
+            corruptRunCount += 1;
+            continue;
+          }
+          runs.push(toRunSummary(record));
+          lastEntry = entry;
+        } catch {
+          corruptRunCount += 1;
+        }
+      }
+      const nextCursor =
+        index < entries.length && lastEntry !== undefined
+          ? encodeCursor(
+              {
+                v: 1,
+                filtersHash,
+                lastCreatedAt: lastEntry.createdAt,
+                lastRunId: lastEntry.runId,
+              },
+              key,
+            )
+          : null;
+      return reply.send(
+        AnalysisListResponseSchema.parse({
+          runs,
+          nextCursor,
+          corruptRunCount,
+        }),
+      );
+    },
+  );
+
+  app.get(
+    "/v1/analyses/:runId/findings",
+    { preHandler: authGuard("report:read") },
+    async (request, reply) => {
+      const loaded = await loadCompletedImpact(request, reply);
+      if (loaded === null) return;
+      const { record, impact } = loaded;
+      const parsed = FindingsQuerySchema.safeParse(request.query);
+      if (!parsed.success) {
+        validationFailed(
+          reply,
+          "Findings query is invalid.",
+          parsed.error.issues.map((issue) => ({
+            path: issue.path.join("."),
+            message: issue.message,
+          })),
+        );
+        return;
+      }
+      const query = parsed.data;
+      const band = query.band ?? query.severity;
+      if (
+        query.band !== undefined &&
+        query.severity !== undefined &&
+        query.band !== query.severity
+      ) {
+        validationFailed(reply, "Conflicting band and severity filters.");
+        return;
+      }
+      const classification = query.classification ?? query.kind;
+      if (
+        query.classification !== undefined &&
+        query.kind !== undefined &&
+        query.classification !== query.kind
+      ) {
+        validationFailed(
+          reply,
+          "Conflicting classification and kind filters.",
+        );
+        return;
+      }
+      const classifications = new Set([
+        "direct",
+        "transitive",
+        "public-surface",
+        "test-only",
+        "unknown",
+      ]);
+      if (classification !== undefined && !classifications.has(classification)) {
+        validationFailed(reply, "Unknown classification filter.");
+        return;
+      }
+      const assessments = new Map<string, { score: number; band: string }>();
+      if (impact.schemaVersion === "1.1") {
+        for (const assessment of impact.riskAssessments) {
+          assessments.set(assessment.findingId, {
+            score: assessment.score,
+            band: assessment.band,
+          });
+        }
+      }
+      const minConfidence = query.minConfidence ?? 0;
+      const items = impact.findings
+        .map((finding) => {
+          const risk = assessments.get(finding.id);
+          return {
+            id: finding.id,
+            targetType: finding.targetType,
+            targetId: finding.targetId,
+            targetPath: finding.targetPath,
+            classification: finding.classification,
+            depth: finding.depth,
+            certainty: finding.certainty,
+            confidence: finding.confidence,
+            seedId: finding.seedId,
+            evidenceRefs: [...finding.evidenceRefs],
+            riskScore: risk?.score ?? null,
+            riskBand:
+              (risk?.band as "low" | "medium" | "high" | "critical" | undefined) ??
+              null,
+          };
+        })
+        .filter(
+          (item) =>
+            (band === undefined || item.riskBand === band) &&
+            (classification === undefined ||
+              item.classification === classification) &&
+            (query.certainty === undefined ||
+              item.certainty === query.certainty) &&
+            item.confidence >= minConfidence,
+        )
+        .sort((a, b) => {
+          const scoreA = a.riskScore ?? -1;
+          const scoreB = b.riskScore ?? -1;
+          if (scoreB !== scoreA) return scoreB - scoreA;
+          return a.id.localeCompare(b.id);
+        });
+      const filtersHash = sha256Hex(
+        stableStringify({
+          band: band ?? null,
+          classification: classification ?? null,
+          certainty: query.certainty ?? null,
+          minConfidence,
+        }),
+      );
+      const key = await store.cursorKey();
+      let startIndex = 0;
+      if (query.cursor !== undefined) {
+        const cursor = decodeCursor(query.cursor, key, FindingsCursorSchema);
+        if (
+          cursor === null ||
+          cursor.runId !== record.id ||
+          cursor.filtersHash !== filtersHash
+        ) {
+          validationFailed(
+            reply,
+            "Cursor is invalid or does not match this query.",
+          );
+          return;
+        }
+        const lastScore = cursor.lastScore ?? -1;
+        startIndex = items.findIndex((item) => {
+          const score = item.riskScore ?? -1;
+          return (
+            score < lastScore ||
+            (score === lastScore && item.id > cursor.lastFindingId)
+          );
+        });
+        if (startIndex < 0) startIndex = items.length;
+      }
+      const limit = query.limit ?? 50;
+      const page = items.slice(startIndex, startIndex + limit);
+      const last = page[page.length - 1];
+      const nextCursor =
+        startIndex + page.length < items.length && last !== undefined
+          ? encodeCursor(
+              {
+                v: 1,
+                runId: record.id,
+                filtersHash,
+                lastScore: last.riskScore,
+                lastFindingId: last.id,
+              },
+              key,
+            )
+          : null;
+      return reply.send(
+        FindingsPageSchema.parse({
+          findings: page,
+          nextCursor,
+          total: items.length,
+        }),
+      );
+    },
+  );
+
+  app.get(
+    "/v1/analyses/:runId/findings/:findingId",
+    { preHandler: authGuard("report:read") },
+    async (request, reply) => {
+      const loaded = await loadCompletedImpact(request, reply);
+      if (loaded === null) return;
+      const { impact } = loaded;
+      const findingId = (request.params as { findingId: string }).findingId;
+      const finding = impact.findings.find((entry) => entry.id === findingId);
+      if (finding === undefined) {
+        sendProblem(reply, 404, "not_found", "Not Found", "Resource not found.");
+        return;
+      }
+      const v11 = impact.schemaVersion === "1.1" ? impact : undefined;
+      const assessment =
+        v11?.riskAssessments.find((entry) => entry.findingId === finding.id) ??
+        null;
+      const risk = assessment === null ? null : assessmentsOf(assessment);
+      let coverageObservation: FindingDetailCoverage | null = null;
+      if (v11 !== undefined && v11.coverage.status !== "not-provided") {
+        if (finding.targetType === "symbol") {
+          const observation = v11.coverage.symbols.find(
+            (entry) => entry.symbolId === finding.targetId,
+          );
+          if (observation !== undefined) {
+            coverageObservation = {
+              kind: "symbol",
+              symbolId: observation.symbolId,
+              path: observation.path,
+              fraction: observation.fraction,
+              state: observation.state,
+              provenance: observation.provenance,
+            };
+          }
+        } else {
+          const observation = v11.coverage.files.find(
+            (entry) => entry.path === finding.targetPath,
+          );
+          if (observation !== undefined) {
+            coverageObservation = {
+              kind: "file",
+              path: observation.path,
+              format: observation.format,
+              stale: observation.stale,
+              fraction: observation.fraction,
+            };
+          }
+        }
+      }
+      const evidenceById = new Map(impact.evidence.map((row) => [row.id, row]));
+      return reply.send(
+        FindingDetailResponseSchema.parse({
+          finding: {
+            id: finding.id,
+            targetType: finding.targetType,
+            targetId: finding.targetId,
+            targetPath: finding.targetPath,
+            classification: finding.classification,
+            depth: finding.depth,
+            certainty: finding.certainty,
+            confidence: finding.confidence,
+            seedId: finding.seedId,
+            evidenceRefs: [...finding.evidenceRefs],
+            riskScore: assessment?.score ?? null,
+            riskBand: assessment?.band ?? null,
+          },
+          riskAssessment: risk,
+          recommendations: (v11?.recommendations ?? [])
+            .filter((entry) => entry.findingId === finding.id)
+            .map((entry) => ({
+              id: entry.id,
+              testPath: entry.testPath,
+              tier: entry.tier,
+              certainty: entry.certainty,
+              confidence: entry.confidence,
+              basis: entry.basis,
+            })),
+          testGaps: (v11?.testGaps ?? [])
+            .filter((entry) => entry.findingId === finding.id)
+            .map((entry) => ({
+              id: entry.id,
+              reason: entry.reason,
+              coverageState: entry.coverageState,
+            })),
+          coverageObservation,
+          evidencePath: finding.evidenceRefs.map((evidenceId, position) => ({
+            position,
+            evidenceId,
+            evidence: evidenceById.get(evidenceId) ?? null,
+          })),
+          linkedGaps: impact.gaps
+            .filter((gap) => gap.filePath === finding.targetPath)
+            .map((gap) => ({
+              code: gap.code,
+              detail: gap.detail,
+              count: gap.count,
+              ...(gap.filePath !== undefined
+                ? { filePath: gap.filePath }
+                : {}),
+            })),
+        }),
+      );
+    },
+  );
+
+  app.get(
+    "/v1/analyses/:runId/evidence/:evidenceId",
+    { preHandler: authGuard("report:read") },
+    async (request, reply) => {
+      const loaded = await loadCompletedImpact(request, reply);
+      if (loaded === null) return;
+      const evidenceId = (request.params as { evidenceId: string }).evidenceId;
+      const row = loaded.impact.evidence.find((entry) => entry.id === evidenceId);
+      if (row === undefined) {
+        sendProblem(reply, 404, "not_found", "Not Found", "Resource not found.");
+        return;
+      }
+      return reply.send(EvidenceDetailSchema.parse(row));
+    },
+  );
+
+  app.get(
+    "/v1/analyses/:runId/report",
+    { preHandler: authGuard("report:read") },
+    async (request, reply) => {
+      const formatRaw = (request.query as { format?: unknown }).format;
+      const format =
+        formatRaw === undefined ? "json" : formatRaw;
+      if (format !== "json" && format !== "md" && format !== "html") {
+        validationFailed(reply, "Unsupported report format.");
+        return;
+      }
+      const loaded = await loadCompletedImpact(request, reply);
+      if (loaded === null) return;
+      const { record, impact } = loaded;
+      if (format === "json") {
+        reply.header("content-type", "application/json");
+        reply.header(
+          "content-disposition",
+          `inline; filename="impact-${record.id}.json"`,
+        );
+        return reply.send(stringifyImpactReport(impact));
+      }
+      if (format === "html") {
+        reply.header("content-type", "text/html; charset=utf-8");
+        reply.header(
+          "content-disposition",
+          `inline; filename="impact-${record.id}.html"`,
+        );
+        return reply.send(renderImpactHtml(impact));
+      }
+      if (impact.schemaVersion !== "1.1") {
+        sendProblem(
+          reply,
+          406,
+          "validation_failed",
+          "Not Acceptable",
+          "Markdown reports require impact-report 1.1.",
+        );
+        return;
+      }
+      const changeText = await store.loadReportText(record.id, "change");
+      if (changeText === null) {
+        sendProblem(
+          reply,
+          409,
+          "conflict",
+          "Conflict",
+          "Run report is unavailable.",
+        );
+        return;
+      }
+      try {
+        const changeReport = parseChangeReport(
+          JSON.parse(changeText) as unknown,
+        );
+        const rendered = renderMarkdownReport({
+          changeReport,
+          impactReport: impact,
+        });
+        reply.header("content-type", "text/markdown; charset=utf-8");
+        reply.header(
+          "content-disposition",
+          `inline; filename="impact-${record.id}.md"`,
+        );
+        return reply.send(rendered);
+      } catch {
+        audit({ event: "store.error", code: "corrupt-report", runId: record.id });
+        sendProblem(
+          reply,
+          500,
+          "internal",
+          "Internal Server Error",
+          "Stored report is invalid.",
+        );
+        return;
+      }
+    },
+  );
+
+  app.get(
+    "/v1/analyses/:runId/graph",
+    { preHandler: authGuard("report:read") },
+    async (request, reply) => {
+      const loaded = await loadCompletedImpact(request, reply);
+      if (loaded === null) return;
+      const { record, impact } = loaded;
+      const parsedQuery = GraphQuerySchema.safeParse(request.query);
+      if (!parsedQuery.success) {
+        validationFailed(
+          reply,
+          "Graph query is invalid.",
+          parsedQuery.error.issues.map((issue) => ({
+            path: issue.path.join("."),
+            message: issue.message,
+          })),
+        );
+        return;
+      }
+      const query = parsedQuery.data;
+      const depth = query.depth ?? 2;
+      const nodeLimit = query.nodeLimit ?? 200;
+      const edgeLimit = query.edgeLimit ?? 400;
+      const projection = projectGraph(impact, query.rootId, depth, nodeLimit, edgeLimit);
+      if (projection === null) {
+        sendProblem(
+          reply,
+          404,
+          "not_found",
+          "Not Found",
+          "Graph root not found in this run.",
+        );
+        return;
+      }
+      return reply.send(
+        GraphProjectionResponseSchema.parse({
+          kind: "finding-evidence-projection",
+          runId: record.id,
+          rootId: projection.rootId,
+          requestedRootId: query.rootId,
+          depth,
+          truncated: projection.truncated,
+          omittedNodes: projection.omittedNodes,
+          omittedEdges: projection.omittedEdges,
+          nodes: projection.nodes,
+          edges: projection.edges,
+        }),
+      );
     },
   );
 
