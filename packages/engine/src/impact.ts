@@ -354,11 +354,6 @@ export function traverseImpact(
   };
 
   const truncatedReasons = new Set<string>();
-  // Phase 7 (ADR-034 R-C): scope-excluded manifests are partial by
-  // construction (include/exclude dropped would-be-scanned entries).
-  if (artifacts.gaps.some((gap) => gap.code === "scope-excluded")) {
-    truncatedReasons.add("scope-excluded");
-  }
 
   const scored = runPass(
     seeds,

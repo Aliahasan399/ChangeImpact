@@ -28,6 +28,7 @@ class GapCollector {
   readonly #gaps: AnalysisGap[] = [];
   readonly #max: number;
   #dropped = 0;
+  #scopeExcluded = 0;
 
   constructor(max: number) {
     this.#max = max;
@@ -50,12 +51,29 @@ class GapCollector {
     }
   }
 
+  /**
+   * ADR-034 review fix: the scope-excluded row bypasses the cap (like
+   * gap-limit) so reduced scope can never be silently folded away —
+   * partial propagation and fail-closed gates depend on it.
+   */
+  addScopeExcluded(count: number): void {
+    this.#scopeExcluded += count;
+  }
+
   finish(): AnalysisGap[] {
     if (this.#dropped > 0) {
       this.#gaps.push({
         code: "gap-limit",
         detail: "Additional gaps were omitted after the gap limit was reached.",
         count: this.#dropped,
+      });
+    }
+    if (this.#scopeExcluded > 0) {
+      this.#gaps.push({
+        code: "scope-excluded",
+        detail:
+          "Files or directories were dropped by include/exclude scope patterns; analysis scope is reduced.",
+        count: this.#scopeExcluded,
       });
     }
     return this.#gaps;
@@ -440,12 +458,7 @@ export async function scanRepository(
   await walk(root, 0);
 
   if (scopeExcluded > 0) {
-    gaps.add(
-      "scope-excluded",
-      "Files or directories were dropped by include/exclude scope patterns; analysis scope is reduced.",
-      undefined,
-      scopeExcluded,
-    );
+    gaps.addScopeExcluded(scopeExcluded);
   }
   return finishManifest(root, files, unsupported, gaps);
 }
@@ -790,12 +803,7 @@ export function scanVirtualFiles(
   }
 
   if (scopeExcluded > 0) {
-    gaps.add(
-      "scope-excluded",
-      "Files or directories were dropped by include/exclude scope patterns; analysis scope is reduced.",
-      undefined,
-      scopeExcluded,
-    );
+    gaps.addScopeExcluded(scopeExcluded);
   }
   return finishManifest("/", files, unsupported, gaps);
 }

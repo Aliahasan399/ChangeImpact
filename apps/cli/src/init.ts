@@ -102,10 +102,23 @@ export async function executeInit(
 ): Promise<InitResult> {
   const print = options.print ?? ((text: string) => process.stdout.write(text));
   const dir = path.resolve(targetDir);
-  await fs.mkdir(dir, { recursive: true });
+
+  // Preflight everything (ref shape, existence) before any write, so a
+  // refusal never leaves a partial result behind.
+  const ref = options.githubActionsRef ?? DEFAULT_WORKFLOW_REF;
+  if (options.githubActions === true && !/^[0-9a-f]{40}$/iu.test(ref)) {
+    throw new ChangeImpactError(
+      "E_USAGE",
+      "The GitHub Actions ref pin must be a full 40-character commit SHA.",
+    );
+  }
+  // Self-check the starter against the strict schema before writing.
+  CliConfigSchema.parse(STARTER_CONFIG);
 
   const jsonConfig = path.join(dir, "changeimpact.config.json");
   const tsConfig = path.join(dir, "changeimpact.config.ts");
+  const workflowDir = path.join(dir, ".github", "workflows");
+  const workflowPath = path.join(workflowDir, "changeimpact.yml");
   const anyExisting = (await exists(jsonConfig)) || (await exists(tsConfig));
   if (anyExisting && options.force !== true) {
     throw new ChangeImpactError(
@@ -113,10 +126,18 @@ export async function executeInit(
       "A changeimpact configuration file already exists. Use --force to overwrite it.",
     );
   }
+  if (
+    options.githubActions === true &&
+    (await exists(workflowPath)) &&
+    options.force !== true
+  ) {
+    throw new ChangeImpactError(
+      "E_USAGE",
+      "A GitHub Actions workflow already exists at .github/workflows/changeimpact.yml. Use --force to overwrite it.",
+    );
+  }
 
-  // Self-check the starter against the strict schema before writing.
-  CliConfigSchema.parse(STARTER_CONFIG);
-
+  await fs.mkdir(dir, { recursive: true });
   const created: string[] = [];
   if (options.ts === true) {
     const content = `// ChangeImpact configuration (statically parsed, never executed).
@@ -130,6 +151,12 @@ export const config = {
 `;
     await fs.writeFile(tsConfig, content, "utf8");
     created.push("changeimpact.config.ts");
+    // Discovery prefers JSON: remove a stale JSON starter under --force
+    // so the new TS config is the effective one.
+    if (await exists(jsonConfig)) {
+      await fs.rm(jsonConfig, { force: true });
+      created.push("(removed changeimpact.config.json)");
+    }
   } else {
     await fs.writeFile(
       jsonConfig,
@@ -140,14 +167,6 @@ export const config = {
   }
 
   if (options.githubActions === true) {
-    const workflowDir = path.join(dir, ".github", "workflows");
-    const workflowPath = path.join(workflowDir, "changeimpact.yml");
-    if ((await exists(workflowPath)) && options.force !== true) {
-      throw new ChangeImpactError(
-        "E_USAGE",
-        "A GitHub Actions workflow already exists at .github/workflows/changeimpact.yml. Use --force to overwrite it.",
-      );
-    }
     await fs.mkdir(workflowDir, { recursive: true });
     await fs.writeFile(
       workflowPath,

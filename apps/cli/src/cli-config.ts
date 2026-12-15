@@ -24,6 +24,10 @@ const patternSchema = z
   .refine(
     (value) => !value.startsWith("/") && !/^[A-Za-z]:/u.test(value),
     "patterns must be repository-relative",
+  )
+  .refine(
+    (value) => !value.split("/").includes(".."),
+    "patterns must not contain .. segments",
   );
 
 const positiveInt = (max: number) => z.number().int().min(1).max(max);
@@ -147,6 +151,11 @@ function evalLiteral(
         );
       }
       const key = literalName(prop.name);
+      if (key === "__proto__" || key === "constructor" || key === "prototype") {
+        throw configUnsupported(
+          `Configuration key "${key}" is not supported in TypeScript configuration.`,
+        );
+      }
       if (seen.has(key)) {
         throw configUnsupported(
           `Duplicate configuration key "${key}" in TypeScript configuration.`,
@@ -201,6 +210,19 @@ function evalLiteral(
 
 /** Extract the exported config object literal without executing the file. */
 export function extractStaticTsConfig(sourceText: string): unknown {
+  try {
+    return extractStaticTsConfigInner(sourceText);
+  } catch (error) {
+    if (error instanceof RangeError) {
+      throw configUnsupported(
+        "TypeScript configuration is too deeply nested or too large to parse safely.",
+      );
+    }
+    throw error;
+  }
+}
+
+function extractStaticTsConfigInner(sourceText: string): unknown {
   const budget = { count: 0 };
   const sourceFile = ts.createSourceFile(
     "changeimpact.config.ts",
@@ -221,6 +243,16 @@ export function extractStaticTsConfig(sourceText: string): unknown {
   let exportCount = 0;
   for (const statement of sourceFile.statements) {
     if (ts.isVariableStatement(statement)) {
+      const isConst =
+        (statement.declarationList.flags & ts.NodeFlags.Const) !== 0;
+      const isDeclare = statement.modifiers?.some(
+        (m) => m.kind === ts.SyntaxKind.DeclareKeyword,
+      );
+      if (!isConst || isDeclare) {
+        throw configUnsupported(
+          "Only const declarations are supported in TypeScript configuration.",
+        );
+      }
       for (const decl of statement.declarationList.declarations) {
         if (!ts.isIdentifier(decl.name) || decl.initializer === undefined) {
           throw configUnsupported(

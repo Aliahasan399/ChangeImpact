@@ -75,12 +75,14 @@ changeimpact init --github-actions  # also writes .github/workflows/changeimpact
 
 `--include` and `--exclude` accept repeatable, comma-separated,
 repository-relative POSIX picomatch patterns (`*`, `**`, `?`, character
-classes; negation `!` patterns are rejected). They apply after
-built-in ignores and `.gitignore`/`.changeimpactignore`. Exclusions
-can only shrink scope: patterns are validated (no absolute paths, no
-`..`) and every file dropped by scope patterns is counted into a
-`scope-excluded` gap; affected analyses are marked **partial** — an
-incomplete graph is never presented as complete.
+classes; negation `!` patterns and `..` segments are rejected, as are
+absolute paths). Comma-containing brace globs must be passed as
+separate repeated flags. They apply after built-in ignores and
+`.gitignore`/`.changeimpactignore`. Dropped entries are counted into
+a `scope-excluded` gap (filesystem scans count an excluded directory
+once; virtual scans count per file; base+head snapshot drops both
+count); affected analyses are marked **partial** — an incomplete
+graph is never presented as complete.
 
 ## Changed-only
 

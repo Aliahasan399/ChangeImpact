@@ -92,7 +92,7 @@ export function formatImpactSummary(
   const lines = [
     "ChangeImpact — impact analysis",
     `Base: ${scan.baseOid ?? "(none)"}  Head: ${scan.headOid ?? "(none)"}  Comparison: ${scan.comparison}`,
-    `Findings: ${scan.findingCount} (${[...byClassification.entries()]
+    `Findings: ${projection !== undefined ? `${shownFindings.length} of ${scan.findingCount} shown` : scan.findingCount} (${[...byClassification.entries()]
       .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
       .map(([name, count]) => `${name}=${count}`)
       .join(" ")})`,

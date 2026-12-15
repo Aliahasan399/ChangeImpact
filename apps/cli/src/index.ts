@@ -484,7 +484,8 @@ export async function executeAnalyze(
       process.stderr.write(
         "Incomplete analysis: --fail-on cannot pass on partial or unassessed results.\n",
       );
-    } else if (met.length > 0) {
+    }
+    if (met.length > 0) {
       exitCode = 1;
       process.stderr.write(
         `Risk threshold met: --fail-on ${mergedOptions.failOn} (${met.length} finding(s) at or above ${mergedOptions.failOn}).\n`,
@@ -1431,15 +1432,20 @@ export async function main(
       enabled = true;
     }
     if (!enabled) {
-      try {
-        const firstArg = (actionCommand.args as unknown[])[0];
-        const file = await discoverCliConfig(
-          typeof firstArg === "string" ? firstArg : ".",
-          opts.config,
-        );
-        enabled = file?.noNetwork === true;
-      } catch {
-        // Config errors surface from the command execution itself.
+      // A8 command matrix: only scan/changes/analyze load config.
+      // explain/server/ai/init never discover config for the guard.
+      const leaf = actionCommand.name();
+      if (leaf === "scan" || leaf === "changes" || leaf === "analyze") {
+        try {
+          const firstArg = (actionCommand.args as unknown[])[0];
+          const file = await discoverCliConfig(
+            typeof firstArg === "string" ? firstArg : ".",
+            opts.config,
+          );
+          enabled = file?.noNetwork === true;
+        } catch {
+          // Config errors surface from the command execution itself.
+        }
       }
     }
     if (enabled) {

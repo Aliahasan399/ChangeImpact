@@ -60,6 +60,22 @@ describe("include/exclude scope (ADR-034 R-C)", () => {
     expect(gap?.count).toBeGreaterThanOrEqual(1);
   });
 
+  it("keeps the scope-excluded gap even at maxGaps=1 (priority slot)", async () => {
+    const dir = tempDir("changeimpact-p7-cap-");
+    mkdirSync(path.join(dir, "src"), { recursive: true });
+    writeFileSync(path.join(dir, "src/a.ts"), "export const a = 1;\n");
+    writeFileSync(path.join(dir, "src/b.ts"), "export const b = 2;\n");
+    writeFileSync(
+      path.join(dir, "src/bin.ts"),
+      Buffer.concat([Buffer.from([0]), Buffer.from("x")]),
+    );
+    const manifest = await scanRepository(dir, {
+      maxGaps: 1,
+      exclude: ["src/b.ts"],
+    });
+    expect(manifest.gaps.some((g) => g.code === "scope-excluded")).toBe(true);
+  });
+
   it("executeScan honors --exclude from config resolution", async () => {
     const dir = tempDir("changeimpact-p7-scan2-");
     mkdirSync(path.join(dir, "src"), { recursive: true });

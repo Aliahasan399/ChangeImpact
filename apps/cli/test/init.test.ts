@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -76,6 +76,43 @@ describe("changeimpact init", () => {
     expect(rendered).toContain("pull_request");
     expect(rendered).not.toContain("pull_request_target");
     expect(rendered).toContain("b".repeat(40));
+  });
+
+  it("preflights workflow conflicts and ref shape before writing anything", async () => {
+    const dir = tempDir();
+    mkdirSync(path.join(dir, ".github/workflows"), { recursive: true });
+    writeFileSync(
+      path.join(dir, ".github/workflows/changeimpact.yml"),
+      "name: keep-me\n",
+    );
+    await expect(
+      executeInit(dir, { githubActions: true, print: () => undefined }),
+    ).rejects.toMatchObject({ code: "E_USAGE" });
+    expect(existsSync(path.join(dir, "changeimpact.config.json"))).toBe(false);
+
+    const dir2 = tempDir();
+    await expect(
+      executeInit(dir2, {
+        githubActions: true,
+        githubActionsRef: "main",
+        print: () => undefined,
+      }),
+    ).rejects.toMatchObject({ code: "E_USAGE" });
+    expect(existsSync(path.join(dir2, "changeimpact.config.json"))).toBe(false);
+  });
+
+  it("--ts --force removes a stale JSON config so discovery follows the TS starter", async () => {
+    const dir = tempDir();
+    writeFileSync(
+      path.join(dir, "changeimpact.config.json"),
+      '{"failOn":"low"}\n',
+    );
+    await executeInit(dir, { ts: true, force: true, print: () => undefined });
+    expect(existsSync(path.join(dir, "changeimpact.config.json"))).toBe(false);
+    const config = await loadCliConfigFile(
+      path.join(dir, "changeimpact.config.ts"),
+    );
+    expect(config.failOn).toBe("high");
   });
 
   it("runs end-to-end through the built CLI binary", { timeout: 120_000 }, async () => {

@@ -102,6 +102,19 @@ describe("static TypeScript config extraction", () => {
     }
     expect((globalThis as Record<string, unknown>)["pwned"]).toBeUndefined();
   });
+
+  it("types deeply-nested config as E_CONFIG_UNSUPPORTED, not a raw RangeError", () => {
+    const deep = `export default ${"(".repeat(10_500)}{ failOn: "low" }${")".repeat(10_500)};`;
+    expect(() => extractStaticTsConfig(deep)).toThrowError(
+      expect.objectContaining({ code: "E_CONFIG_UNSUPPORTED" }),
+    );
+  });
+
+  it("rejects __proto__ keys in TypeScript config", () => {
+    expect(() =>
+      extractStaticTsConfig('export const config = { "__proto__": { polluted: 1 } };'),
+    ).toThrowError(expect.objectContaining({ code: "E_CONFIG_UNSUPPORTED" }));
+  });
 });
 
 describe("precedence (flags > env > file > defaults)", () => {
