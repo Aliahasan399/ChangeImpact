@@ -11,7 +11,11 @@ export function sanitizeTerminal(value: string): string {
 }
 
 export interface ChangedOnlyProjection {
-  /** Self-consistent filtered copy for Markdown rendering. */
+  /**
+   * Filtered copy for Markdown rendering: findings-derived arrays and
+   * their scan counts are projected; scan-wide sections (gaps, coverage,
+   * test inventory) intentionally remain full-analysis context.
+   */
   report: ImpactReportV11;
   findings: ImpactReportV11["findings"];
   totalFindings: number;

@@ -155,7 +155,7 @@ export const config = {
     // so the new TS config is the effective one.
     if (await exists(jsonConfig)) {
       await fs.rm(jsonConfig, { force: true });
-      created.push("(removed changeimpact.config.json)");
+      print("Removed changeimpact.config.json\n");
     }
   } else {
     await fs.writeFile(
