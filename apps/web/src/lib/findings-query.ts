@@ -21,6 +21,8 @@ export interface FindingsParams {
   minConfidence?: number;
   cursor?: string;
   limit: number;
+  /** URL params that were present but invalid and therefore ignored. */
+  dropped: string[];
 }
 
 type ParamBag = Record<string, string | string[] | undefined>;
@@ -42,12 +44,25 @@ function oneOf<T extends readonly string[]>(
 }
 
 export function parseFindingsParams(params: ParamBag): FindingsParams {
+  const dropped: string[] = [];
+  const band = oneOf(first(params, "band"), RISK_BANDS);
+  if (first(params, "band") !== undefined && band === undefined) dropped.push("band");
+  const classification = oneOf(first(params, "classification"), CLASSIFICATIONS);
+  if (first(params, "classification") !== undefined && classification === undefined) {
+    dropped.push("classification");
+  }
+  const certainty = oneOf(first(params, "certainty"), CERTAINTIES);
+  if (first(params, "certainty") !== undefined && certainty === undefined) {
+    dropped.push("certainty");
+  }
   const minRaw = first(params, "minConfidence");
   let minConfidence: number | undefined;
   if (minRaw !== undefined && minRaw.length > 0) {
     const parsed = Number(minRaw);
     if (Number.isFinite(parsed) && parsed >= 0 && parsed <= 1) {
       minConfidence = parsed;
+    } else {
+      dropped.push("minConfidence");
     }
   }
   const cursorRaw = first(params, "cursor");
@@ -55,17 +70,24 @@ export function parseFindingsParams(params: ParamBag): FindingsParams {
     cursorRaw !== undefined && cursorRaw.length > 0 && cursorRaw.length <= 4096
       ? cursorRaw
       : undefined;
+  if (cursorRaw !== undefined && cursorRaw.length > 0 && cursor === undefined) {
+    dropped.push("cursor");
+  }
   const limitRaw = Number(first(params, "limit") ?? "50");
   const limit = (FINDING_LIMITS as readonly number[]).includes(limitRaw)
     ? limitRaw
     : 50;
+  if (first(params, "limit") !== undefined && !(FINDING_LIMITS as readonly number[]).includes(limitRaw)) {
+    dropped.push("limit");
+  }
   return {
-    band: oneOf(first(params, "band"), RISK_BANDS),
-    classification: oneOf(first(params, "classification"), CLASSIFICATIONS),
-    certainty: oneOf(first(params, "certainty"), CERTAINTIES),
+    band,
+    classification,
+    certainty,
     minConfidence,
     cursor,
     limit,
+    dropped,
   };
 }
 
@@ -90,24 +112,31 @@ export function nextPageParams(
   params: FindingsParams,
   nextCursor: string,
 ): FindingsParams {
-  return { ...params, cursor: nextCursor };
+  return { ...params, cursor: nextCursor, dropped: [] };
 }
 
 export interface GraphParams {
   rootId?: string;
   depth: number;
+  dropped: string[];
 }
 
 export function parseGraphParams(params: ParamBag): GraphParams {
+  const dropped: string[] = [];
   const rootRaw = first(params, "rootId");
   const rootId =
     rootRaw !== undefined && rootRaw.length > 0 && rootRaw.length <= 1024
       ? rootRaw
       : undefined;
+  if (rootRaw !== undefined && rootRaw.length > 0 && rootId === undefined) {
+    dropped.push("rootId");
+  }
   const depthRaw = Number(first(params, "depth") ?? "2");
-  const depth =
-    Number.isInteger(depthRaw) && depthRaw >= 0 && depthRaw <= 4 ? depthRaw : 2;
-  return { rootId, depth };
+  const depthValid =
+    Number.isInteger(depthRaw) && depthRaw >= 0 && depthRaw <= 4;
+  const depth = depthValid ? depthRaw : 2;
+  if (first(params, "depth") !== undefined && !depthValid) dropped.push("depth");
+  return { rootId, depth, dropped };
 }
 
 export function formatPercent(value: number): string {

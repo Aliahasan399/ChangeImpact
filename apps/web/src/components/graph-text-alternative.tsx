@@ -25,9 +25,11 @@ export function GraphTextAlternative({
                   {node.kind}
                 </span>
                 <span className="break-all">{node.label}</span>
-                {node.kind === "finding" && typeof findingId === "string" ? (
+                {node.kind === "finding" &&
+                typeof findingId === "string" &&
+                findingId.length > 0 ? (
                   <Link
-                    href={`/runs/${runId}/findings/${findingId}`}
+                    href={`/runs/${encodeURIComponent(runId)}/findings/${encodeURIComponent(findingId)}`}
                     className="text-blue-700 underline-offset-2 hover:underline dark:text-blue-300"
                   >
                     Open finding

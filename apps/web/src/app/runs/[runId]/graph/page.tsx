@@ -18,7 +18,8 @@ export default async function GraphPage({
   const session = await requireSession();
   if (session === null) redirect("/login");
   const { runId } = await params;
-  const { rootId, depth } = parseGraphParams(await searchParams);
+  const { rootId, depth, dropped } = parseGraphParams(await searchParams);
+  const runSegment = encodeURIComponent(runId);
 
   const form = (
     <Card>
@@ -28,7 +29,7 @@ export default async function GraphPage({
       <CardContent>
         <form
           method="get"
-          action={`/runs/${runId}/graph`}
+          action={`/runs/${runSegment}/graph`}
           className="flex flex-wrap items-end gap-3"
           aria-label="Choose graph root"
         >
@@ -66,13 +67,19 @@ export default async function GraphPage({
           <Button type="submit">Load graph</Button>
         </form>
         <p className="mt-2 text-xs text-zinc-500 dark:text-zinc-400">
-          Bounded server projection (max 500 nodes / 1000 edges). Open a
-          finding from the{" "}
-          <Link href={`/runs/${runId}/findings`} className="underline">
+          Bounded server projection (defaults 200 nodes / 400 edges, schema
+          max 500/1000; truncation is reported below). Open a finding from
+          the{" "}
+          <Link href={`/runs/${runSegment}/findings`} className="underline">
             findings list
           </Link>{" "}
           and use its Graph link, or paste an ID here.
         </p>
+        {dropped.length > 0 ? (
+          <p role="status" className="mt-2 text-xs text-amber-700 dark:text-amber-300">
+            Ignored invalid value(s): {dropped.join(", ")}.
+          </p>
+        ) : null}
       </CardContent>
     </Card>
   );
@@ -89,7 +96,7 @@ export default async function GraphPage({
   const search = new URLSearchParams({ rootId, depth: String(depth) });
   const result = await apiFetch(
     session,
-    `/v1/analyses/${runId}/graph?${search.toString()}`,
+    `/v1/analyses/${runSegment}/graph?${search.toString()}`,
     GraphProjectionResponseSchema,
   );
   if (result.ok === false && result.unauthorized === true) {
@@ -101,13 +108,13 @@ export default async function GraphPage({
       <div className="flex flex-wrap items-center gap-3">
         <h1 className="text-2xl font-semibold tracking-tight">Evidence graph</h1>
         <Link
-          href={`/runs/${runId}/findings`}
+          href={`/runs/${runSegment}/findings`}
           className="text-sm text-blue-700 underline-offset-2 hover:underline dark:text-blue-300"
         >
           Findings
         </Link>
         <Link
-          href={`/runs/${runId}`}
+          href={`/runs/${runSegment}`}
           className="text-sm text-blue-700 underline-offset-2 hover:underline dark:text-blue-300"
         >
           Run summary
@@ -131,7 +138,7 @@ export default async function GraphPage({
               ? ` Truncated: ${result.data.omittedNodes} nodes and ${result.data.omittedEdges} edges omitted by the server caps.`
               : ""}
           </p>
-          <GraphExplorer nodes={result.data.nodes} edges={result.data.edges} />
+          <GraphExplorer nodes={result.data.nodes} edges={result.data.edges} runId={runId} />
           <GraphTextAlternative graph={result.data} runId={runId} />
         </>
       )}

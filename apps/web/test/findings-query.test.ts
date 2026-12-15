@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   findingsQueryString,
+  formatPercent,
   nextPageParams,
   parseFindingsParams,
   parseGraphParams,
@@ -37,6 +38,24 @@ describe("parseFindingsParams", () => {
     expect(parsed.minConfidence).toBeUndefined();
     expect(parsed.cursor).toBeUndefined();
     expect(parsed.limit).toBe(50);
+  });
+
+  it("reports dropped invalid params and handles minConfidence edges", () => {
+    expect(parseFindingsParams({ minConfidence: "0" }).minConfidence).toBe(0);
+    expect(parseFindingsParams({ minConfidence: "1" }).minConfidence).toBe(1);
+    const bad = parseFindingsParams({ minConfidence: "abc", band: "critcal" });
+    expect(bad.minConfidence).toBeUndefined();
+    expect(bad.dropped).toEqual(["band", "minConfidence"]);
+    expect(
+      parseFindingsParams({ cursor: "x".repeat(5000) }).dropped,
+    ).toContain("cursor");
+  });
+
+  it("formats percents at rounding boundaries", () => {
+    expect(formatPercent(0)).toBe("0%");
+    expect(formatPercent(1)).toBe("100%");
+    expect(formatPercent(0.994)).toBe("99%");
+    expect(formatPercent(0.996)).toBe("100%");
   });
 
   it("builds a query string and preserves filters for the next page", () => {

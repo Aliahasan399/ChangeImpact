@@ -18,7 +18,7 @@ import {
 import { apiFetch, requireSession } from "@/lib/api-server";
 
 function filterHref(runId: string, params: FindingsParams): string {
-  return `/runs/${runId}/findings${findingsQueryString(params)}`;
+  return `/runs/${encodeURIComponent(runId)}/findings${findingsQueryString(params)}`;
 }
 
 const selectClass =
@@ -40,7 +40,7 @@ export default async function FindingsPage({
 
   const result = await apiFetch(
     session,
-    `/v1/analyses/${runId}/findings${findingsQueryString(filters)}`,
+    `/v1/analyses/${encodeURIComponent(runId)}/findings${findingsQueryString(filters)}`,
     FindingsPageSchema,
   );
   if (result.ok === false && result.unauthorized === true) {
@@ -56,7 +56,7 @@ export default async function FindingsPage({
         >
           Could not load findings for this run ({result.detail}). It may not
           have a completed report yet.{" "}
-          <Link href={`/runs/${runId}`} className="underline">
+          <Link href={`/runs/${encodeURIComponent(runId)}`} className="underline">
             Back to run summary
           </Link>
         </div>
@@ -73,12 +73,18 @@ export default async function FindingsPage({
           {page.total} matching
         </span>
         <Link
-          href={`/runs/${runId}`}
+          href={`/runs/${encodeURIComponent(runId)}`}
           className="text-sm text-blue-700 underline-offset-2 hover:underline dark:text-blue-300"
         >
           Run summary
         </Link>
       </div>
+
+      {filters.dropped.length > 0 ? (
+        <p role="status" className="rounded-md border border-amber-300 bg-amber-50 px-4 py-2 text-sm text-amber-800 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-200">
+          Ignored invalid filter value(s): {filters.dropped.join(", ")}.
+        </p>
+      ) : null}
 
       <Card>
         <CardHeader>
@@ -87,7 +93,7 @@ export default async function FindingsPage({
         <CardContent>
           <form
             method="get"
-            action={`/runs/${runId}/findings`}
+            action={`/runs/${encodeURIComponent(runId)}/findings`}
             className="flex flex-wrap items-end gap-3"
             aria-label="Filter findings"
           >
@@ -169,7 +175,7 @@ export default async function FindingsPage({
             </div>
             <Button type="submit">Apply filters</Button>
             <Link
-              href={`/runs/${runId}/findings`}
+              href={`/runs/${encodeURIComponent(runId)}/findings`}
               className="text-sm text-blue-700 underline-offset-2 hover:underline dark:text-blue-300"
             >
               Clear
@@ -215,13 +221,13 @@ export default async function FindingsPage({
                   </td>
                   <td className="px-4 py-2.5 whitespace-nowrap">
                     <Link
-                      href={`/runs/${runId}/findings/${finding.id}`}
+                      href={`/runs/${encodeURIComponent(runId)}/findings/${encodeURIComponent(finding.id)}`}
                       className="font-medium text-blue-700 underline-offset-2 hover:underline dark:text-blue-300"
                     >
                       Detail
                     </Link>{" "}
                     <Link
-                      href={`/runs/${runId}/graph?rootId=${encodeURIComponent(finding.id)}&depth=2`}
+                      href={`/runs/${encodeURIComponent(runId)}/graph?rootId=${encodeURIComponent(finding.id)}&depth=2`}
                       className="text-blue-700 underline-offset-2 hover:underline dark:text-blue-300"
                     >
                       Graph

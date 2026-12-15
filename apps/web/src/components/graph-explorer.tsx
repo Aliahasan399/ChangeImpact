@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo } from "react";
+import { useRouter } from "next/navigation";
 import {
   Background,
   Controls,
@@ -14,26 +15,29 @@ import "@xyflow/react/dist/style.css";
 
 /**
  * Interactive React Flow view of the bounded server projection.
- * Presentation only: nodes/edges come pre-validated from the API; the
- * accessible textual alternative (same data) renders server-side.
+ * Presentation only: nodes/edges come pre-validated from the API; clicking
+ * a finding node navigates to its detail page. The accessible textual
+ * alternative (same data) renders server-side below.
  */
 export function GraphExplorer({
   nodes,
   edges,
-  onSelectFinding,
+  runId,
 }: {
   nodes: GraphNode[];
   edges: GraphEdge[];
-  onSelectFinding?: (findingId: string) => void;
+  runId: string;
 }) {
+  const router = useRouter();
+  const laidOut = useMemo(() => layoutNodes(nodes), [nodes]);
   const flowNodes: Node[] = useMemo(
     () =>
-      layoutNodes(nodes).map((node) => ({
+      laidOut.map((node) => ({
         id: node.id,
         position: node.position,
         data: { label: `${node.kind}: ${node.label}` },
       })),
-    [nodes],
+    [laidOut],
   );
   const flowEdges: Edge[] = useMemo(
     () =>
@@ -47,28 +51,34 @@ export function GraphExplorer({
   );
   const findingByNodeId = useMemo(() => {
     const map = new Map<string, string>();
-    for (const node of layoutNodes(nodes)) {
+    for (const node of laidOut) {
       if (node.findingId !== null) map.set(node.id, node.findingId);
     }
     return map;
-  }, [nodes]);
+  }, [laidOut]);
 
   return (
     <div
-      className="h-[480px] w-full overflow-hidden rounded-lg border border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-900"
+      role="region"
       aria-label="Finding and evidence graph"
+      className="h-[480px] w-full overflow-hidden rounded-lg border border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-900"
     >
       <ReactFlow
         nodes={flowNodes}
         edges={flowEdges}
         fitView
+        fitViewOptions={{ padding: 0.15 }}
+        minZoom={0.05}
         nodesDraggable={false}
-        elementsSelectable={onSelectFinding !== undefined}
+        elementsSelectable
         onNodeClick={(_event, node) => {
           const findingId = findingByNodeId.get(node.id);
-          if (findingId !== undefined) onSelectFinding?.(findingId);
+          if (findingId !== undefined) {
+            router.push(
+              `/runs/${encodeURIComponent(runId)}/findings/${encodeURIComponent(findingId)}`,
+            );
+          }
         }}
-        aria-label="Graph canvas. A textual node and edge list follows below."
       >
         <Background />
         <Controls showInteractive={false} />

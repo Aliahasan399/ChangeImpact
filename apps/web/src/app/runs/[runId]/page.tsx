@@ -96,10 +96,10 @@ export default async function RunDetailPage({
         </Link>
         {run.status === "completed" ? (
           <>
-            <Link href={`/runs/${run.id}/findings`} className="text-sm text-blue-700 underline-offset-2 hover:underline dark:text-blue-300">
+            <Link href={`/runs/${encodeURIComponent(run.id)}/findings`} className="text-sm text-blue-700 underline-offset-2 hover:underline dark:text-blue-300">
               Findings
             </Link>
-            <Link href={`/runs/${run.id}/graph`} className="text-sm text-blue-700 underline-offset-2 hover:underline dark:text-blue-300">
+            <Link href={`/runs/${encodeURIComponent(run.id)}/graph`} className="text-sm text-blue-700 underline-offset-2 hover:underline dark:text-blue-300">
               Graph
             </Link>
           </>

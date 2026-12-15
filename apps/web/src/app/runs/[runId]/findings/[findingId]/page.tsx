@@ -17,7 +17,7 @@ export default async function FindingDetailPage({
 
   const result = await apiFetch(
     session,
-    `/v1/analyses/${runId}/findings/${findingId}`,
+    `/v1/analyses/${encodeURIComponent(runId)}/findings/${encodeURIComponent(findingId)}`,
     FindingDetailResponseSchema,
   );
   if (result.ok === false && result.unauthorized === true) {
@@ -33,7 +33,7 @@ export default async function FindingDetailPage({
         >
           Could not load this finding ({result.detail}). It may not exist in
           this run.{" "}
-          <Link href={`/runs/${runId}/findings`} className="underline">
+          <Link href={`/runs/${encodeURIComponent(runId)}/findings`} className="underline">
             Back to findings
           </Link>
         </div>
@@ -51,13 +51,13 @@ export default async function FindingDetailPage({
         </h1>
         <RiskBadge band={riskAssessment?.band ?? finding.riskBand} score={riskAssessment?.score ?? finding.riskScore} />
         <Link
-          href={`/runs/${runId}/findings`}
+          href={`/runs/${encodeURIComponent(runId)}/findings`}
           className="text-sm text-blue-700 underline-offset-2 hover:underline dark:text-blue-300"
         >
           All findings
         </Link>
         <Link
-          href={`/runs/${runId}/graph?rootId=${encodeURIComponent(finding.id)}&depth=2`}
+          href={`/runs/${encodeURIComponent(runId)}/graph?rootId=${encodeURIComponent(finding.id)}&depth=2`}
           className="text-sm text-blue-700 underline-offset-2 hover:underline dark:text-blue-300"
         >
           View in graph
@@ -108,7 +108,7 @@ export default async function FindingDetailPage({
           ) : (
             <ol className="space-y-2 text-sm">
               {detail.evidencePath.map((step) => (
-                <li key={step.position} className="border-l-2 border-zinc-200 pl-3 dark:border-zinc-700">
+                <li key={`${step.position}-${step.evidenceId}`} className="border-l-2 border-zinc-200 pl-3 dark:border-zinc-700">
                   <p className="font-medium">
                     Step {step.position + 1}:{" "}
                     {step.evidence !== null ? step.evidence.kind : "unresolved evidence"}
@@ -116,9 +116,14 @@ export default async function FindingDetailPage({
                   {step.evidence !== null ? (
                     <p className="mt-0.5 text-zinc-600 dark:text-zinc-300">
                       <span className="font-mono text-xs break-all">{step.evidence.filePath}</span>
-                      {step.evidence.spanStart !== undefined
-                        ? ` · lines ${step.evidence.spanStart}–${step.evidence.spanEnd ?? step.evidence.spanStart}`
-                        : ""}
+                      {step.evidence.spanStart !== undefined &&
+                      step.evidence.spanEnd !== undefined
+                        ? ` · lines ${step.evidence.spanStart}–${step.evidence.spanEnd}`
+                        : step.evidence.spanStart !== undefined
+                          ? ` · from line ${step.evidence.spanStart}`
+                          : step.evidence.spanEnd !== undefined
+                            ? ` · to line ${step.evidence.spanEnd}`
+                            : ""}
                       {step.evidence.specifier !== undefined
                         ? ` · specifier ${step.evidence.specifier}`
                         : ""}{" "}

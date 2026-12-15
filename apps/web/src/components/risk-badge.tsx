@@ -23,7 +23,10 @@ export function RiskBadge({
     <span
       className={cn(
         "inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium capitalize ring-1 ring-inset",
-        TONES[band] ?? TONES["low"],
+        // Unknown bands (unreachable via validated data) stay neutral —
+        // never fall back to the "low" tone and understate risk.
+        TONES[band] ??
+          "bg-zinc-100 text-zinc-700 ring-zinc-300 dark:bg-zinc-800 dark:text-zinc-300 dark:ring-zinc-700",
       )}
     >
       {band} · {score}

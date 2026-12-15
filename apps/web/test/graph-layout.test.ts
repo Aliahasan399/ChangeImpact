@@ -33,6 +33,20 @@ describe("layoutNodes", () => {
   });
 });
 
+describe("layoutNodes seed/target columns", () => {
+  it("never collides seed and target rows in the shared column", () => {
+    const laid = layoutNodes([
+      { id: "seed:s1", kind: "seed", label: "s1" },
+      { id: "target:t1", kind: "target", label: "t1" },
+      { id: "seed:s2", kind: "seed", label: "s2" },
+    ]);
+    const positions = laid.map((n) => `${n.position.x},${n.position.y}`);
+    expect(new Set(positions).size).toBe(3);
+    expect(laid[0]?.position.y).toBe(0);
+    expect(laid[1]?.position.y).toBe(96);
+  });
+});
+
 describe("layoutEdges", () => {
   it("maps from/to/kind faithfully", () => {
     expect(layoutEdges(edges)).toEqual([
