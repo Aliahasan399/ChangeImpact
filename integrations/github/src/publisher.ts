@@ -3,11 +3,17 @@ import { GitHubIntegrationError } from "./errors.js";
 import {
   annotationBatches,
   buildAnnotations,
+  escapeCommentText,
   prCommentMarker,
   renderPrComment,
+  MAX_ANNOTATIONS_PER_REQUEST,
   type CheckAnnotation,
 } from "./comment.js";
-import type { ChangeReport, ImpactReportV11 } from "@changeimpact/report";
+import {
+  stableStringify,
+  type ChangeReport,
+  type ImpactReportV11,
+} from "@changeimpact/report";
 
 /**
  * Publication (ADR-034 R-L/R-M): exactly one marker comment + one Check
@@ -29,6 +35,8 @@ export interface PublicationRecordView {
   checkRunId: number | null | undefined;
   commentId: number | null | undefined;
   publishedAt: string | null | undefined;
+  annotationsSent: number | null | undefined;
+  effectiveConfig: unknown;
   outcome: {
     kind: "completed" | "unsupported" | "failed";
     reason: string | null;
@@ -47,12 +55,12 @@ export interface PublicationPorts {
     token: string,
     repositoryId: number,
     pullNumber: number,
-  ): Promise<Array<{ id: number; body: string }>>;
+  ): Promise<Array<{ id: number; body: string; authorLogin: string | null }>>;
   getIssueComment(
     token: string,
     repositoryId: number,
     commentId: number,
-  ): Promise<{ id: number; body: string } | null>;
+  ): Promise<{ id: number; body: string; authorLogin: string | null } | null>;
   createIssueComment(
     token: string,
     repositoryId: number,
@@ -107,6 +115,7 @@ export interface PublicationPorts {
       checkRunId?: number | null | undefined;
       commentId?: number | null | undefined;
       publishedAt?: string | null | undefined;
+      annotationsSent?: number | undefined;
     },
   ): Promise<void>;
 }
@@ -164,10 +173,22 @@ export async function publishDelivery(
     return { kind: "superseded" };
   }
 
+  // Deterministic fallback identity for deliveries that never reached
+  // semantic-key computation (e.g. no-binding): same PR/head/config
+  // converges on one check instead of one per delivery.
   const externalId =
     record.semanticKey ??
     createHash("sha256")
-      .update(`unsupported:${record.deliveryId}`, "utf8")
+      .update(
+        stableStringify([
+          record.repositoryId,
+          record.pullNumber,
+          record.headSha,
+          record.baseSha,
+          record.effectiveConfig ?? null,
+        ]),
+        "utf8",
+      )
       .digest("hex");
   const conclusion =
     record.outcome.conclusion ??
@@ -209,10 +230,12 @@ export async function publishDelivery(
         `## ChangeImpact analysis — ${conclusion}`,
         "",
         record.outcome.kind === "unsupported"
-          ? `Analysis unsupported: ${String(record.outcome.reason ?? "unavailable").replace(/[\r\n]+/gu, " ")}`
+          ? `Analysis unsupported: ${escapeCommentText(String(record.outcome.reason ?? "unavailable"))}`
           : "Analysis completed but the stored report could not be loaded.",
       ].join("\n");
     }
+    const isBotComment = (c: { authorLogin: string | null }): boolean =>
+      c.authorLogin !== null && c.authorLogin.endsWith("[bot]");
     let commentId = record.commentId ?? null;
     if (commentId !== null) {
       const existing = await ports.getIssueComment(
@@ -221,12 +244,24 @@ export async function publishDelivery(
         commentId,
       );
       if (existing !== null && existing.body.includes(marker)) {
-        await ports.updateIssueComment(
-          token,
-          record.repositoryId,
-          commentId,
-          body,
-        );
+        try {
+          await ports.updateIssueComment(
+            token,
+            record.repositoryId,
+            commentId,
+            body,
+          );
+        } catch (error) {
+          // A planted marker quote (or lost ownership) must not strand
+          // publication: fall through to bot-filtered list search.
+          if (
+            !(error instanceof GitHubIntegrationError) ||
+            error.code !== "github_forbidden"
+          ) {
+            throw error;
+          }
+          commentId = null;
+        }
       } else {
         commentId = null;
       }
@@ -237,7 +272,11 @@ export async function publishDelivery(
         record.repositoryId,
         record.pullNumber,
       );
-      const found = listed.find((c) => c.body.includes(marker));
+      // Only bot-authored marker comments are upsert targets: a human
+      // quoting the marker can never hijack the bot's comment slot.
+      const found = listed.find(
+        (c) => c.body.includes(marker) && isBotComment(c),
+      );
       if (found !== undefined) {
         commentId = found.id;
         await ports.updateIssueComment(
@@ -271,7 +310,14 @@ export async function publishDelivery(
   }
   const summary = summaryLines.join("\n");
   const batches = annotationBatches(annotations);
-  const firstBatch = batches[0] ?? [];
+  // Resume-safe annotation progress: annotationsSent counts annotations
+  // already accepted by GitHub; batches are never re-sent (append-only).
+  let sentCount = record.annotationsSent ?? 0;
+  let startBatch = Math.min(
+    batches.length,
+    Math.floor(sentCount / MAX_ANNOTATIONS_PER_REQUEST),
+  );
+  const nextBatch = (): CheckAnnotation[] => batches[startBatch] ?? [];
 
   let checkId = record.checkRunId ?? null;
   if (checkId === null) {
@@ -285,12 +331,18 @@ export async function publishDelivery(
     checkId = found?.id ?? null;
   }
   if (checkId !== null) {
+    const batch = nextBatch();
     await ports.updateCheckRun(token, record.repositoryId, checkId, {
       status: "completed",
       conclusion,
       outputTitle: `ChangeImpact: ${conclusion}`,
       outputSummary: summary,
-      annotations: firstBatch,
+      annotations: batch,
+    });
+    sentCount += batch.length;
+    startBatch += 1;
+    await ports.updateDelivery(record.deliveryId, {
+      annotationsSent: sentCount,
     });
   } else {
     const created = await ports.createCheckRun(token, record.repositoryId, {
@@ -301,18 +353,28 @@ export async function publishDelivery(
       conclusion,
       outputTitle: `ChangeImpact: ${conclusion}`,
       outputSummary: summary,
-      annotations: firstBatch,
+      annotations: nextBatch(),
     });
     checkId = created.id;
-    await ports.updateDelivery(record.deliveryId, { checkRunId: checkId });
+    sentCount += nextBatch().length;
+    startBatch += 1;
+    await ports.updateDelivery(record.deliveryId, {
+      checkRunId: checkId,
+      annotationsSent: sentCount,
+    });
   }
-  for (const batch of batches.slice(1)) {
+  for (let index = startBatch; index < batches.length; index += 1) {
+    const batch = batches[index] as CheckAnnotation[];
     await ports.updateCheckRun(token, record.repositoryId, checkId, {
       status: "completed",
       conclusion,
       outputTitle: `ChangeImpact: ${conclusion}`,
       outputSummary: summary,
       annotations: batch,
+    });
+    sentCount += batch.length;
+    await ports.updateDelivery(record.deliveryId, {
+      annotationsSent: sentCount,
     });
   }
 

@@ -561,6 +561,7 @@ export const GitHubDeliveryRecordSchema = z.strictObject({
   commentId: z.number().int().positive().nullable().optional(),
   publishedAt: z.string().min(1).nullable().optional(),
   publishAttempts: z.number().int().nonnegative().optional(),
+  annotationsSent: z.number().int().nonnegative().optional(),
   receivedAt: z.string().min(1),
   updatedAt: z.string().min(1),
 });
@@ -1345,10 +1346,15 @@ export class FileServerStore {
       );
       if (existing !== undefined) {
         if (existing.state === "failed" && existing.attempts < MAX_GITHUB_ATTEMPTS) {
-          // ADR-034 A7: redelivery of a retryable failed record requeues it.
+          // ADR-034 A7: redelivery of a retryable failed record requeues
+          // it; publication progress resets so the new run publishes fresh.
           const requeuedRecord: GitHubDeliveryRecord = {
             ...existing,
             state: "queued",
+            outcome: null,
+            publishedAt: null,
+            publishAttempts: 0,
+            annotationsSent: 0,
             updatedAt: new Date().toISOString(),
           };
           await writeJsonAtomic(this.githubDeliveriesPath(), {
@@ -1397,6 +1403,7 @@ export class FileServerStore {
         commentId: null,
         publishedAt: null,
         publishAttempts: 0,
+        annotationsSent: 0,
         receivedAt: now,
         updatedAt: now,
       };
@@ -1428,7 +1435,7 @@ export class FileServerStore {
       .slice(0, Math.max(1, Math.min(limit, 1000)));
   }
 
-  /** Completed deliveries whose publication has not finished (P7-4 sweep). */
+  /** Deliveries whose publication has not finished (P7-4 sweep). */
   async listUnpublishedGitHubDeliveries(
     limit = 20,
   ): Promise<GitHubDeliveryRecord[]> {
@@ -1437,10 +1444,11 @@ export class FileServerStore {
     return records
       .filter(
         (r) =>
-          r.state === "completed" &&
+          (r.state === "completed" || r.state === "failed") &&
           r.outcome !== null &&
           r.outcome !== undefined &&
-          (r.publishedAt === null || r.publishedAt === undefined),
+          (r.publishedAt === null || r.publishedAt === undefined) &&
+          (r.publishAttempts ?? 0) < MAX_GITHUB_ATTEMPTS,
       )
       .sort((a, b) =>
         a.receivedAt < b.receivedAt ? -1 : a.receivedAt > b.receivedAt ? 1 : 0,
@@ -1469,6 +1477,7 @@ export class FileServerStore {
       commentId?: number | null | undefined;
       publishedAt?: string | null | undefined;
       publishAttempts?: number | undefined;
+      annotationsSent?: number | undefined;
       headSha?: string | undefined;
       baseSha?: string | undefined;
       draft?: boolean | undefined;
@@ -1516,6 +1525,9 @@ export class FileServerStore {
           : {}),
         ...(patch.publishAttempts !== undefined
           ? { publishAttempts: patch.publishAttempts }
+          : {}),
+        ...(patch.annotationsSent !== undefined
+          ? { annotationsSent: patch.annotationsSent }
           : {}),
         ...(patch.headSha !== undefined ? { headSha: patch.headSha } : {}),
         ...(patch.baseSha !== undefined ? { baseSha: patch.baseSha } : {}),

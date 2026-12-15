@@ -364,9 +364,11 @@ export class GitHubRestClient {
   async listIssueComments(
     repositoryId: number,
     pullNumber: number,
-  ): Promise<Array<{ id: number; body: string }>> {
-    const out: Array<{ id: number; body: string }> = [];
-    for (let page = 1; page <= 3; page += 1) {
+  ): Promise<Array<{ id: number; body: string; authorLogin: string | null }>> {
+    const out: Array<{ id: number; body: string; authorLogin: string | null }> = [];
+    // Bounded search (30 pages x 100): persisted-id path is primary;
+    // list search is the crash-recovery fallback (ADR-034 A11/F6).
+    for (let page = 1; page <= 30; page += 1) {
       const data = await this.request<unknown>(
         "GET",
         `/repositories/${repositoryId}/issues/${pullNumber}/comments?per_page=100&page=${page}`,
@@ -380,7 +382,12 @@ export class GitHubRestClient {
       }
       for (const comment of data as Array<Record<string, unknown>>) {
         if (typeof comment["id"] === "number" && typeof comment["body"] === "string") {
-          out.push({ id: comment["id"], body: comment["body"] });
+          const user = comment["user"] as { login?: unknown } | null;
+          out.push({
+            id: comment["id"],
+            body: comment["body"],
+            authorLogin: typeof user?.login === "string" ? user.login : null,
+          });
         }
       }
       if (data.length < 100) break;
@@ -391,21 +398,30 @@ export class GitHubRestClient {
   async getIssueComment(
     repositoryId: number,
     commentId: number,
-  ): Promise<{ id: number; body: string } | null> {
+  ): Promise<{ id: number; body: string; authorLogin: string | null } | null> {
     try {
       const data = await this.request<unknown>(
         "GET",
         `/repositories/${repositoryId}/issues/comments/${commentId}`,
         { idempotent: true },
       );
-      const record = data as { id?: unknown; body?: unknown } | null;
+      const record = data as {
+        id?: unknown;
+        body?: unknown;
+        user?: { login?: unknown } | null;
+      } | null;
       if (typeof record?.id !== "number" || typeof record.body !== "string") {
         throw new GitHubIntegrationError(
           "github_api_error",
           "GitHub API returned an invalid comment response.",
         );
       }
-      return { id: record.id, body: record.body };
+      return {
+        id: record.id,
+        body: record.body,
+        authorLogin:
+          typeof record.user?.login === "string" ? record.user.login : null,
+      };
     } catch (error) {
       if (error instanceof GitHubIntegrationError && error.code === "github_not_found") {
         return null;
@@ -461,7 +477,10 @@ export class GitHubRestClient {
       "PATCH",
       `/repositories/${repositoryId}/check-runs/${checkId}`,
       {
-        idempotent: true,
+        // Annotation-carrying updates append annotations and are NOT
+        // replay-safe (ADR-034 review F4); plain status/output is.
+        idempotent:
+          input.annotations === undefined || input.annotations.length === 0,
         body: {
           status: input.status,
           ...(input.conclusion !== undefined

@@ -126,7 +126,9 @@ async function fakeGitHubFetch(
   if (target.includes("/issues/comments/") && method === "GET") {
     const id = Number(target.split("/issues/comments/")[1]?.split("?")[0]);
     const found = fake.comments.find((c) => c.id === id);
-    return found !== undefined ? json(200, found) : json(404, { message: "not found" });
+    return found !== undefined
+      ? json(200, { ...found, user: { login: "changeimpact[bot]" } })
+      : json(404, { message: "not found" });
   }
   if (target.includes("/issues/comments/") && method === "PATCH") {
     const id = Number(target.split("/issues/comments/")[1]?.split("?")[0]);
@@ -138,7 +140,10 @@ async function fakeGitHubFetch(
   }
   const pathOnly = target.split("?")[0] ?? target;
   if (pathOnly.includes("/issues/") && pathOnly.endsWith("/comments") && method === "GET") {
-    return json(200, fake.comments);
+    return json(
+      200,
+      fake.comments.map((c) => ({ ...c, user: { login: "changeimpact[bot]" } })),
+    );
   }
   if (pathOnly.includes("/issues/") && pathOnly.endsWith("/comments") && method === "POST") {
     const body = JSON.parse(String(init?.body ?? "{}")) as { body?: string };

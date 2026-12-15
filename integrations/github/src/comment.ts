@@ -83,7 +83,7 @@ export function renderPrComment(input: RenderPrCommentInput): string {
       .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
       .map(([band, count]) => `${band}=${count}`)
       .join(" ");
-    lines.push(`Risk assessments: ${impact.riskAssessments.length}${bands.length > 0 ? ` (${bands})` : ""} · Model ${impact.scan.riskModelVersion}`);
+    lines.push(`Risk assessments: ${impact.riskAssessments.length}${bands.length > 0 ? ` (${bands})` : ""} · Model ${escapeCommentText(impact.scan.riskModelVersion)}`);
     lines.push(
       `Coverage: ${impact.coverage.status} · Recommended tests: ${impact.recommendations.length} · Test gaps: ${impact.testGaps.length}`,
     );
@@ -225,11 +225,14 @@ export function buildAnnotations(
     if (
       evidence === undefined ||
       spanStart === undefined ||
+      spanStart < 1 ||
       ranges === undefined
     ) {
       continue;
     }
-    const range = ranges.find((r) => spanStart >= r.start && spanStart <= r.end);
+    const range = ranges.find(
+      (r) => r.start >= 1 && spanStart >= r.start && spanStart <= r.end,
+    );
     if (range === undefined) continue;
     const endLine = Math.min(evidence.spanEnd ?? spanStart, range.end);
     const assessment = assessments.get(finding.id);
@@ -253,7 +256,11 @@ export function buildAnnotations(
       start_line: spanStart,
       end_line: Math.max(spanStart, endLine),
       annotation_level: level,
-      title: `ChangeImpact: ${band} risk${assessment !== undefined ? ` (${assessment.score})` : ""}`.slice(0, 100),
+      title: `ChangeImpact: ${
+        assessment !== undefined
+          ? `${band} risk (${assessment.score})`
+          : "unassessed risk"
+      }`.slice(0, 100),
       message,
     });
   }

@@ -2,6 +2,7 @@ import { resolveScanConfig } from "@changeimpact/core";
 import {
   GitHubRestClient,
   InstallationTokenManager,
+  isRetryablePublishError,
   processDelivery,
   publishDelivery,
   GITHUB_POLICY_VERSION,
@@ -249,6 +250,20 @@ export class GitHubDispatcher {
     this.inflight.add(record.deliveryId);
     this.active += 1;
     try {
+      // Serialize publication per PR: comment/check list-then-create
+      // must never race across deliveries for the same PR (review F2).
+      await this.upsertMutex.run(
+        `${record.repositoryId}:${record.pullNumber}`,
+        () => this.publishLocked(record),
+      );
+    } finally {
+      this.inflight.delete(record.deliveryId);
+      this.active -= 1;
+    }
+  }
+
+  private async publishLocked(record: GitHubDeliveryRecord): Promise<void> {
+    try {
       const client = new GitHubRestClient({
         tokenProvider: () =>
           this.tokenManager.getToken(
@@ -264,7 +279,7 @@ export class GitHubDispatcher {
           record.installationId ?? 0,
           record.repositoryId,
         );
-      await publishDelivery(
+      const publishResult = await publishDelivery(
         {
           deliveryId: record.deliveryId,
           installationId: record.installationId,
@@ -278,6 +293,8 @@ export class GitHubDispatcher {
           checkRunId: record.checkRunId ?? null,
           commentId: record.commentId ?? null,
           publishedAt: record.publishedAt ?? null,
+          annotationsSent: record.annotationsSent ?? null,
+          effectiveConfig: record.effectiveConfig ?? null,
           outcome: record.outcome ?? null,
         },
         {
@@ -299,17 +316,23 @@ export class GitHubDispatcher {
           updateCheckRun: async (_token, repositoryId, checkId, input) =>
             client.updateCheckRun(repositoryId, checkId, input),
           loadReports: async (runId) => {
-            const [impactText, changeText] = await Promise.all([
-              this.store.loadReportText(runId, "impact"),
-              this.store.loadReportText(runId, "change"),
-            ]);
-            if (impactText === null || changeText === null) return null;
-            const impact = parseImpactReport(JSON.parse(impactText) as unknown);
-            if (impact.schemaVersion !== "1.1") return null;
-            return {
-              impact,
-              change: parseChangeReport(JSON.parse(changeText) as unknown),
-            };
+            try {
+              const [impactText, changeText] = await Promise.all([
+                this.store.loadReportText(runId, "impact"),
+                this.store.loadReportText(runId, "change"),
+              ]);
+              if (impactText === null || changeText === null) return null;
+              const impact = parseImpactReport(
+                JSON.parse(impactText) as unknown,
+              );
+              if (impact.schemaVersion !== "1.1") return null;
+              return {
+                impact,
+                change: parseChangeReport(JSON.parse(changeText) as unknown),
+              };
+            } catch {
+              return null;
+            }
           },
           updateDelivery: async (deliveryId, patch) => {
             await this.store.updateGitHubDelivery(deliveryId, patch);
@@ -324,11 +347,14 @@ export class GitHubDispatcher {
         },
       );
       this.audit({
-        event: "github.delivery.published",
+        event: "github.delivery.publish",
         deliveryId: record.deliveryId,
+        outcome: publishResult.kind,
       });
     } catch (error) {
-      const attempts = (record.publishAttempts ?? 0) + 1;
+      const attempts = isRetryablePublishError(error)
+        ? (record.publishAttempts ?? 0) + 1
+        : MAX_PUBLISH_ATTEMPTS;
       const code =
         error instanceof Error && "code" in error
           ? String((error as { code?: unknown }).code ?? "unknown")
@@ -357,9 +383,6 @@ export class GitHubDispatcher {
           })
           .catch(() => undefined);
       }
-    } finally {
-      this.inflight.delete(record.deliveryId);
-      this.active -= 1;
     }
   }
 
