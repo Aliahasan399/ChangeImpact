@@ -56,6 +56,9 @@ importers:
       fastify:
         specifier: 5.12.9
         version: 5.12.9
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
 
   apps/cli:
     dependencies:
