@@ -163,3 +163,18 @@ All adopted core dependencies are MIT/Apache-2.0/BSD-compatible. Verify at imple
 - Local cache: JSON only vs embedded SQLite for large repositories.
 - Whether to expose a plugin API for language adapters in v1 or keep it internal.
 - TS 7.1 migration timing and API shape.
+
+## Phase 6 addendum — implemented stack (ADR-033)
+
+| Concern | Choice (pinned) |
+| --- | --- |
+| HTTP API | Fastify 5.12.9 (`apps/api`), loopback default, Problem+JSON |
+| Web app | Next.js 16.5.1 App Router, React 19.3.1 (`apps/web`) |
+| Styling/icons | Tailwind CSS 4.3.5 + PostCSS, shadcn-style primitives, Lucide 1.91.0 |
+| Graph UI | `@xyflow/react` 13.1.0 + server-rendered textual alternative |
+| Shared contracts | `@changeimpact/core/api` (Zod, pure subpath) |
+| Server store | `@changeimpact/server-store` (file-backed, atomic writes, locks) |
+| E2E/a11y/perf gates | Playwright 1.66.0, `@axe-core/playwright` 4.14.1, Lighthouse 13.8.0 (CI `e2e` job, ubuntu) |
+
+Deferred unchanged: PostgreSQL/Prisma/Redis/BullMQ, Docker, multi-tenancy,
+GitHub App/webhooks (Phases 7–8).

@@ -1,7 +1,7 @@
 export default function RunsLoading() {
   return (
     <div aria-busy="true" className="space-y-4">
-      <p className="text-2xl font-semibold tracking-tight text-zinc-400">
+      <p className="text-2xl font-semibold tracking-tight text-zinc-600 dark:text-zinc-400">
         Analysis runs
       </p>
       <div className="h-10 animate-pulse rounded-md bg-zinc-200 dark:bg-zinc-800" />

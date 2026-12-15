@@ -598,6 +598,16 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
       validationFailed(reply, "Request could not be parsed.");
       return;
     }
+    if (statusCode === 415) {
+      sendProblem(
+        reply,
+        415,
+        "validation_failed",
+        "Unsupported Media Type",
+        "Request content type is not supported.",
+      );
+      return;
+    }
     if (error instanceof ServerStoreError) {
       audit({ event: "store.error", code: error.code });
     }
@@ -1758,6 +1768,20 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
       const parsed = AiConsentStatusQuerySchema.safeParse(request.query);
       if (!parsed.success) {
         return validationFailed(reply, "Consent query is invalid.");
+      }
+      const principal = request.principal;
+      if (principal === undefined) return unauthorized(reply);
+      // R-J parity with grant: no consent-state oracle for repositories
+      // not registered in this workspace.
+      const repositories = await store.listRepositories(
+        principal.workspaceId,
+      );
+      if (
+        !repositories.some(
+          (entry) => entry.gitRepositoryId === parsed.data.repositoryId,
+        )
+      ) {
+        return sendProblem(reply, 404, "not_found", "Not Found", "Repository not found.");
       }
       return reply.send(
         await consentStatusFor(parsed.data.repositoryId),

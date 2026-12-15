@@ -326,3 +326,28 @@ Fixtures are generated in temp directories at test time; only small source fixtu
 Explicitly **out of scope** in Phase 1: Git diff/snapshot intelligence, impact traversal, test recommendations, risk scoring, AI, database, HTTP API, Redis/BullMQ, and dashboard implementation. Test files may be classified as metadata, but no test-to-code mapping is built.
 
 Acceptance criteria are in [DEVELOPMENT_ROADMAP.md](../DEVELOPMENT_ROADMAP.md).
+
+## Phase 6 addendum — API, store, dashboard (ADR-033)
+
+- **`apps/api`** (Fastify 5): standalone HTTP service. Calls only public
+  engine APIs (`runChangeAnalysis`, `buildAnalysisReports`); never invokes
+  Git directly and never duplicates engine logic. Bounded-concurrency
+  analysis service with stage events, idempotent run creation, SSE with
+  replay/heartbeat/slow-client close, and startup recovery.
+- **`@changeimpact/server-store`**: shared file-backed storage for CLI and
+  API — atomic temp+rename/link writes, lock with stale-steal + heartbeat,
+  corrupt-data fail-closed, HMAC cursors, retained SSE logs on run records,
+  hashed tokens (read-through cache). Transitional persistence with a
+  PostgreSQL swap path reserved for Phase 8.
+- **`@changeimpact/core/api`**: pure Zod contracts shared by server, web,
+  and tests (no node:crypto; HMAC lives in `apps/api`).
+- **`apps/web`** (Next.js 16): presentation only. Server components fetch
+  validated data; a thin Node route-handler proxy forwards to the API with
+  the session bearer + CSRF checks and streams SSE. Browser auth is an
+  opaque sid cookie → in-memory server session (token never in JS storage).
+  AI explanations are server-side only (`apps/api` + `@changeimpact/ai`,
+  consent store under the server data dir; identity from server env).
+- **Query model**: findings ordered by (riskScore desc nulls-last, id asc);
+  finding detail joins coverage/gaps/recommendations; graph is a bounded
+  finding/evidence BFS projection with namespaced ids (not the full
+  dependency graph, which reports do not carry).

@@ -1,11 +1,9 @@
 "use client";
 
 import { useState, type FormEvent } from "react";
-import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 
 export function LoginForm() {
-  const router = useRouter();
   const [token, setToken] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -24,13 +22,18 @@ export function LoginForm() {
         body: JSON.stringify({ token }),
       });
       if (!res.ok) {
+        setToken("");
         setError("The API rejected this token. Check it and try again.");
         return;
       }
       setToken("");
-      router.push("/runs");
-      router.refresh();
+      // Hard navigation at the auth boundary: layout links prefetch
+      // /runs before sign-in, and the router cache would replay that
+      // unauthenticated redirect. A full load renders fresh with the
+      // new session cookie.
+      window.location.assign("/runs");
     } catch {
+      setToken("");
       setError("Could not reach the server. Is the API running?");
     } finally {
       setBusy(false);

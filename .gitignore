@@ -1,6 +1,8 @@
 node_modules/
 dist/
 .next/
+test-results/
+playwright-report/
 .turbo/
 coverage/
 *.tsbuildinfo

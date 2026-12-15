@@ -242,6 +242,33 @@ describe("server AI consent", () => {
     await app.close();
   });
 
+  it("404s consent status for unregistered repositories (no oracle)", async () => {
+    const app = await makeApp(true);
+    const res = await app.inject({
+      method: "GET",
+      url: "/v1/ai/consent?repositoryId=" + "f".repeat(64),
+      headers: { authorization: `Bearer ${readerToken}` },
+    });
+    expect(res.statusCode).toBe(404);
+    await app.close();
+  });
+
+  it("maps unsupported media types to a 415 problem (not 500)", async () => {
+    const app = await makeApp(true);
+    const res = await app.inject({
+      method: "POST",
+      url: "/v1/ai/consent",
+      headers: {
+        authorization: `Bearer ${adminToken}`,
+        "content-type": "application/x-changeimpact-test",
+      },
+      payload: "repositoryId=x",
+    });
+    expect(res.statusCode).toBe(415);
+    expect(res.json()).toMatchObject({ code: "validation_failed" });
+    await app.close();
+  });
+
   it("enforces scopes and retention acknowledgement", async () => {
     const app = await makeApp(true);
     const aiOnlyStatus = await app.inject({

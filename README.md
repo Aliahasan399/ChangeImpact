@@ -15,7 +15,8 @@ ChangeImpact is a local-first, evidence-based change impact analysis tool for Ja
 **Phase 2 — Git intelligence: implemented.** Hardened Git execution (ADR-030 floors/ABI), snapshots and ADR-025 identity, span-retaining diff/patch pipeline, working-tree capture with consistency retries, virtual scanning of snapshot blobs, deterministic changed-symbol mapping, strict `change-report@1.0`, and the `changes` CLI (`changeimpact changes <path> --base <ref> [--head <ref>|--worktree] --format json|text`) with Fixture Repo C golden coverage.**\
 **Phase 3 — Dependency and impact engine: implemented.** Deterministic reverse impact traversal, strict `impact-report@1.0`, and the `analyze` CLI (`changeimpact analyze <path> --base <ref> [--head <ref>|--worktree] --format json|text`), with Fixture Repo D golden coverage and tracked benchmarks (`docs/PERFORMANCE.md`: 1k files in ~8s local).**\
 **Phase 4 — Test intelligence and risk: implemented.** Evidence-based test discovery (framework detection), Tier 1/2/4 mapping, optional Istanbul/V8 coverage ingestion (`--coverage`, runtime-observed), provisional per-finding risk (`risk-model/0.1`, ADR-031), deterministic Markdown reports (`analyze --format md`), and risk gating (`--fail-on`, exit 1) — with Fixture Repo E ground truth/goldens.**\
-**Phase 5 — Consent-gated AI explanations: implemented.** `@changeimpact/ai` (ADR-032): OpenAI-compatible remote/local providers with SSRF-safe pinned transport, four-gate recorded consent (`ai consent`/`ai revoke`, stored outside the repo), allowlisted single-finding payloads with redaction and byte caps, citation-validated `ai-explanation@1.0` artifacts, deterministic fallback, and `changeimpact explain --run <report.json> --finding <id> [--dry-run|--allow-ai|--fallback]` — AI explains findings, it never changes them. See [docs/ai-explanations.md](docs/ai-explanations.md). API, database, queue, and dashboard are not implemented (Phase 6+).
+**Phase 5 — Consent-gated AI explanations: implemented.** `@changeimpact/ai` (ADR-032): OpenAI-compatible remote/local providers with SSRF-safe pinned transport, four-gate recorded consent (`ai consent`/`ai revoke`, stored outside the repo), allowlisted single-finding payloads with redaction and byte caps, citation-validated `ai-explanation@1.0` artifacts, deterministic fallback, and `changeimpact explain --run <report.json> --finding <id> [--dry-run|--allow-ai|--fallback]` — AI explains findings, it never changes them. See [docs/ai-explanations.md](docs/ai-explanations.md).  
+**Phase 6 — Local API + web dashboard: implemented.** Fastify API (`apps/api`) and Next.js dashboard (`apps/web`, ADR-033) over validated reports: token auth with scopes, repository registration, idempotent analysis runs with live SSE progress, findings/evidence/graph query API, HTML/Markdown/JSON reports, and server-side AI consent + explanations (disabled by default). File-backed transitional store (`@changeimpact/server-store`); no database/queue/multi-tenancy (Phase 8). See [docs/phase6-server-guide.md](docs/phase6-server-guide.md) and the [Phase 6 implementation report](docs/PHASE6_IMPLEMENTATION_REPORT.md).
 
 ## Phase 1 usage
 
@@ -74,6 +75,22 @@ Scanning does not execute repository code, install packages, run tests, invoke G
 - A synthetic 25,000-file tree exits with `E_LIMIT_EXCEEDED` (exit code 3) instead of OOM.
 - `.github/workflows/ci.yml` runs install, build, typecheck, lint, unit/integration tests, and coverage on Ubuntu and Windows, including POSIX-only backslash filename, case-sensitive tsconfig key, and symlinked-ignore-file tests.
 
+## Phase 6 usage (API + dashboard)
+
+```bash
+pnpm install
+pnpm build
+
+# 1. Create a scoped token (shown once; scopes are required, no default)
+pnpm exec changeimpact server token create --scopes repo:read,analysis:run,report:read,ai:invoke,admin
+
+# 2. Start the API (loopback by default) and the dashboard
+pnpm --filter @changeimpact/api start          # http://127.0.0.1:3100
+pnpm --filter @changeimpact/web start           # http://127.0.0.1:3000
+```
+
+Sign in to the dashboard with the token (it is held only in web-server memory behind an HttpOnly cookie), register a repository via the API, and start analyses from the Runs page. Optional server AI stays off until the operator sets `CHANGEIMPACT_AI_ENABLED=1` plus workspace/provider env and a user grants consent in Settings. Full guide: [docs/phase6-server-guide.md](docs/phase6-server-guide.md).
+
 ## Core principles
 
 - **Evidence before explanation.** Every finding cites deterministic evidence (file, span, analyzer, relationship kind).
@@ -93,6 +110,8 @@ Scanning does not execute repository code, install packages, run tests, invoke G
 | [docs/architecture/DATA_MODEL.md](docs/architecture/DATA_MODEL.md) | Entities, relationships, invariants, persistence |
 | [docs/architecture/SECURITY.md](docs/architecture/SECURITY.md) | Threat model, controls, privacy, AI boundaries |
 | [docs/ai-explanations.md](docs/ai-explanations.md) | Phase 5 AI consent, providers, payloads, errors, limitations |
+| [docs/phase6-server-guide.md](docs/phase6-server-guide.md) | Phase 6 API + dashboard operation: tokens, scopes, endpoints, SSE, AI env, e2e gates |
+| [docs/PHASE6_IMPLEMENTATION_REPORT.md](docs/PHASE6_IMPLEMENTATION_REPORT.md) | Phase 6 milestone report: PRs, architecture, security review, evidence, residuals |
 | [docs/architecture/TECH_STACK.md](docs/architecture/TECH_STACK.md) | Validated stack, versions, alternatives, deferrals |
 | [docs/COMPETITOR_RESEARCH.md](docs/COMPETITOR_RESEARCH.md) | CodeScene, Nx, Graphite, CodeQL, adjacent tools |
 | [docs/DEVELOPMENT_ROADMAP.md](docs/DEVELOPMENT_ROADMAP.md) | Phases 0–8 with acceptance criteria and tests |
@@ -115,6 +134,7 @@ changeimpact/
 │  ├─ engine/       Analysis orchestration and traversal
 │  ├─ report/       JSON/Markdown/HTML report generation
 │  ├─ ai/           Optional, evidence-only explanation layer
+│  ├─ server-store/ Shared file-backed API/CLI storage (Phase 6)
 │  └─ testing/      Fixture builders and golden-test helpers
 ├─ integrations/
 │  └─ github/       GitHub App webhook + PR reporting
