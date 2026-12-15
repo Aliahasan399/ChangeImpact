@@ -83,3 +83,21 @@ concurrency (default 1, max 4); SSE logs retained per run (≤500 events /
 (≤200 findings/page, graph defaults 200 nodes / 400 edges, schema max
 500/1000); request bodies capped at 1 MiB streamed. CI runs the same e2e
 suite in the dedicated `e2e` workflow job.
+
+## Phase 7 — GitHub webhook processing (local Windows, 2026-12-15)
+
+Measured with in-process Fastify `inject` against the built API
+(30 signed deliveries, durable inbox writes included):
+
+| Operation | Time |
+| --- | --- |
+| Webhook acceptance (verify HMAC → parse → durable inbox persist → 202) | median 35.8 ms, p95 54.3 ms |
+| Real PR analysis e2e (2-commit mirror, engine + publish) | ~15–25 s test wall clock (analysis-dominated; see engine numbers above) |
+
+Per-PR GitHub API budget (by construction, ADR-034): 1 token mint
+(cached ~55 min), 2 PR-head reads (pre/post analysis), 1 comment
+list-or-get + 1 create/update, check list 1 + create/update 1 +
+≤50-annotation batches. Retries are bounded and only for idempotent
+operations; rate limits are honored via `Retry-After`/reset headers.
+Inbox and report stores are file-backed with hard caps (10,000
+deliveries, 30-day terminal retention prune).

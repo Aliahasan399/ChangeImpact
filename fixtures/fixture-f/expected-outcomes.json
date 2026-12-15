@@ -1,0 +1,198 @@
+{
+  "cases": [
+    {
+      "id": "opened-standard",
+      "file": "webhooks/opened.json",
+      "event": "pull_request",
+      "deliveryId": "f0000001-0000-4000-8000-000000000001",
+      "signature": "valid",
+      "expect": {
+        "http": 202,
+        "accepted": true,
+        "state": "queued"
+      }
+    },
+    {
+      "id": "reopened",
+      "file": "webhooks/reopened.json",
+      "event": "pull_request",
+      "deliveryId": "f0000002-0000-4000-8000-000000000002",
+      "signature": "valid",
+      "expect": {
+        "http": 202,
+        "accepted": true,
+        "state": "queued"
+      }
+    },
+    {
+      "id": "synchronize-new-head",
+      "file": "webhooks/synchronize.json",
+      "event": "pull_request",
+      "deliveryId": "f0000003-0000-4000-8000-000000000003",
+      "signature": "valid",
+      "expect": {
+        "http": 202,
+        "accepted": true,
+        "state": "queued"
+      }
+    },
+    {
+      "id": "ready-for-review",
+      "file": "webhooks/ready-for-review.json",
+      "event": "pull_request",
+      "deliveryId": "f0000004-0000-4000-8000-000000000004",
+      "signature": "valid",
+      "expect": {
+        "http": 202,
+        "accepted": true,
+        "state": "queued"
+      }
+    },
+    {
+      "id": "opened-draft",
+      "file": "webhooks/opened-draft.json",
+      "event": "pull_request",
+      "deliveryId": "f0000005-0000-4000-8000-000000000005",
+      "signature": "valid",
+      "expect": {
+        "http": 202,
+        "accepted": true,
+        "state": "held"
+      }
+    },
+    {
+      "id": "synchronize-draft",
+      "file": "webhooks/synchronize-draft.json",
+      "event": "pull_request",
+      "deliveryId": "f0000006-0000-4000-8000-000000000006",
+      "signature": "valid",
+      "expect": {
+        "http": 202,
+        "accepted": true,
+        "state": "held"
+      }
+    },
+    {
+      "id": "closed-ignored",
+      "file": "webhooks/closed.json",
+      "event": "pull_request",
+      "deliveryId": "f0000007-0000-4000-8000-000000000007",
+      "signature": "valid",
+      "expect": {
+        "http": 202,
+        "ignored": true
+      }
+    },
+    {
+      "id": "converted-to-draft-ignored",
+      "file": "webhooks/converted-to-draft.json",
+      "event": "pull_request",
+      "deliveryId": "f0000008-0000-4000-8000-000000000008",
+      "signature": "valid",
+      "expect": {
+        "http": 202,
+        "ignored": true
+      }
+    },
+    {
+      "id": "edited-unsupported",
+      "file": "webhooks/edited.json",
+      "event": "pull_request",
+      "deliveryId": "f0000009-0000-4000-8000-000000000009",
+      "signature": "valid",
+      "expect": {
+        "http": 202,
+        "ignored": true
+      }
+    },
+    {
+      "id": "push-event-ignored",
+      "file": "webhooks/push.json",
+      "event": "push",
+      "deliveryId": "f0000010-0000-4000-8000-000000000010",
+      "signature": "valid",
+      "expect": {
+        "http": 202,
+        "ignored": true
+      }
+    },
+    {
+      "id": "malformed-signed",
+      "file": "webhooks/malformed.json",
+      "event": "pull_request",
+      "deliveryId": "f0000011-0000-4000-8000-000000000011",
+      "signature": "valid",
+      "expect": {
+        "http": 400
+      }
+    },
+    {
+      "id": "missing-installation",
+      "file": "webhooks/missing-installation.json",
+      "event": "pull_request",
+      "deliveryId": "f0000012-0000-4000-8000-000000000012",
+      "signature": "valid",
+      "expect": {
+        "http": 202,
+        "accepted": true,
+        "state": "queued"
+      }
+    },
+    {
+      "id": "fork-deleted-head",
+      "file": "webhooks/fork-deleted-head.json",
+      "event": "pull_request",
+      "deliveryId": "f0000013-0000-4000-8000-000000000013",
+      "signature": "valid",
+      "expect": {
+        "http": 202,
+        "accepted": true,
+        "state": "queued"
+      }
+    },
+    {
+      "id": "duplicate-delivery",
+      "file": "webhooks/opened.json",
+      "event": "pull_request",
+      "deliveryId": "f0000014-0000-4000-8000-000000000014",
+      "signature": "valid",
+      "repeat": 2,
+      "expect": {
+        "http": 202,
+        "accepted": true,
+        "deduplicated": true,
+        "state": "queued"
+      }
+    },
+    {
+      "id": "invalid-signature",
+      "file": "webhooks/opened.json",
+      "event": "pull_request",
+      "deliveryId": "f0000015-0000-4000-8000-000000000015",
+      "signature": "invalid",
+      "expect": {
+        "http": 401
+      }
+    },
+    {
+      "id": "missing-signature",
+      "file": "webhooks/opened.json",
+      "event": "pull_request",
+      "deliveryId": "f0000016-0000-4000-8000-000000000016",
+      "signature": "missing",
+      "expect": {
+        "http": 401
+      }
+    },
+    {
+      "id": "missing-delivery-header",
+      "file": "webhooks/opened.json",
+      "event": "pull_request",
+      "deliveryId": null,
+      "signature": "valid",
+      "expect": {
+        "http": 400
+      }
+    }
+  ]
+}
