@@ -63,6 +63,27 @@ describe("init", () => {
     expect(await other.cursorKey()).toBe(await store.cursorKey());
   });
 
+  it("corrupt cursor.key fails init (MEDIUM-3)", async () => {
+    const first = new FileServerStore(dir);
+    await first.init();
+    await fs.writeFile(path.join(dir, "cursor.key"), "xyz\n", "utf8");
+    const fresh = new FileServerStore(dir);
+    await expect(fresh.init()).rejects.toMatchObject({ code: "STORE_CORRUPT" });
+  });
+
+  it("validateReady never recreates deleted files (MEDIUM-4)", async () => {
+    const store = new FileServerStore(dir);
+    await store.init();
+    await store.validateReady();
+    await fs.rm(path.join(dir, "tokens.json"));
+    await expect(store.validateReady()).rejects.toMatchObject({
+      code: "STORE_CORRUPT",
+    });
+    await expect(fs.stat(path.join(dir, "tokens.json"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+  });
+
   it("corrupt tokens file fails init closed", async () => {
     const store = new FileServerStore(dir);
     await store.init();

@@ -18,6 +18,12 @@ export async function main(): Promise<number> {
     );
     return 2;
   }
+  const loopbackHosts = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
+  if (!loopbackHosts.has(config.host)) {
+    process.stderr.write(
+      `${JSON.stringify({ event: "server.network_warning", host: config.host, message: "Non-loopback bind without TLS is unsafe for bearer tokens." })}\n`,
+    );
+  }
   const store = new FileServerStore(config.dataDir);
   try {
     await store.init();

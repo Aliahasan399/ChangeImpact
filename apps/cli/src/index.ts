@@ -1275,7 +1275,7 @@ export async function executeServerTokenList(
   }
   for (const record of tokens) {
     print(
-      `${record.tokenId} scopes=${record.scopes.join(",")} label=${record.label ?? "-"} created=${record.createdAt} expires=${record.expiresAt ?? "never"} revoked=${record.revokedAt ?? "-"}\n`,
+      `${record.tokenId} scopes=${record.scopes.join(",")} label=${sanitizeTerminal(record.label ?? "-")} created=${record.createdAt} expires=${record.expiresAt ?? "never"} revoked=${record.revokedAt ?? "-"}\n`,
     );
   }
   return 0;
@@ -1301,10 +1301,14 @@ export async function executeServerTokenRevoke(
     workspaceId: meta.workspaceId,
     revoked,
   });
+  // Echo only well-formed ids: never reflect arbitrary pasted input.
+  const displayId = /^[0-9a-f-]{36}$/iu.test(options.tokenId)
+    ? options.tokenId
+    : "(invalid id)";
   print(
     revoked
-      ? `Token ${options.tokenId} revoked.\n`
-      : `No active token ${options.tokenId} found.\n`,
+      ? `Token ${displayId} revoked.\n`
+      : `No active token ${displayId} found.\n`,
   );
   return 0;
 }

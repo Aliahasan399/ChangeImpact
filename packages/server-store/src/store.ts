@@ -7,7 +7,7 @@ import {
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { TokenScope } from "@changeimpact/core/api";
+import { TOKEN_SCOPES, type TokenScope } from "@changeimpact/core/api";
 import { z } from "zod";
 
 /**
@@ -90,10 +90,9 @@ export function displayNameForPath(
 ): string {
   const p = platform === "win32" ? path.win32 : path.posix;
   const base = p.basename(canonicalPath);
-  const cleaned = base
-    .replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, "")
-    .trim()
-    .slice(0, 128);
+  const cleaned = [...base.replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, "").trim()]
+    .slice(0, 128)
+    .join("");
   return cleaned.length > 0 ? cleaned : "repository";
 }
 
@@ -180,8 +179,12 @@ export async function withStoreLock<T>(
           "utf8",
         );
       } catch (writeError) {
+        // Unlink only our own lock (token check), never a successor's.
         await handle.close().catch(() => undefined);
-        await fs.unlink(lockPath).catch(() => undefined);
+        const current = await readLockFile(lockPath);
+        if (current === null || current.token === token) {
+          await fs.unlink(lockPath).catch(() => undefined);
+        }
         throw writeError;
       }
       await handle.close();
@@ -207,12 +210,33 @@ export async function withStoreLock<T>(
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
   }
+  // Heartbeat (MEDIUM-5): a holder whose mutation legitimately exceeds
+  // the stale window refreshes mtime so its lock is never stealable.
+  const heartbeat = setInterval(() => {
+    void fs.utimes(lockPath, new Date(), new Date()).catch(() => undefined);
+  }, 5000);
+  heartbeat.unref();
   try {
     return await fn();
   } finally {
+    clearInterval(heartbeat);
     const current = await readLockFile(lockPath);
     if (current !== null && current.token === token) {
-      await fs.unlink(lockPath).catch(() => undefined);
+      // Release via rename-to-trash + token verify (MEDIUM-5): if we
+      // renamed a successor's lock by race, link it back when free.
+      const trash = `${lockPath}.release.${process.pid}.${randomUUID()}`;
+      try {
+        await fs.rename(lockPath, trash);
+        const moved = await readLockFile(trash);
+        if (moved !== null && moved.token === token) {
+          await fs.unlink(trash).catch(() => undefined);
+        } else {
+          await fs.link(trash, lockPath).catch(() => undefined);
+          await fs.unlink(trash).catch(() => undefined);
+        }
+      } catch {
+        // Lock already gone (stolen and released) — nothing to do.
+      }
     }
   }
 }
@@ -323,7 +347,7 @@ const TokenRecordSchema = z.strictObject({
   tokenId: z.string().uuid(),
   workspaceId: z.string().min(1),
   secretHash: z.string().regex(/^[a-f0-9]{64}$/u),
-  scopes: z.array(z.string().min(1)).max(16),
+  scopes: z.array(z.enum(TOKEN_SCOPES)).max(16),
   label: z.string().max(128).nullable(),
   createdAt: z.string().min(1),
   expiresAt: z.string().min(1).nullable(),
@@ -417,21 +441,42 @@ export class FileServerStore {
       { version: 1, repositories: [] },
       RepositoriesFileSchema,
     );
-    // Validate existing files fail-closed at boot.
+    // Validate existing files fail-closed at boot (incl. cursor key).
     await readJsonCapped(this.tokensPath(), TokenFileSchema);
     await readJsonCapped(this.repositoriesPath(), RepositoriesFileSchema);
+    await this.readCursorKeyFile();
     this.initialized = true;
     return { workspaceId: meta.workspaceId };
   }
 
+  /**
+   * Validate-only readiness (MEDIUM-4): parses every store file without
+   * creating anything — a deleted file is reported, never recreated.
+   */
+  async validateReady(): Promise<void> {
+    await readJsonCapped(this.metaPath(), ServerMetaSchema);
+    await readJsonCapped(this.tokensPath(), TokenFileSchema);
+    await readJsonCapped(this.repositoriesPath(), RepositoriesFileSchema);
+    const keyText = await fs.readFile(this.cursorKeyPath(), "utf8").catch(() => {
+      throw corruptError();
+    });
+    if (!/^[a-f0-9]{64}$/u.test(keyText.trim())) throw corruptError();
+  }
+
+  /**
+   * Publish-if-absent via temp file + hard link (MEDIUM-2): the final
+   * path appears atomically complete or not at all, so a crashed winner
+   * can never leave a partial file bricking later init() calls.
+   */
   private async createIfMissing<T>(
     file: string,
     value: T | null,
     schema: z.ZodType<T> | null,
     textFactory?: () => string,
   ): Promise<T> {
+    const temp = `${file}.${process.pid}.${randomUUID()}.tmp`;
     try {
-      const handle = await fs.open(file, "wx", 0o600);
+      const handle = await fs.open(temp, "wx", 0o600);
       try {
         const body =
           textFactory !== undefined ? `${textFactory()}\n` : `${JSON.stringify(value)}\n`;
@@ -440,9 +485,14 @@ export class FileServerStore {
       } finally {
         await handle.close();
       }
-    } catch (error) {
-      if ((error as { code?: unknown }).code !== "EEXIST") throw error;
-      // Loser (or pre-existing): read the winner's content below.
+      try {
+        await fs.link(temp, file);
+      } catch (error) {
+        if ((error as { code?: unknown }).code !== "EEXIST") throw error;
+        // Loser (or pre-existing): read the winner's content below.
+      }
+    } finally {
+      await fs.unlink(temp).catch(() => undefined);
     }
     if (textFactory !== undefined) {
       const text = await fs.readFile(file, "utf8");
@@ -458,15 +508,19 @@ export class FileServerStore {
     return meta.workspaceId;
   }
 
-  /** HMAC key material for pagination cursors (hex string, 64 chars). */
-  async cursorKey(): Promise<string> {
-    if (!this.initialized) await this.init();
+  private async readCursorKeyFile(): Promise<string> {
     const text = await fs.readFile(this.cursorKeyPath(), "utf8").catch(() => {
       throw corruptError();
     });
     const key = text.trim();
     if (!/^[a-f0-9]{64}$/u.test(key)) throw corruptError();
     return key;
+  }
+
+  /** HMAC key material for pagination cursors (hex string, 64 chars). */
+  async cursorKey(): Promise<string> {
+    if (!this.initialized) await this.init();
+    return this.readCursorKeyFile();
   }
 
   // --- Tokens (read-through cache: stat per call, R-B) ---
@@ -525,7 +579,7 @@ export class FileServerStore {
         tokenId,
         workspaceId: input.workspaceId,
         secretHash: sha256Hex(secret),
-        scopes: [...input.scopes],
+        scopes: [...input.scopes] as TokenScope[],
         label: input.label,
         createdAt: new Date().toISOString(),
         expiresAt: input.expiresAt,
@@ -569,11 +623,10 @@ export class FileServerStore {
     const tokens = await this.loadTokensFresh();
     const record = tokens.find((entry) => entry.tokenId === tokenId);
     if (record === undefined || record.revokedAt !== null) return null;
-    if (
-      record.expiresAt !== null &&
-      Date.parse(record.expiresAt) <= Date.now()
-    ) {
-      return null;
+    if (record.expiresAt !== null) {
+      const expiresMs = Date.parse(record.expiresAt);
+      // Unparseable expiry fails closed (hand-edited store defense).
+      if (Number.isNaN(expiresMs) || expiresMs <= Date.now()) return null;
     }
     const candidate = Buffer.from(sha256Hex(secret), "hex");
     const stored = Buffer.from(record.secretHash, "hex");

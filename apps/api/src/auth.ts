@@ -57,6 +57,7 @@ export function bearerToken(request: FastifyRequest): string | null {
 
 export type PrincipalVerifier = (
   rawToken: string,
+  request: FastifyRequest,
 ) => Promise<TokenPrincipal | null>;
 
 /** Authenticate (401) when no/invalid bearer token is presented. */
@@ -70,7 +71,7 @@ export function authenticate(verify: PrincipalVerifier) {
       unauthorized(reply);
       return;
     }
-    const principal = await verify(raw);
+    const principal = await verify(raw, request);
     if (principal === null) {
       unauthorized(reply);
       return;

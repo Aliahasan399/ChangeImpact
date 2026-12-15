@@ -174,9 +174,27 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
   const authGuard = (
     ...scopes: TokenScope[]
   ) => [
-    authenticate(async (raw) => {
-      const principal = await store.verifyToken(raw).catch(() => null);
+    authenticate(async (raw, request) => {
+      let principal: Awaited<ReturnType<typeof store.verifyToken>>;
+      try {
+        principal = await store.verifyToken(raw);
+      } catch (error) {
+        // Corrupt store is a server fault (500), not a credential failure.
+        if (error instanceof ServerStoreError) throw error;
+        principal = null;
+      }
       if (principal === null) {
+        // Charge the unauthenticated IP bucket (MEDIUM-1): bogus-token
+        // floods must not bypass the 60/min guard.
+        const ipRetry = limiter.check(
+          `ip:${request.ip}`,
+          config.rateLimits.unauthenticatedPerMinute,
+        );
+        if (ipRetry !== null) {
+          throw Object.assign(new Error("rate-limited"), {
+            retryAfter: ipRetry,
+          });
+        }
         audit({ event: "auth.failure", ip: "redacted" });
         return null;
       }
@@ -203,7 +221,13 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
         ? (error as { statusCode: number }).statusCode
         : 500;
     if (statusCode === 413) {
-      validationFailed(reply, "Request body exceeds the size limit.");
+      sendProblem(
+        reply,
+        413,
+        "validation_failed",
+        "Payload Too Large",
+        "Request body exceeds the size limit.",
+      );
       return;
     }
     if (statusCode === 400) {
@@ -234,7 +258,8 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
 
   app.get("/ready", async (_request, reply) => {
     try {
-      await store.init();
+      // Validate-only (MEDIUM-4): readiness never recreates deleted files.
+      await store.validateReady();
     } catch {
       return sendProblem(
         reply,
@@ -317,10 +342,14 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
         return;
       }
       const gitRepositoryId = resolveRepositoryIdentity(layout.root).id;
+      // Canonical path is realpathed for dedupe (MEDIUM-6): junction/
+      // symlink aliases of one checkout register once. The stored
+      // gitRepositoryId keeps minting parity (path.resolve only, R-A).
+      const canonicalPath = await canonicalizePath(layout.root);
       const { record, created } = await store.registerRepository({
         workspaceId: principal.workspaceId,
-        canonicalPath: layout.root,
-        canonicalKey: canonicalKeyFor(layout.root),
+        canonicalPath,
+        canonicalKey: canonicalKeyFor(canonicalPath),
         gitRepositoryId,
         displayName: displayNameForPath(layout.root),
       });

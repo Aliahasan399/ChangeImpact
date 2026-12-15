@@ -255,6 +255,90 @@ describe("repository registration", () => {
   });
 });
 
+describe("review regression fixes", () => {
+  it("bogus tokens count against the IP rate limit (MEDIUM-1)", async () => {
+    const app = await makeApp({
+      unauthenticatedPerMinute: 3,
+      perTokenPerMinute: 300,
+      analysesPerMinute: 30,
+    });
+    const headers = {
+      authorization: "Bearer ci_00000000-0000-0000-0000-000000000000.bogus",
+    };
+    for (let i = 0; i < 3; i += 1) {
+      const res = await app.inject({
+        method: "GET",
+        url: "/v1/repositories",
+        headers,
+      });
+      expect(res.statusCode).toBe(401);
+    }
+    const limited = await app.inject({
+      method: "GET",
+      url: "/v1/repositories",
+      headers,
+    });
+    expect(limited.statusCode).toBe(429);
+    await app.close();
+  });
+
+  it("/ready is validate-only: deleted store file yields 503 and is not recreated (MEDIUM-4)", async () => {
+    const app = await makeApp();
+    await fs.rm(path.join(dir, "tokens.json"));
+    const res = await app.inject({ method: "GET", url: "/ready" });
+    expect(res.statusCode).toBe(503);
+    await expect(fs.stat(path.join(dir, "tokens.json"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+    await app.close();
+  });
+
+  it("CORS preflight honors the allowlist only", async () => {
+    const app = await makeApp();
+    const allowedRes = await app.inject({
+      method: "OPTIONS",
+      url: "/v1/repositories",
+      headers: { origin: "http://localhost:3000" },
+    });
+    expect(allowedRes.statusCode).toBe(204);
+    expect(allowedRes.headers["access-control-allow-origin"]).toBe(
+      "http://localhost:3000",
+    );
+    const deniedRes = await app.inject({
+      method: "OPTIONS",
+      url: "/v1/repositories",
+      headers: { origin: "https://evil.example" },
+    });
+    expect(deniedRes.headers["access-control-allow-origin"]).toBeUndefined();
+    await app.close();
+  });
+
+  it.skipIf(process.platform !== "win32")(
+    "junction alias registrations dedupe to the existing record (MEDIUM-6)",
+    async () => {
+      const app = await makeApp();
+      const junction = path.join(dir, "repo-alias");
+      await fs.symlink(repoDir, junction, "junction");
+      const first = await app.inject({
+        method: "POST",
+        url: "/v1/repositories",
+        headers: { authorization: `Bearer ${adminToken}` },
+        payload: { path: repoDir },
+      });
+      expect(first.statusCode).toBe(201);
+      const alias = await app.inject({
+        method: "POST",
+        url: "/v1/repositories",
+        headers: { authorization: `Bearer ${adminToken}` },
+        payload: { path: junction },
+      });
+      expect(alias.statusCode).toBe(200);
+      expect(alias.json()).toEqual(first.json());
+      await app.close();
+    },
+  );
+});
+
 describe("request protections", () => {
   it("enforces the unauthenticated rate limit with 429 problem", async () => {
     const app = await makeApp({
