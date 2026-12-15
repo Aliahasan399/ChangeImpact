@@ -1,0 +1,42 @@
+import { describe, expect, it } from "vitest";
+import { originAllowed } from "../src/lib/origin.js";
+
+function requestWith(origin: string | null, url = "http://127.0.0.1:3000/api/auth/login"): Request {
+  const headers = new Headers();
+  if (origin !== null) headers.set("origin", origin);
+  return new Request(url, { headers });
+}
+
+describe("originAllowed (loopback pinning)", () => {
+  it("accepts same-host loopback origins including the dev port", () => {
+    expect(originAllowed(requestWith("http://127.0.0.1:3000"))).toBe(true);
+    expect(originAllowed(requestWith("http://localhost:3000"))).toBe(false);
+    expect(
+      originAllowed(
+        requestWith("http://localhost:3000", "http://localhost:3000/api/auth/login"),
+      ),
+    ).toBe(true);
+    expect(
+      originAllowed(
+        requestWith("http://[::1]:3000", "http://[::1]:3000/api/auth/login"),
+      ),
+    ).toBe(true);
+  });
+
+  it("rejects cross-origin, foreign hosts (rebinding), and missing Origin", () => {
+    expect(originAllowed(requestWith("https://evil.example"))).toBe(false);
+    expect(originAllowed(requestWith(null))).toBe(false);
+    // DNS-rebinding shape: attacker domain Host, loopback resolution is
+    // irrelevant — hostname is not a loopback literal.
+    expect(
+      originAllowed(
+        requestWith(
+          "http://evil.example:3000",
+          "http://evil.example:3000/api/auth/login",
+        ),
+      ),
+    ).toBe(false);
+    // Loopback name but a different port than the request host.
+    expect(originAllowed(requestWith("http://127.0.0.1:9999"))).toBe(false);
+  });
+});
