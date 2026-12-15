@@ -20,13 +20,16 @@ export default defineConfig({
       "@changeimpact/server-store": source(
         "./packages/server-store/src/index.ts",
       ),
+      "@": source("./apps/web/src"),
     },
   },
   test: {
     environment: "node",
     include: [
       "packages/**/test/**/*.test.ts",
+      "packages/**/test/**/*.test.tsx",
       "apps/**/test/**/*.test.ts",
+      "apps/**/test/**/*.test.tsx",
       "test/**/*.test.ts",
     ],
     exclude: ["**/node_modules/**", "**/dist/**"],

@@ -2,5 +2,8 @@ packages:
   - "packages/*"
   - "apps/*"
 
+minimumReleaseAgeExclude:
+  - '@types/react@19.3.4'
+
 onlyBuiltDependencies:
   - esbuild
