@@ -45,14 +45,26 @@ function oneOf<T extends readonly string[]>(
 
 export function parseFindingsParams(params: ParamBag): FindingsParams {
   const dropped: string[] = [];
-  const band = oneOf(first(params, "band"), RISK_BANDS);
-  if (first(params, "band") !== undefined && band === undefined) dropped.push("band");
-  const classification = oneOf(first(params, "classification"), CLASSIFICATIONS);
-  if (first(params, "classification") !== undefined && classification === undefined) {
+  // Empty values ("Any" selects submit band=) mean absent, never dropped.
+  const bandRaw = first(params, "band");
+  const band = oneOf(bandRaw, RISK_BANDS);
+  if (bandRaw !== undefined && bandRaw.length > 0 && band === undefined) dropped.push("band");
+  const classificationRaw = first(params, "classification");
+  const classification = oneOf(classificationRaw, CLASSIFICATIONS);
+  if (
+    classificationRaw !== undefined &&
+    classificationRaw.length > 0 &&
+    classification === undefined
+  ) {
     dropped.push("classification");
   }
-  const certainty = oneOf(first(params, "certainty"), CERTAINTIES);
-  if (first(params, "certainty") !== undefined && certainty === undefined) {
+  const certaintyRaw = first(params, "certainty");
+  const certainty = oneOf(certaintyRaw, CERTAINTIES);
+  if (
+    certaintyRaw !== undefined &&
+    certaintyRaw.length > 0 &&
+    certainty === undefined
+  ) {
     dropped.push("certainty");
   }
   const minRaw = first(params, "minConfidence");
@@ -77,7 +89,12 @@ export function parseFindingsParams(params: ParamBag): FindingsParams {
   const limit = (FINDING_LIMITS as readonly number[]).includes(limitRaw)
     ? limitRaw
     : 50;
-  if (first(params, "limit") !== undefined && !(FINDING_LIMITS as readonly number[]).includes(limitRaw)) {
+  const limitParam = first(params, "limit");
+  if (
+    limitParam !== undefined &&
+    limitParam.length > 0 &&
+    !(FINDING_LIMITS as readonly number[]).includes(limitRaw)
+  ) {
     dropped.push("limit");
   }
   return {
@@ -131,11 +148,21 @@ export function parseGraphParams(params: ParamBag): GraphParams {
   if (rootRaw !== undefined && rootRaw.length > 0 && rootId === undefined) {
     dropped.push("rootId");
   }
-  const depthRaw = Number(first(params, "depth") ?? "2");
+  const depthParam = first(params, "depth");
+  const depthRaw =
+    depthParam === undefined || depthParam.length === 0
+      ? 2
+      : Number(depthParam);
   const depthValid =
     Number.isInteger(depthRaw) && depthRaw >= 0 && depthRaw <= 4;
   const depth = depthValid ? depthRaw : 2;
-  if (first(params, "depth") !== undefined && !depthValid) dropped.push("depth");
+  if (
+    depthParam !== undefined &&
+    depthParam.length > 0 &&
+    !depthValid
+  ) {
+    dropped.push("depth");
+  }
   return { rootId, depth, dropped };
 }
 

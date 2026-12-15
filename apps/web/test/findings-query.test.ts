@@ -51,6 +51,21 @@ describe("parseFindingsParams", () => {
     ).toContain("cursor");
   });
 
+  it("treats empty filter values (Any selects) as absent, not dropped", () => {
+    const parsed = parseFindingsParams({
+      band: "",
+      classification: "",
+      certainty: "",
+      limit: "",
+      minConfidence: "",
+    });
+    expect(parsed.dropped).toEqual([]);
+    expect(parsed.band).toBeUndefined();
+    expect(parsed.limit).toBe(50);
+    expect(parseGraphParams({ depth: "" }).depth).toBe(2);
+    expect(parseGraphParams({ depth: "" }).dropped).toEqual([]);
+  });
+
   it("formats percents at rounding boundaries", () => {
     expect(formatPercent(0)).toBe("0%");
     expect(formatPercent(1)).toBe("100%");
