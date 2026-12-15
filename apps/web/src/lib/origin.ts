@@ -9,7 +9,9 @@ export function originAllowed(request: Request): boolean {
   if (origin === null) return false;
   try {
     const originUrl = new URL(origin);
-    const host = new URL(request.url).hostname;
+    // Compare host (with port) to host — hostname alone drops the port
+    // and would reject every legitimate :3000 browser origin.
+    const host = new URL(request.url).host;
     const loopback = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
     return loopback.has(originUrl.hostname) && originUrl.host === host;
   } catch {
