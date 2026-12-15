@@ -65,3 +65,21 @@ The AI stage is per-finding, not per-run: preparation adds ~1 ms to one
 load, but deterministic paths never invoke it). Provider latency/cost is
 bounded by the configured timeout and payload budget, never by retries
 (none exist).
+
+## Phase 6 — API/dashboard (local Windows, production builds)
+
+Measured by the Playwright e2e suite (`apps/web/e2e`, local run 2026-12-15):
+
+| Operation | Time |
+| --- | --- |
+| Full e2e suite (7 tests: unauthorized, seeded flow + axe ×4 pages, settings, start-analysis, Lighthouse) | ~1.5 min total |
+| Seeded dashboard flow (login → runs → summary → findings filter → detail → graph, axe each page) | 12.0 s |
+| Start analysis via UI on a 2-commit fixture repo (submit → SSE live progress → completed → findings) | 15.3 s (test wall clock incl. browser/server overhead) |
+| Lighthouse accessibility audit of `/login` (headless Chromium) | 32.4 s (test wall clock; score ≥ 0.95 gate) |
+
+Server-side bounds (by construction, ADR-033): analyses run with bounded
+concurrency (default 1, max 4); SSE logs retained per run (≤500 events /
+256 KiB); findings/graph queries are cursor-paginated and capped
+(≤200 findings/page, graph defaults 200 nodes / 400 edges, schema max
+500/1000); request bodies capped at 1 MiB streamed. CI runs the same e2e
+suite in the dedicated `e2e` workflow job.

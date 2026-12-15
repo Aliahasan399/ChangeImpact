@@ -147,3 +147,35 @@ jobs:
 
       - name: Coverage
         run: pnpm test:coverage
+
+  e2e:
+    name: e2e / Playwright + axe + Lighthouse (ubuntu-latest)
+    runs-on: ubuntu-latest
+    env:
+      TURBO_TELEMETRY_DISABLED: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.9.0
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: Build
+        run: pnpm build
+
+      - name: Install Playwright Chromium
+        run: pnpm --filter @changeimpact/web exec playwright install --with-deps chromium
+
+      - name: Playwright e2e (axe + Lighthouse gates)
+        run: pnpm --filter @changeimpact/web test:e2e

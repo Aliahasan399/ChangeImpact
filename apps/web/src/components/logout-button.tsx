@@ -1,11 +1,9 @@
 "use client";
 
-import { useRouter } from "next/navigation";
 import { LogOut } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
 export function LogoutButton() {
-  const router = useRouter();
   return (
     <Button
       variant="ghost"
@@ -14,8 +12,8 @@ export function LogoutButton() {
           method: "POST",
           headers: { "x-changeimpact-request": "1" },
         }).catch(() => undefined);
-        router.push("/login");
-        router.refresh();
+        // Hard navigation: drops any cached authenticated RSC payloads.
+        window.location.assign("/login");
       }}
     >
       <LogOut aria-hidden="true" className="h-4 w-4" />

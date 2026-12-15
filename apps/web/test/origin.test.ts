@@ -23,6 +23,19 @@ describe("originAllowed (loopback pinning)", () => {
     ).toBe(true);
   });
 
+  it("accepts Host-header match when Next rewrites request.url host to localhost", () => {
+    // next start rewrites request.url to http://localhost:3000/... even
+    // when the browser used http://127.0.0.1:3000 (Host header preserved).
+    const headers = new Headers({
+      origin: "http://127.0.0.1:3000",
+      host: "127.0.0.1:3000",
+    });
+    const request = new Request("http://localhost:3000/api/auth/login", {
+      headers,
+    });
+    expect(originAllowed(request)).toBe(true);
+  });
+
   it("rejects cross-origin, foreign hosts (rebinding), and missing Origin", () => {
     expect(originAllowed(requestWith("https://evil.example"))).toBe(false);
     expect(originAllowed(requestWith(null))).toBe(false);

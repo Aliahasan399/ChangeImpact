@@ -16,7 +16,16 @@ export interface WebSession {
   expiresAt: number;
 }
 
-const sessions = new Map<string, WebSession>();
+// globalThis singleton: route handlers and RSC pages may load this module
+// as separate instances in one process (Turbopack chunk graphs); a plain
+// module-level Map would silently split the session store.
+const globalStore = globalThis as unknown as Record<
+  string,
+  Map<string, WebSession> | undefined
+>;
+const sessions: Map<string, WebSession> =
+  globalStore["__changeimpactWebSessions"] ??
+  (globalStore["__changeimpactWebSessions"] = new Map());
 
 export function apiBaseUrl(): string {
   const raw = process.env["CHANGEIMPACT_API_URL"];

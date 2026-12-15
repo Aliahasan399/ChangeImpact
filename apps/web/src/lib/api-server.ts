@@ -1,5 +1,5 @@
 import { cookies } from "next/headers";
-import { apiBaseUrl, destroySession, getSession, SESSION_COOKIE, type WebSession } from "./session";
+import { apiBaseUrl, destroySession, getSession, SESSION_COOKIE, type WebSession } from "@/lib/session";
 
 /** Server-only API access: bearer token never leaves the Next process. */
 

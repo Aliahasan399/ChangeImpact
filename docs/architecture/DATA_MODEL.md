@@ -421,3 +421,25 @@ Rules:
 - Evidence is deduplicated and referenced by ID.
 - `ai` is `null` in deterministic mode; when present it is marked `nonDeterministic`.
 - Unknown/new fields are rejected by strict validators, not ignored.
+
+## Phase 6 addendum — server store layout (ADR-033)
+
+Transitional file-backed store (`@changeimpact/server-store`) under the
+server data dir. All writes are atomic (temp + rename/link) under a
+heartbeat lock with stale-steal; corrupt files fail closed.
+
+- **Workspace meta + tokens**: token secrets stored only as SHA-256 hashes;
+  read-through mtime/size cache; `wx`-init via temp + hard-link publish.
+- **Repositories**: API record UUID + `gitRepositoryId` (hex64 config digest)
+  + sanitized display name; canonical-path dedupe within the workspace. No
+  filesystem paths in API representations.
+- **Runs**: record binding the report pair (`change` + `impact` texts),
+  idempotency request-hash + key-hash, status machine
+  `queued → running → completed|failed` (+ queued-only `cancelled`),
+  summary counts, retained SSE log (≤500 events / 256 KiB) with persisted
+  `nextEventSeq`. Restart recovery marks `queued|running` as
+  `failed/interrupted` unless a completed report pair is adopted.
+- **Cursors**: HMAC-signed, bound to run + filter hash; canonical base64url.
+- **AI consent**: `@changeimpact/ai` consent store at `<data-dir>/ai/`
+  (server-dir store, never a repo working tree), keyed by `gitRepositoryId`,
+  bound to the server-env provider identity.

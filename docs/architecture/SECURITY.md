@@ -288,3 +288,24 @@ Required in CI when the corresponding phase is implemented. Scanner/path tests b
 14. Webhook with bad signature is rejected; duplicate delivery is idempotent.
 15. AI call without consent returns `E_AI_CONSENT_REQUIRED` and makes no network request.
 16. AI response citing unknown evidence IDs is rejected.
+
+## Phase 6 addendum — HTTP/dashboard/AI boundary (ADR-033)
+
+- Loopback bind by default; CORS allowlist only; rate limits (unauth, per-token,
+  per-token analyses, SSE token bucket); 1 MiB body/depth caps.
+- Bearer tokens hashed at rest, shown once; scopes required (no defaults);
+  corrupt auth storage → 500 fail-closed, never 401. Single-workspace
+  isolation: cross-workspace ids → 404. Repository responses contain no
+  filesystem paths.
+- Problem+JSON errors use fixed details: no stacks, absolute paths, secrets,
+  raw tokens, provider URLs/bodies, prompts, or payloads in responses, logs,
+  audit events, or browser storage.
+- Browser session: 32-byte sid, `HttpOnly; SameSite=Strict`, TLS-aware
+  `Secure`; token only in Next-process memory. Mutating proxy calls require
+  same-origin `Origin` (loopback-pinned) + `x-changeimpact-request: 1`.
+  Proxy confines paths to `/v1/*` and caps streamed bodies before buffering.
+- Server AI: disabled by default; identity/budget/keys from server env only
+  (per-request resolution); consent status returns booleans + policyVersion
+  only (no endpoint/model/budget disclosure); explanations require
+  `ai:invoke` + recorded consent + `confirm:true`; artifacts never mutate
+  reports. Revocation always applies, including corrupt-store reset.

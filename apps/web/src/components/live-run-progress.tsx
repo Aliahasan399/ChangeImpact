@@ -103,6 +103,17 @@ export function LiveRunProgress({
     };
   }, [runId, router]);
 
+  // The server emits the terminal event BEFORE persisting the terminal
+  // transition (so replay never loses it), so a single refresh on `done`
+  // can race a still-running snapshot. Poll-refresh while mounted; the
+  // component unmounts once the server renders the terminal state.
+  useEffect(() => {
+    const timer = setInterval(() => {
+      if (!document.hidden) router.refresh();
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [router]);
+
   const percent =
     progress.stageIndex !== null && progress.stageCount !== null && progress.stageCount > 0
       ? Math.min(100, Math.round(((progress.stageIndex + 1) / progress.stageCount) * 100))

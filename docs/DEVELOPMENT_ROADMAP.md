@@ -1,6 +1,6 @@
 # Development Roadmap — ChangeImpact
 
-Status: Phases 0–5 complete and CI-verified (Windows + Linux matrix); Phase 6 in progress under ADR-033 (Phase 5 delivered under ADR-032)  
+Status: Phases 0–6 complete and CI-verified (Windows + Linux matrix); Phase 6 delivered under ADR-033 (Phase 5 under ADR-032)  
 Rule: a milestone is complete only when its acceptance criteria and tests pass in CI on Windows and Linux.
 
 ## Phase summary
@@ -14,6 +14,7 @@ Rule: a milestone is complete only when its acceptance criteria and tests pass i
 | 4 | Test & risk intelligence | Test recommendations, explainable risk, Markdown report | 3 |
 | 5 | AI intelligence | Consent-gated, evidence-only explanations | 4 |
 | 6 | Web dashboard | Run/findings/graph UI over the API | 3 (API), 4 |
+| 6 | …as implemented (ADR-033) | Fastify API + Next.js dashboard, token auth, SSE, server AI | 5 |
 | 7 | CLI & GitHub integration | CI gate, PR comments, check runs | 4 |
 | 8 | Production hardening | Persistence, queue, observability, release | 6, 7 |
 
@@ -534,3 +535,20 @@ Start **Phase 1** with a narrow vertical slice:
 4. Add Fixture A golden tests + Windows/Linux CI.
 
 Do not start Phase 2 until Phase 1 acceptance criteria pass. The engine, not the UI, is the product's foundation.
+
+---
+
+## Phase 6 — Local API + web dashboard (ADR-033)
+
+**Status: complete.** Milestones: P6-0 design (ADR-033 + R-A…R-L), P6-1 API
+foundation + token auth + repository registration, P6-2 run lifecycle +
+SSE + idempotency + recovery, P6-3 query API (findings/detail/evidence/
+reports/graph), P6-4 Next.js web foundation (HttpOnly session proxy, runs
+dashboard), P6-5 findings/evidence/graph UI, P6-6 live SSE + Settings +
+server-side AI consent/explanations, P6-7 Playwright/axe/Lighthouse gates +
+docs. Each milestone shipped as its own reviewed, CI-verified merge-commit
+PR. Phase 7 (GitHub App) and Phase 8 (PostgreSQL/queue/multi-tenant) were
+explicitly excluded; the file-backed store is the documented transitional
+persistence with a Phase-8 swap path. Details:
+[phase6-server-guide.md](phase6-server-guide.md),
+[PHASE6_IMPLEMENTATION_REPORT.md](PHASE6_IMPLEMENTATION_REPORT.md).
