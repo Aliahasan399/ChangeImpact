@@ -33,12 +33,16 @@ interface FakeCheck {
   name: string;
   external_id: string | null;
   status: string;
+  conclusion: string | null;
+  annotations: unknown[];
 }
 
 const fake = {
   headSha: "",
   checks: [] as FakeCheck[],
+  comments: [] as Array<{ id: number; body: string }>,
   nextCheckId: 9001,
+  nextCommentId: 5001,
   tokenCalls: 0,
 };
 
@@ -87,12 +91,16 @@ async function fakeGitHubFetch(
       name: string;
       external_id?: string;
       status: string;
+      conclusion?: string;
+      output?: { annotations?: unknown[] };
     };
     const created: FakeCheck = {
       id: fake.nextCheckId,
       name: body.name,
       external_id: body.external_id ?? null,
       status: body.status,
+      conclusion: body.conclusion ?? null,
+      annotations: body.output?.annotations ?? [],
     };
     fake.nextCheckId += 1;
     fake.checks.push(created);
@@ -101,9 +109,48 @@ async function fakeGitHubFetch(
   if (target.includes("/check-runs/") && method === "PATCH") {
     const id = Number(target.split("/check-runs/")[1]);
     const found = fake.checks.find((c) => c.id === id);
-    const body = JSON.parse(String(init?.body ?? "{}")) as { status?: string };
-    if (found !== undefined && body.status !== undefined) found.status = body.status;
+    const body = JSON.parse(String(init?.body ?? "{}")) as {
+      status?: string;
+      conclusion?: string;
+      output?: { annotations?: unknown[] };
+    };
+    if (found !== undefined) {
+      if (body.status !== undefined) found.status = body.status;
+      if (body.conclusion !== undefined) found.conclusion = body.conclusion;
+      if (body.output?.annotations !== undefined) {
+        found.annotations = [...found.annotations, ...body.output.annotations];
+      }
+    }
     return json(200, { id });
+  }
+  if (target.includes("/issues/comments/") && method === "GET") {
+    const id = Number(target.split("/issues/comments/")[1]?.split("?")[0]);
+    const found = fake.comments.find((c) => c.id === id);
+    return found !== undefined
+      ? json(200, { ...found, user: { login: "changeimpact[bot]" } })
+      : json(404, { message: "not found" });
+  }
+  if (target.includes("/issues/comments/") && method === "PATCH") {
+    const id = Number(target.split("/issues/comments/")[1]?.split("?")[0]);
+    const found = fake.comments.find((c) => c.id === id);
+    const body = JSON.parse(String(init?.body ?? "{}")) as { body?: string };
+    if (found === undefined) return json(404, { message: "not found" });
+    if (body.body !== undefined) found.body = body.body;
+    return json(200, { id: found.id });
+  }
+  const pathOnly = target.split("?")[0] ?? target;
+  if (pathOnly.includes("/issues/") && pathOnly.endsWith("/comments") && method === "GET") {
+    return json(
+      200,
+      fake.comments.map((c) => ({ ...c, user: { login: "changeimpact[bot]" } })),
+    );
+  }
+  if (pathOnly.includes("/issues/") && pathOnly.endsWith("/comments") && method === "POST") {
+    const body = JSON.parse(String(init?.body ?? "{}")) as { body?: string };
+    const created = { id: fake.nextCommentId, body: body.body ?? "" };
+    fake.nextCommentId += 1;
+    fake.comments.push(created);
+    return json(201, created);
   }
   return json(404, { message: "not found" });
 }
@@ -208,7 +255,9 @@ async function waitFor(
 beforeEach(async () => {
   deliveryCounter = 0;
   fake.checks = [];
+  fake.comments = [];
   fake.nextCheckId = 9001;
+  fake.nextCommentId = 5001;
   fake.tokenCalls = 0;
   dir = await fs.mkdtemp(path.join(os.tmpdir(), "changeimpact-ghpr-"));
   repoDir = path.join(dir, "mirror");
@@ -267,6 +316,16 @@ describe("PR analysis orchestration (P7-3)", () => {
     });
     const record = await store.getGitHubDelivery(deliveryId);
     expect(record?.outcome).toMatchObject({ kind: "completed", conclusion: "success" });
+    await waitFor("delivery published", async () => {
+      const r = await store.getGitHubDelivery(deliveryId);
+      return r?.publishedAt !== null && r?.publishedAt !== undefined;
+    });
+    expect(fake.comments).toHaveLength(1);
+    expect(fake.comments[0]?.body).toContain(
+      "<!-- changeimpact:pr:111:12 -->",
+    );
+    expect(fake.checks[0]?.status).toBe("completed");
+    expect(fake.checks[0]?.conclusion).toBe("success");
     expect(record?.checkRunId).toBe(9001);
     expect(record?.semanticKey).toMatch(/^[0-9a-f]{64}$/u);
     expect(record?.runId).not.toBeNull();
@@ -305,6 +364,13 @@ describe("PR analysis orchestration (P7-3)", () => {
     });
     expect(await store.listRunIndex(workspaceId)).toHaveLength(2);
     expect(fake.checks).toHaveLength(2);
+    await waitFor("second delivery published", async () => {
+      const r2 = await store.getGitHubDelivery(delivery2);
+      return r2?.publishedAt !== null && r2?.publishedAt !== undefined;
+    });
+    // Same single comment, updated in place for the new head.
+    expect(fake.comments).toHaveLength(1);
+    expect(fake.checks[1]?.status).toBe("completed");
     await app.close();
   });
 
@@ -374,6 +440,13 @@ describe("PR analysis orchestration (P7-3)", () => {
       reason: "mirror-missing-commit",
       conclusion: "neutral",
     });
+    await waitFor("unsupported delivery published", async () => {
+      const r = await store.getGitHubDelivery(deliveryId);
+      return r?.publishedAt !== null && r?.publishedAt !== undefined;
+    });
+    expect(fake.comments).toHaveLength(1);
+    expect(fake.comments[0]?.body).toContain("mirror-missing-commit");
+    expect(fake.checks.some((c) => c.conclusion === "neutral")).toBe(true);
     await app.close();
   });
 });

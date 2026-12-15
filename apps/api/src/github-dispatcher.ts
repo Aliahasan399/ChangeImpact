@@ -3,6 +3,7 @@ import {
   GitHubRestClient,
   InstallationTokenManager,
   processDelivery,
+  publishDelivery,
   GITHUB_POLICY_VERSION,
   type AnalysisRunOutcome,
   type DeliveryView,
@@ -11,7 +12,7 @@ import {
   type GitHubWorkPorts,
   type ProcessOutcome,
 } from "@changeimpact/github";
-import { parseImpactReport } from "@changeimpact/report";
+import { parseChangeReport, parseImpactReport } from "@changeimpact/report";
 import { GitRepository } from "@changeimpact/git-intel";
 import { isChangeImpactError } from "@changeimpact/core";
 import type {
@@ -52,6 +53,8 @@ const WAITING_DELAYS_MS = [
   14 * 3_600_000,
 ];
 const RETRY_DELAYS_MS = [2_000, 10_000, 30_000, 120_000];
+const PUBLISH_DELAYS_MS = [2_000, 10_000, 30_000, 120_000, 300_000];
+const MAX_PUBLISH_ATTEMPTS = 5;
 
 export interface GitHubDispatcherOptions {
   fetchFn?: typeof fetch;
@@ -216,8 +219,180 @@ export class GitHubDispatcher {
         }
         void this.process(record);
       }
+      // Publication sweep: completed deliveries whose publish step has
+      // not finished (crash between analysis and publish, or retryable
+      // publication failures with backoff).
+      const unpublished = await this.store.listUnpublishedGitHubDeliveries(20);
+      for (const record of unpublished) {
+        if (this.active >= this.maxConcurrent) break;
+        if (!this.publishDue(record)) continue;
+        void this.publish(record);
+      }
     } finally {
       this.ticking = false;
+    }
+  }
+
+  private publishDue(record: GitHubDeliveryRecord): boolean {
+    const attempts = record.publishAttempts ?? 0;
+    if (attempts === 0) return true;
+    const updatedMs = Date.parse(record.updatedAt);
+    if (!Number.isFinite(updatedMs)) return true;
+    const delay =
+      PUBLISH_DELAYS_MS[Math.min(attempts - 1, PUBLISH_DELAYS_MS.length - 1)] ??
+      0;
+    return Date.now() - updatedMs >= delay;
+  }
+
+  private async publish(record: GitHubDeliveryRecord): Promise<void> {
+    if (this.inflight.has(record.deliveryId)) return;
+    this.inflight.add(record.deliveryId);
+    this.active += 1;
+    try {
+      // Serialize publication per PR: comment/check list-then-create
+      // must never race across deliveries for the same PR (review F2).
+      await this.upsertMutex.run(
+        `${record.repositoryId}:${record.pullNumber}`,
+        () => this.publishLocked(record),
+      );
+    } finally {
+      this.inflight.delete(record.deliveryId);
+      this.active -= 1;
+    }
+  }
+
+  private async publishLocked(record: GitHubDeliveryRecord): Promise<void> {
+    try {
+      const client = new GitHubRestClient({
+        tokenProvider: () =>
+          this.tokenManager.getToken(
+            record.installationId ?? 0,
+            record.repositoryId,
+          ),
+        ...(this.options.fetchFn !== undefined
+          ? { fetchFn: this.options.fetchFn }
+          : {}),
+      });
+      const tokenFor = async (): Promise<string> =>
+        this.tokenManager.getToken(
+          record.installationId ?? 0,
+          record.repositoryId,
+        );
+      const publishResult = await publishDelivery(
+        {
+          deliveryId: record.deliveryId,
+          installationId: record.installationId,
+          repositoryId: record.repositoryId,
+          pullNumber: record.pullNumber,
+          headSha: record.headSha,
+          baseSha: record.baseSha,
+          state: record.state,
+          runId: record.runId,
+          semanticKey: record.semanticKey,
+          checkRunId: record.checkRunId ?? null,
+          commentId: record.commentId ?? null,
+          publishedAt: record.publishedAt ?? null,
+          annotationsSent: record.annotationsSent ?? null,
+          effectiveConfig: record.effectiveConfig ?? null,
+          outcome: record.outcome ?? null,
+        },
+        {
+          getToken: tokenFor,
+          getPullRequestHead: async (_token, repositoryId, pullNumber) =>
+            client.getPullRequestHead(repositoryId, pullNumber),
+          listIssueComments: async (_token, repositoryId, pullNumber) =>
+            client.listIssueComments(repositoryId, pullNumber),
+          getIssueComment: async (_token, repositoryId, commentId) =>
+            client.getIssueComment(repositoryId, commentId),
+          createIssueComment: async (_token, repositoryId, pullNumber, body) =>
+            client.createIssueComment(repositoryId, pullNumber, body),
+          updateIssueComment: async (_token, repositoryId, commentId, body) =>
+            client.updateIssueComment(repositoryId, commentId, body),
+          listCheckRuns: async (_token, repositoryId, headSha, checkName) =>
+            client.listCheckRuns(repositoryId, headSha, checkName),
+          createCheckRun: async (_token, repositoryId, input) =>
+            client.createCheckRun(repositoryId, input),
+          updateCheckRun: async (_token, repositoryId, checkId, input) =>
+            client.updateCheckRun(repositoryId, checkId, input),
+          loadReports: async (runId) => {
+            try {
+              const [impactText, changeText] = await Promise.all([
+                this.store.loadReportText(runId, "impact"),
+                this.store.loadReportText(runId, "change"),
+              ]);
+              if (impactText === null || changeText === null) return null;
+              const impact = parseImpactReport(
+                JSON.parse(impactText) as unknown,
+              );
+              if (impact.schemaVersion !== "1.1") return null;
+              return {
+                impact,
+                change: parseChangeReport(JSON.parse(changeText) as unknown),
+              };
+            } catch {
+              return null;
+            }
+          },
+          updateDelivery: async (deliveryId, patch) => {
+            await this.store.updateGitHubDelivery(deliveryId, patch);
+          },
+        },
+        {
+          failOn: this.effectiveConfig.failOn,
+          prCommentMaxFindings: this.effectiveConfig.prCommentMaxFindings,
+          ...(this.github.publicBaseUrl !== undefined
+            ? { publicBaseUrl: this.github.publicBaseUrl }
+            : {}),
+        },
+      );
+      this.audit({
+        event: "github.delivery.publish",
+        deliveryId: record.deliveryId,
+        outcome: publishResult.kind,
+      });
+    } catch (error) {
+      // Bounded-retry taxonomy: transient/network/rate-limit errors and
+      // recoverable 404/403/auth states retry with backoff; only
+      // config/token-shape failures give up immediately.
+      const code0 =
+        error instanceof Error && "code" in error
+          ? String((error as { code?: unknown }).code ?? "unknown")
+          : "unknown";
+      const immediateGiveUp =
+        code0 === "github_token_invalid" ||
+        code0 === "github_config_invalid" ||
+        code0 === "github_installation_suspended";
+      const attempts = immediateGiveUp
+        ? MAX_PUBLISH_ATTEMPTS
+        : (record.publishAttempts ?? 0) + 1;
+      const code =
+        error instanceof Error && "code" in error
+          ? String((error as { code?: unknown }).code ?? "unknown")
+          : "unknown";
+      this.audit({
+        event: "github.publish_failed",
+        deliveryId: record.deliveryId,
+        code,
+        attempts,
+      });
+      if (attempts >= MAX_PUBLISH_ATTEMPTS) {
+        // Terminal give-up: record stays completed with the failure
+        // visible in lastErrorCode; publishedAt stops the sweep.
+        await this.store
+          .updateGitHubDelivery(record.deliveryId, {
+            publishAttempts: attempts,
+            lastErrorCode: `publish-exhausted:${code}`,
+            publishedAt: new Date().toISOString(),
+          })
+          .catch(() => undefined);
+      } else {
+        await this.store
+          .updateGitHubDelivery(record.deliveryId, {
+            publishAttempts: attempts,
+            lastErrorCode: `publish:${code}`,
+          })
+          .catch(() => undefined);
+      }
     }
   }
 
@@ -265,6 +440,18 @@ export class GitHubDispatcher {
         deliveryId: record.deliveryId,
         outcome: outcome.kind,
       });
+      if (
+        outcome.kind === "analyzed" ||
+        outcome.kind === "unsupported" ||
+        outcome.kind === "failed"
+      ) {
+        const fresh = await this.store.getGitHubDelivery(record.deliveryId);
+        if (fresh !== null) {
+          // Release the claim slot first: publish() re-acquires it.
+          this.inflight.delete(record.deliveryId);
+          await this.publish(fresh);
+        }
+      }
     } catch (error) {
       this.audit({
         event: "github.dispatcher_error",

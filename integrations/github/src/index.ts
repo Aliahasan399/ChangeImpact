@@ -53,3 +53,23 @@ export {
   type MirrorResolution,
   type ProcessOutcome,
 } from "./orchestrator.js";
+export {
+  annotationBatches,
+  buildAnnotations,
+  escapeCommentText,
+  prCommentMarker,
+  renderPrComment,
+  MAX_COMMENT_CHARS,
+  type AnnotationMapping,
+  type CheckAnnotation,
+  type RenderPrCommentInput,
+} from "./comment.js";
+export {
+  isRetryablePublishError,
+  publishDelivery,
+  type PublicationPorts,
+  type PublicationRecordView,
+  type PublishOptions,
+  type PublishOutcome,
+} from "./publisher.js";
+export { coercePersistedEffectiveConfig } from "./semantic.js";

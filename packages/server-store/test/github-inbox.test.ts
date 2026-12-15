@@ -155,6 +155,25 @@ describe("deliveries file size ceiling", () => {
   });
 });
 
+describe("unpublished sweep", () => {
+  it("includes failed deliveries with an outcome and excludes exhausted ones", async () => {
+    const recorded = await store.recordGitHubDelivery(delivery());
+    await store.updateGitHubDelivery(recorded.record.deliveryId, {
+      state: "processing",
+    });
+    await store.updateGitHubDelivery(recorded.record.deliveryId, {
+      state: "failed",
+      outcome: { kind: "failed", reason: "E_GIT", conclusion: "failure" },
+    });
+    const swept = await store.listUnpublishedGitHubDeliveries();
+    expect(swept.map((r) => r.deliveryId)).toContain(recorded.record.deliveryId);
+    await store.updateGitHubDelivery(recorded.record.deliveryId, {
+      publishAttempts: 5,
+    });
+    expect(await store.listUnpublishedGitHubDeliveries()).toEqual([]);
+  });
+});
+
 describe("GitHub bindings", () => {
   it("upserts, lists workspace-scoped, and deletes", async () => {
     const apiRepoId = "123e4567-e89b-42d3-a456-426614174000";
