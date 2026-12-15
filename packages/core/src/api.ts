@@ -263,8 +263,8 @@ export const GraphProjectionResponseSchema = z.strictObject({
   truncated: z.boolean(),
   omittedNodes: z.number().int().nonnegative(),
   omittedEdges: z.number().int().nonnegative(),
-  nodes: z.array(GraphNodeSchema),
-  edges: z.array(GraphEdgeSchema),
+  nodes: z.array(GraphNodeSchema).max(500),
+  edges: z.array(GraphEdgeSchema).max(1000),
 });
 export type GraphProjectionResponse = z.infer<
   typeof GraphProjectionResponseSchema

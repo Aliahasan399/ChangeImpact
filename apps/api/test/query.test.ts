@@ -192,6 +192,31 @@ describe("analysis list", () => {
     expect((filteredOut.json() as { runs: unknown[] }).runs).toHaveLength(0);
     await app.close();
   });
+
+  it("corrupt run records are skipped and counted per page (L5)", async () => {
+    const app = await makeApp();
+    const good = await seedCompletedRun("c");
+    const bad = await seedCompletedRun("d");
+    await fs.writeFile(
+      path.join(dir, "runs", `${bad}.json`),
+      "{corrupt",
+      "utf8",
+    );
+    const res = await app.inject({
+      method: "GET",
+      url: "/v1/analyses",
+      headers: { authorization: `Bearer ${readerToken}` },
+    });
+    expect(res.statusCode).toBe(200);
+    const body = res.json() as {
+      runs: { id: string }[];
+      corruptRunCount: number;
+    };
+    expect(body.runs.map((r) => r.id)).toContain(good);
+    expect(body.runs.map((r) => r.id)).not.toContain(bad);
+    expect(body.corruptRunCount).toBe(1);
+    await app.close();
+  });
 });
 
 describe("findings query API", () => {
@@ -394,7 +419,7 @@ describe("report retrieval", () => {
       url: `/v1/analyses/${runId}/report?format=pdf`,
       headers: { authorization: `Bearer ${readerToken}` },
     });
-    expect(bad.statusCode).toBe(400);
+    expect(bad.statusCode).toBe(406);
     await app.close();
   });
 });
@@ -451,6 +476,23 @@ describe("graph projection", () => {
       headers: { authorization: `Bearer ${readerToken}` },
     });
     expect(tooDeep.statusCode).toBe(400);
+
+    const shallow = await app.inject({
+      method: "GET",
+      url: `/v1/analyses/${runId}/graph?rootId=${encodeURIComponent(rootId)}&depth=0`,
+      headers: { authorization: `Bearer ${readerToken}` },
+    });
+    const shallowBody = shallow.json() as { nodes: unknown[]; edges: unknown[] };
+    expect(shallowBody.nodes).toHaveLength(1);
+    expect(shallowBody.edges).toHaveLength(0);
+
+    const byPath = await app.inject({
+      method: "GET",
+      url: `/v1/analyses/${runId}/graph?rootId=${encodeURIComponent("src/core.ts")}&depth=1`,
+      headers: { authorization: `Bearer ${readerToken}` },
+    });
+    expect(byPath.statusCode).toBe(200);
+    expect((byPath.json() as { rootId: string }).rootId).toMatch(/^target:/u);
     await app.close();
   });
 });

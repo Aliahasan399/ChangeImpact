@@ -153,17 +153,28 @@ function assessmentsOf(assessment: {
 }
 
 function truncateLabel(value: string): string {
-  return [...value].slice(0, 512).join("");
+  // Bound by UTF-16 length (schema max) without splitting surrogates.
+  let out = "";
+  for (const char of value) {
+    if (out.length + char.length > 512) break;
+    out += char;
+  }
+  return out;
 }
 
 function seedOrTargetLabel(id: string): string {
+  let result: string;
   if (id.startsWith("symbol:")) {
     const rest = id.slice("symbol:".length);
     const at = rest.indexOf("@");
-    return truncateLabel(at > 0 ? rest.slice(0, at) : rest);
+    result = at > 0 ? rest.slice(0, at) : rest;
+  } else if (id.startsWith("file:")) {
+    result = id.slice("file:".length);
+  } else {
+    result = id;
   }
-  if (id.startsWith("file:")) return truncateLabel(id.slice("file:".length));
-  return truncateLabel(id);
+  const truncated = truncateLabel(result);
+  return truncated.length > 0 ? truncated : truncateLabel(id);
 }
 
 /**
@@ -216,7 +227,7 @@ function projectGraph(
   };
 
   const sortedFindings = [...impact.findings].sort((a, b) =>
-    a.id.localeCompare(b.id),
+    a.id < b.id ? -1 : a.id > b.id ? 1 : 0,
   );
   for (const finding of sortedFindings) {
     const risk = assessments.get(finding.id);
@@ -316,6 +327,15 @@ function projectGraph(
     sortedFindings.some((finding) => finding.targetId === requestedRootId)
   ) {
     rootId = `target:${requestedRootId}`;
+  } else if (
+    sortedFindings.some((finding) => finding.targetPath === requestedRootId)
+  ) {
+    // Bare target paths resolve even when no evidence row uses the path
+    // as its file (L3); lookup-only against report strings, never disk.
+    const owner = sortedFindings.find(
+      (finding) => finding.targetPath === requestedRootId,
+    );
+    rootId = owner === undefined ? undefined : `target:${owner.targetId}`;
   } else if (nodes.has(`file:${requestedRootId}`)) {
     rootId = `file:${requestedRootId}`;
   }
@@ -323,20 +343,21 @@ function projectGraph(
 
   const included = new Set<string>([rootId]);
   const queue: { id: string; depth: number }[] = [{ id: rootId, depth: 0 }];
-  let omittedNodes = 0;
+  const omittedIds = new Set<string>();
   for (let head = 0; head < queue.length; head += 1) {
     const current = queue[head];
     if (current === undefined || current.depth >= depth) continue;
     for (const { neighbor } of adjacency.get(current.id) ?? []) {
       if (included.has(neighbor)) continue;
       if (included.size >= nodeLimit) {
-        omittedNodes += 1;
+        omittedIds.add(neighbor);
         continue;
       }
       included.add(neighbor);
       queue.push({ id: neighbor, depth: current.depth + 1 });
     }
   }
+  const omittedNodes = omittedIds.size;
   const normalized: GraphEdge[] = [];
   const seenEdges = new Set<string>();
   for (const nodeId of included) {
@@ -1020,12 +1041,10 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
 
   // --- P6-3 query API (runs, findings, evidence, reports, graph) ---
 
-  const loadCompletedImpact = async (
-    request: FastifyRequest,
+  const loadImpactForRecord = async (
+    record: RunRecord,
     reply: FastifyReply,
   ): Promise<{ record: RunRecord; impact: ImpactReport } | null> => {
-    const record = await loadRunOr404(request, reply);
-    if (record === null) return null;
     if (record.status !== "completed") {
       sendProblem(
         reply,
@@ -1063,6 +1082,15 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
       );
       return null;
     }
+  };
+
+  const loadCompletedImpact = async (
+    request: FastifyRequest,
+    reply: FastifyReply,
+  ): Promise<{ record: RunRecord; impact: ImpactReport } | null> => {
+    const record = await loadRunOr404(request, reply);
+    if (record === null) return null;
+    return loadImpactForRecord(record, reply);
   };
 
   const RunsCursorSchema = z.strictObject({
@@ -1182,9 +1210,9 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     "/v1/analyses/:runId/findings",
     { preHandler: authGuard("report:read") },
     async (request, reply) => {
-      const loaded = await loadCompletedImpact(request, reply);
-      if (loaded === null) return;
-      const { record, impact } = loaded;
+      // Precedence (L4): unknown run 404 → query validation 400 → not-completed 409.
+      const record = await loadRunOr404(request, reply);
+      if (record === null) return;
       const parsed = FindingsQuerySchema.safeParse(request.query);
       if (!parsed.success) {
         validationFailed(
@@ -1230,6 +1258,9 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
         validationFailed(reply, "Unknown classification filter.");
         return;
       }
+      const loaded = await loadImpactForRecord(record, reply);
+      if (loaded === null) return;
+      const { impact } = loaded;
       const assessments = new Map<string, { score: number; band: string }>();
       if (impact.schemaVersion === "1.1") {
         for (const assessment of impact.riskAssessments) {
@@ -1273,7 +1304,8 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
           const scoreA = a.riskScore ?? -1;
           const scoreB = b.riskScore ?? -1;
           if (scoreB !== scoreA) return scoreB - scoreA;
-          return a.id.localeCompare(b.id);
+          // Code-unit order (L1): identical comparator to cursor resume.
+          return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
         });
       const filtersHash = sha256Hex(
         stableStringify({
@@ -1459,16 +1491,25 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     "/v1/analyses/:runId/report",
     { preHandler: authGuard("report:read") },
     async (request, reply) => {
+      // Precedence (L4): unknown run 404 → format validation 406 → not-completed 409.
+      const record = await loadRunOr404(request, reply);
+      if (record === null) return;
       const formatRaw = (request.query as { format?: unknown }).format;
       const format =
         formatRaw === undefined ? "json" : formatRaw;
       if (format !== "json" && format !== "md" && format !== "html") {
-        validationFailed(reply, "Unsupported report format.");
+        sendProblem(
+          reply,
+          406,
+          "validation_failed",
+          "Not Acceptable",
+          "Unsupported report format.",
+        );
         return;
       }
-      const loaded = await loadCompletedImpact(request, reply);
+      const loaded = await loadImpactForRecord(record, reply);
       if (loaded === null) return;
-      const { record, impact } = loaded;
+      const { impact } = loaded;
       if (format === "json") {
         reply.header("content-type", "application/json");
         reply.header(
@@ -1538,9 +1579,9 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     "/v1/analyses/:runId/graph",
     { preHandler: authGuard("report:read") },
     async (request, reply) => {
-      const loaded = await loadCompletedImpact(request, reply);
-      if (loaded === null) return;
-      const { record, impact } = loaded;
+      // Precedence (L4): unknown run 404 → query validation 400 → not-completed 409.
+      const record = await loadRunOr404(request, reply);
+      if (record === null) return;
       const parsedQuery = GraphQuerySchema.safeParse(request.query);
       if (!parsedQuery.success) {
         validationFailed(
@@ -1553,6 +1594,9 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
         );
         return;
       }
+      const loaded = await loadImpactForRecord(record, reply);
+      if (loaded === null) return;
+      const { impact } = loaded;
       const query = parsedQuery.data;
       const depth = query.depth ?? 2;
       const nodeLimit = query.nodeLimit ?? 200;

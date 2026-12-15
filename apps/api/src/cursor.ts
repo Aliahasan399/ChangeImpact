@@ -25,11 +25,16 @@ export function decodeCursor<T>(
   if (dot <= 0) return null;
   const body = raw.slice(0, dot);
   const signature = raw.slice(dot + 1);
-  const expected = createHmac("sha256", Buffer.from(keyHex, "hex"))
-    .update(body)
-    .digest("base64url");
+  // Canonical-encoding check (L2): non-canonical spellings (padding,
+  // standard-base64 alphabets, trailing junk) never verify.
+  if (Buffer.from(body, "base64url").toString("base64url") !== body) {
+    return null;
+  }
   const given = Buffer.from(signature, "base64url");
-  const wanted = Buffer.from(expected, "base64url");
+  if (given.toString("base64url") !== signature) return null;
+  const wanted = createHmac("sha256", Buffer.from(keyHex, "hex"))
+    .update(body)
+    .digest();
   if (given.length !== wanted.length || !timingSafeEqual(given, wanted)) {
     return null;
   }
