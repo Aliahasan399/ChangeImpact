@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { ScanConfig } from "@changeimpact/core";
+import { resolveScanConfig, type ScanConfig, type ScanConfigInput } from "@changeimpact/core";
 import { stableStringify } from "@changeimpact/report";
 import type { GitHubFailOn } from "./config.js";
 
@@ -40,12 +40,16 @@ export function coercePersistedEffectiveConfig(
     !Array.isArray(scanConfig) &&
     record["policyVersion"] === GITHUB_POLICY_VERSION
   ) {
-    return {
-      failOn,
-      prCommentMaxFindings: maxFindings,
-      scanConfig: scanConfig as ScanConfig,
-      policyVersion: GITHUB_POLICY_VERSION,
-    };
+    try {
+      return {
+        failOn,
+        prCommentMaxFindings: maxFindings,
+        scanConfig: resolveScanConfig(scanConfig as ScanConfigInput),
+        policyVersion: GITHUB_POLICY_VERSION,
+      };
+    } catch {
+      return null;
+    }
   }
   return null;
 }

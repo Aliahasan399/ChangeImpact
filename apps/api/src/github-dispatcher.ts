@@ -350,7 +350,7 @@ export class GitHubDispatcher {
           });
           return { checkId: created.id };
         }),
-      runAnalysis: async ({ workspaceId, mirror, baseSha, headSha, semanticKey }) => {
+      runAnalysis: async ({ workspaceId, mirror, baseSha, headSha, semanticKey, scanConfig }) => {
         // Pre-flight OID presence in the mirror (ADR-034 A1): the engine
         // surfaces missing refs as generic E_GIT, so verify explicitly
         // with typed codes before creating any run.
@@ -392,7 +392,7 @@ export class GitHubDispatcher {
           requestHash: semanticKey,
           idempotencyKeyHash: semanticKey,
           canonicalPath: mirror.canonicalPath,
-          scanConfig: this.effectiveConfig.scanConfig,
+          scanConfig,
           retryInterrupted: true,
         });
         if (run.status === "failed" || run.status === "cancelled") {

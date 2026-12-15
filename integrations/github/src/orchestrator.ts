@@ -99,6 +99,8 @@ export interface GitHubWorkPorts {
     headSha: string;
     semanticKey: string;
     configDigest: string;
+    /** Effective (possibly persisted) scan config to execute with. */
+    scanConfig: EffectiveGitHubConfig["scanConfig"];
   }): Promise<AnalysisRunOutcome>;
   updateDelivery(deliveryId: string, patch: DeliveryPatch): Promise<void>;
 }
@@ -261,6 +263,7 @@ export async function processDelivery(
       headSha: record.headSha,
       semanticKey,
       configDigest,
+      scanConfig: effective.scanConfig,
     });
   } catch (error) {
     return fail(errorCodeOf(error));
@@ -307,7 +310,7 @@ export async function processDelivery(
   const incomplete =
     analysis.report.scan.partial ||
     analysis.report.findings.some((f) => !assessed.has(f.id));
-  const threshold = BAND_RANK[effectiveConfig.failOn] ?? 2;
+  const threshold = BAND_RANK[effective.failOn] ?? 2;
   const met = analysis.report.riskAssessments.some(
     (a) => (BAND_RANK[a.band] ?? -1) >= threshold,
   );

@@ -527,6 +527,10 @@ const GITHUB_DELIVERY_TRANSITIONS: Readonly<
 
 const HEX40 = /^[0-9a-f]{40}$/iu;
 
+// NOTE (no-downgrade): files written by P7-3+ binaries carry the additive
+// outcome/checkRunId/commentId/publishedAt keys under version 1; a
+// pre-P7-3 binary reads them as corrupt (strictObject). Drain the inbox
+// or upgrade before any rollback.
 export const GitHubDeliveryRecordSchema = z.strictObject({
   deliveryId: z.string().uuid(),
   workspaceId: z.string().min(1),

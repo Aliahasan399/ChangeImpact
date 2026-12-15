@@ -121,6 +121,11 @@ with bounded backoff (`waiting-for-mirror`) before finishing as
 unsupported. Draft PRs are held without analysis until
 `ready_for_review`.
 
+> **Upgrade/downgrade note:** inbox and binding files written by the
+> Phase 7 server use additive fields under store version 1. A pre-Phase-7
+> binary will fail closed (`STORE_CORRUPT`) reading them — drain the
+> inbox or keep the newer binary when rolling back.
+
 ## 5. Troubleshooting
 
 - **404 on the webhook path**: webhook mode is off — set

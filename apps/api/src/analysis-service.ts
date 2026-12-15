@@ -106,12 +106,18 @@ export class AnalysisService {
     };
     let { record, created } = await this.store.createRunIdempotent(claimInput);
     if (!created && input.retryInterrupted === true) {
-      const prior = await this.store.getRun(input.workspaceId, record.id);
-      if (
-        prior !== null &&
-        prior.status === "failed" &&
-        prior.errorCode === "interrupted"
-      ) {
+      // Loop the derivation: a chained interruption (retry run itself
+      // interrupted by another restart) derives from the latest dead
+      // record, never replays it.
+      for (let hop = 0; hop < 5 && !created; hop += 1) {
+        const prior = await this.store.getRun(input.workspaceId, record.id);
+        if (
+          prior === null ||
+          prior.status !== "failed" ||
+          prior.errorCode !== "interrupted"
+        ) {
+          break;
+        }
         const retryKey = createHash("sha256")
           .update(`${input.idempotencyKeyHash}:interrupted-retry:${prior.id}`, "utf8")
           .digest("hex");
@@ -144,7 +150,13 @@ export class AnalysisService {
     if (created) {
       this.enqueue(record, input.canonicalPath, input.scanConfig);
     }
-    const existing = await this.store.getRun(input.workspaceId, record.id);
+    let existing: RunRecord | null;
+    try {
+      existing = await this.store.getRun(input.workspaceId, record.id);
+    } catch (error) {
+      deregister();
+      throw error;
+    }
     if (
       existing !== null &&
       (existing.status === "completed" ||
@@ -163,18 +175,23 @@ export class AnalysisService {
     // submit() re-checks terminality after registering, so no wakeup
     // can be lost between the two.
     let terminal: RunRecord | null = null;
-    try {
-      const fresh = await this.store.getRun(record.workspaceId, record.id);
-      if (
-        fresh !== null &&
-        (fresh.status === "completed" ||
-          fresh.status === "failed" ||
-          fresh.status === "cancelled")
-      ) {
-        terminal = fresh;
+    for (let attempt = 0; attempt < 3 && terminal === null; attempt += 1) {
+      try {
+        const fresh = await this.store.getRun(record.workspaceId, record.id);
+        if (
+          fresh !== null &&
+          (fresh.status === "completed" ||
+            fresh.status === "failed" ||
+            fresh.status === "cancelled")
+        ) {
+          terminal = fresh;
+        }
+      } catch {
+        terminal = null;
       }
-    } catch {
-      terminal = null;
+      if (terminal === null && attempt < 2) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
     }
     if (terminal === null) return;
     const waiters = this.completionWaiters.get(record.id);

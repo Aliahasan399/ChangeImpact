@@ -80,7 +80,7 @@ import Fastify, {
   type FastifyRequest,
 } from "fastify";
 import { AnalysisService } from "./analysis-service.js";
-import { GitHubDispatcher } from "./github-dispatcher.js";
+import { buildEffectiveConfig, GitHubDispatcher } from "./github-dispatcher.js";
 import { decodeCursor, encodeCursor } from "./cursor.js";
 import {
   FixedWindowRateLimiter,
@@ -2120,6 +2120,11 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
             headSha: event.headSha,
             baseRepositoryId: event.baseRepositoryId,
             headRepositoryId: event.headRepositoryId,
+            // Persisted at acceptance (ADR-034 A2): retries after a
+            // restart/env change reuse this exact gate decision.
+            effectiveConfig: buildEffectiveConfig(
+              config.github as NonNullable<typeof config.github>,
+            ) as unknown as Record<string, unknown>,
           });
           audit({
             event: recorded.deduplicated
