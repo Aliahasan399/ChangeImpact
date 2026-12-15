@@ -80,6 +80,7 @@ import Fastify, {
   type FastifyRequest,
 } from "fastify";
 import { AnalysisService } from "./analysis-service.js";
+import { buildEffectiveConfig, GitHubDispatcher } from "./github-dispatcher.js";
 import { decodeCursor, encodeCursor } from "./cursor.js";
 import {
   FixedWindowRateLimiter,
@@ -107,6 +108,8 @@ export interface BuildAppOptions {
    * closed with ai_not_configured. Never settable via HTTP.
    */
   aiProviderOverride?: ExplanationProvider;
+  /** Test seam: fetch implementation for GitHub API calls (P7-3). */
+  githubFetchFn?: typeof fetch;
 }
 
 const UUID_RE =
@@ -486,6 +489,24 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     new AnalysisService(store, config.maxConcurrentAnalyses, audit);
   const limiter = new FixedWindowRateLimiter();
   const app = Fastify({ bodyLimit: 1024 * 1024, logger: false });
+  const githubDispatcher =
+    config.github !== undefined
+      ? new GitHubDispatcher(store, analysisService, config.github, audit, {
+          maxConcurrent: config.maxConcurrentAnalyses,
+          ...(options.githubFetchFn !== undefined
+            ? { fetchFn: options.githubFetchFn }
+            : {}),
+        })
+      : undefined;
+  if (githubDispatcher !== undefined) {
+    (app as unknown as { decorate(name: string, value: unknown): void }).decorate(
+      "githubDispatcher",
+      githubDispatcher,
+    );
+    app.addHook("onClose", async () => {
+      githubDispatcher.stop();
+    });
+  }
 
   // CORS allowlist + security headers (ADR-033 §3). Never wildcard.
   app.addHook("onRequest", async (request, reply) => {
@@ -2099,6 +2120,11 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
             headSha: event.headSha,
             baseRepositoryId: event.baseRepositoryId,
             headRepositoryId: event.headRepositoryId,
+            // Persisted at acceptance (ADR-034 A2): retries after a
+            // restart/env change reuse this exact gate decision.
+            effectiveConfig: buildEffectiveConfig(
+              config.github as NonNullable<typeof config.github>,
+            ) as unknown as Record<string, unknown>,
           });
           audit({
             event: recorded.deduplicated

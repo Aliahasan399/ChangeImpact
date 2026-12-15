@@ -36,3 +36,20 @@ export {
   type GitHubDeploymentConfig,
   type GitHubFailOn,
 } from "./config.js";
+export {
+  computeConfigDigest,
+  computeSemanticKey,
+  GITHUB_POLICY_VERSION,
+  type EffectiveGitHubConfig,
+  type SemanticKeyInput,
+} from "./semantic.js";
+export {
+  processDelivery,
+  type AnalysisGateReport,
+  type AnalysisRunOutcome,
+  type DeliveryPatch,
+  type DeliveryView,
+  type GitHubWorkPorts,
+  type MirrorResolution,
+  type ProcessOutcome,
+} from "./orchestrator.js";

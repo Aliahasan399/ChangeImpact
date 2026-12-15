@@ -237,4 +237,151 @@ export class GitHubRestClient {
       }
     }
   }
+
+  /** PR head/base recheck (ADR-034 R-L): current SHAs from the API. */
+  async getPullRequestHead(
+    repositoryId: number,
+    pullNumber: number,
+  ): Promise<{ headSha: string; baseSha: string }> {
+    const data = await this.request<unknown>(
+      "GET",
+      `/repositories/${repositoryId}/pulls/${pullNumber}`,
+      { idempotent: true },
+    );
+    const record = data as {
+      head?: { sha?: unknown };
+      base?: { sha?: unknown };
+    } | null;
+    const headSha = record?.head?.sha;
+    const baseSha = record?.base?.sha;
+    if (
+      typeof headSha !== "string" ||
+      !/^[0-9a-f]{40}$/iu.test(headSha) ||
+      typeof baseSha !== "string" ||
+      !/^[0-9a-f]{40}$/iu.test(baseSha)
+    ) {
+      throw new GitHubIntegrationError(
+        "github_api_error",
+        "GitHub API returned an invalid pull request response.",
+      );
+    }
+    return { headSha, baseSha };
+  }
+
+  async listCheckRuns(
+    repositoryId: number,
+    headSha: string,
+    checkName: string,
+  ): Promise<Array<{ id: number; externalId: string | null }>> {
+    const out: Array<{ id: number; externalId: string | null }> = [];
+    for (let page = 1; page <= 3; page += 1) {
+      const data = await this.request<unknown>(
+        "GET",
+        `/repositories/${repositoryId}/commits/${headSha}/check-runs?check_name=${encodeURIComponent(checkName)}&per_page=100&page=${page}`,
+        { idempotent: true },
+      );
+      const runs = (data as { check_runs?: unknown } | null)?.check_runs;
+      if (!Array.isArray(runs)) {
+        throw new GitHubIntegrationError(
+          "github_api_error",
+          "GitHub API returned an invalid check-runs response.",
+        );
+      }
+      for (const run of runs as Array<Record<string, unknown>>) {
+        if (typeof run["id"] === "number") {
+          out.push({
+            id: run["id"],
+            externalId:
+              typeof run["external_id"] === "string"
+                ? run["external_id"]
+                : null,
+          });
+        }
+      }
+      if (runs.length < 100) break;
+    }
+    return out;
+  }
+
+  async createCheckRun(
+    repositoryId: number,
+    input: {
+      name: string;
+      headSha: string;
+      externalId: string;
+      status: "in_progress" | "completed";
+      conclusion?: "success" | "failure" | "neutral" | "cancelled" | undefined;
+      outputTitle?: string | undefined;
+      outputSummary?: string | undefined;
+    },
+  ): Promise<{ id: number }> {
+    const data = await this.request<unknown>(
+      "POST",
+      `/repositories/${repositoryId}/check-runs`,
+      {
+        body: {
+          name: input.name,
+          head_sha: input.headSha,
+          external_id: input.externalId,
+          status: input.status,
+          ...(input.conclusion !== undefined
+            ? { conclusion: input.conclusion }
+            : {}),
+          ...(input.outputTitle !== undefined
+            ? {
+                output: {
+                  title: input.outputTitle,
+                  summary: input.outputSummary ?? "",
+                },
+              }
+            : {}),
+        },
+      },
+    );
+    const id = (data as { id?: unknown } | null)?.id;
+    if (typeof id !== "number") {
+      throw new GitHubIntegrationError(
+        "github_api_error",
+        "GitHub API returned an invalid check-run response.",
+      );
+    }
+    return { id };
+  }
+
+  async updateCheckRun(
+    repositoryId: number,
+    checkId: number,
+    input: {
+      status: "in_progress" | "completed";
+      conclusion?: "success" | "failure" | "neutral" | "cancelled" | undefined;
+      outputTitle?: string | undefined;
+      outputSummary?: string | undefined;
+      annotations?: Array<Record<string, unknown>> | undefined;
+    },
+  ): Promise<void> {
+    await this.request(
+      "PATCH",
+      `/repositories/${repositoryId}/check-runs/${checkId}`,
+      {
+        idempotent: true,
+        body: {
+          status: input.status,
+          ...(input.conclusion !== undefined
+            ? { conclusion: input.conclusion }
+            : {}),
+          ...(input.outputTitle !== undefined
+            ? {
+                output: {
+                  title: input.outputTitle,
+                  summary: input.outputSummary ?? "",
+                  ...(input.annotations !== undefined
+                    ? { annotations: input.annotations }
+                    : {}),
+                },
+              }
+            : {}),
+        },
+      },
+    );
+  }
 }

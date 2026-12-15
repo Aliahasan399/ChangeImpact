@@ -110,6 +110,22 @@ with the reason in the check output. The standalone CLI gate
 (`changeimpact analyze --fail-on`) remains fully independent of this
 server (see `docs/cli-configuration.md`).
 
+Processing is performed by a bounded in-process dispatcher started
+with the API: it claims queued deliveries, rechecks the PR head
+before and after analysis (a moved head supersedes stale results
+instead of overwriting newer ones), and analyzes the exact pinned
+base/head SHAs in the mirror through the same run lifecycle as the
+dashboard/API (semantic idempotency reuses one run per unchanged
+head+config). Deliveries whose commits are not yet in the mirror wait
+with bounded backoff (`waiting-for-mirror`) before finishing as
+unsupported. Draft PRs are held without analysis until
+`ready_for_review`.
+
+> **Upgrade/downgrade note:** inbox and binding files written by the
+> Phase 7 server use additive fields under store version 1. A pre-Phase-7
+> binary will fail closed (`STORE_CORRUPT`) reading them — drain the
+> inbox or keep the newer binary when rolling back.
+
 ## 5. Troubleshooting
 
 - **404 on the webhook path**: webhook mode is off — set

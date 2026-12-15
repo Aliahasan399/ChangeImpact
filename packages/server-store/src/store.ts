@@ -518,7 +518,7 @@ const GITHUB_DELIVERY_TRANSITIONS: Readonly<
 > = {
   queued: ["processing", "waiting-for-mirror", "held", "failed"],
   processing: ["completed", "failed", "waiting-for-mirror", "superseded", "queued"],
-  "waiting-for-mirror": ["queued", "failed"],
+  "waiting-for-mirror": ["queued", "failed", "completed"],
   held: ["queued", "failed"],
   completed: [],
   failed: ["queued"],
@@ -527,6 +527,10 @@ const GITHUB_DELIVERY_TRANSITIONS: Readonly<
 
 const HEX40 = /^[0-9a-f]{40}$/iu;
 
+// NOTE (no-downgrade): files written by P7-3+ binaries carry the additive
+// outcome/checkRunId/commentId/publishedAt keys under version 1; a
+// pre-P7-3 binary reads them as corrupt (strictObject). Drain the inbox
+// or upgrade before any rollback.
 export const GitHubDeliveryRecordSchema = z.strictObject({
   deliveryId: z.string().uuid(),
   workspaceId: z.string().min(1),
@@ -545,10 +549,24 @@ export const GitHubDeliveryRecordSchema = z.strictObject({
   runId: z.string().uuid().nullable(),
   semanticKey: z.string().regex(/^[a-f0-9]{64}$/u).nullable(),
   effectiveConfig: z.record(z.string(), z.unknown()).nullable(),
+  outcome: z
+    .strictObject({
+      kind: z.enum(["completed", "unsupported", "failed"]),
+      reason: z.string().max(256).nullable(),
+      conclusion: z.enum(["success", "failure", "neutral"]).nullable(),
+    })
+    .nullable()
+    .optional(),
+  checkRunId: z.number().int().positive().nullable().optional(),
+  commentId: z.number().int().positive().nullable().optional(),
+  publishedAt: z.string().min(1).nullable().optional(),
   receivedAt: z.string().min(1),
   updatedAt: z.string().min(1),
 });
 export type GitHubDeliveryRecord = z.infer<typeof GitHubDeliveryRecordSchema>;
+export type GitHubDeliveryOutcome = NonNullable<
+  GitHubDeliveryRecord["outcome"]
+>;
 
 export interface NewGitHubDelivery {
   deliveryId: string;
@@ -562,6 +580,8 @@ export interface NewGitHubDelivery {
   headSha: string;
   baseRepositoryId: number;
   headRepositoryId: number | null;
+  /** Resolved operator config persisted at acceptance (ADR-034 A2/A7). */
+  effectiveConfig?: Record<string, unknown> | null | undefined;
 }
 
 const GitHubDeliveriesFileSchema = z.strictObject({
@@ -1296,7 +1316,7 @@ export class FileServerStore {
       // dropped under the same lock before append so the inbox cannot
       // grow past its cap through long-lived terminal residue.
       const nowMs = Date.now();
-      const records = loaded.filter((r) => {
+      const pruned = loaded.filter((r) => {
         const terminal =
           r.state === "completed" || r.state === "failed" || r.state === "superseded";
         if (!terminal) return true;
@@ -1306,7 +1326,22 @@ export class FileServerStore {
           nowMs - updatedMs > GITHUB_DELIVERY_RETENTION_MS
         );
       });
-      const existing = records.find((r) => r.deliveryId === input.deliveryId);
+      // A6 supersede-on-acceptance: a newer delivery for the same PR
+      // supersedes any still-held draft record (held records are never
+      // claimed by the dispatcher, so without this they leak forever).
+      const nowIso = new Date().toISOString();
+      const records = pruned.map((r) =>
+        r.state === "held" &&
+        r.workspaceId === input.workspaceId &&
+        r.repositoryId === input.repositoryId &&
+        r.pullNumber === input.pullNumber &&
+        r.deliveryId !== input.deliveryId
+          ? { ...r, state: "superseded" as const, updatedAt: nowIso }
+          : r,
+      );
+      const existing = records.find(
+        (r) => r.deliveryId === input.deliveryId,
+      );
       if (existing !== undefined) {
         if (existing.state === "failed" && existing.attempts < MAX_GITHUB_ATTEMPTS) {
           // ADR-034 A7: redelivery of a retryable failed record requeues it.
@@ -1355,7 +1390,11 @@ export class FileServerStore {
         lastErrorCode: null,
         runId: null,
         semanticKey: null,
-        effectiveConfig: null,
+        effectiveConfig: input.effectiveConfig ?? null,
+        outcome: null,
+        checkRunId: null,
+        commentId: null,
+        publishedAt: null,
         receivedAt: now,
         updatedAt: now,
       };
@@ -1396,6 +1435,17 @@ export class FileServerStore {
       runId?: string | null | undefined;
       semanticKey?: string | null | undefined;
       effectiveConfig?: Record<string, unknown> | null | undefined;
+      outcome?:
+        | {
+            kind: "completed" | "unsupported" | "failed";
+            reason: string | null;
+            conclusion: "success" | "failure" | "neutral" | null;
+          }
+        | null
+        | undefined;
+      checkRunId?: number | null | undefined;
+      commentId?: number | null | undefined;
+      publishedAt?: string | null | undefined;
       headSha?: string | undefined;
       baseSha?: string | undefined;
       draft?: boolean | undefined;
@@ -1430,6 +1480,16 @@ export class FileServerStore {
           : {}),
         ...(patch.effectiveConfig !== undefined
           ? { effectiveConfig: patch.effectiveConfig }
+          : {}),
+        ...(patch.outcome !== undefined ? { outcome: patch.outcome } : {}),
+        ...(patch.checkRunId !== undefined
+          ? { checkRunId: patch.checkRunId }
+          : {}),
+        ...(patch.commentId !== undefined
+          ? { commentId: patch.commentId }
+          : {}),
+        ...(patch.publishedAt !== undefined
+          ? { publishedAt: patch.publishedAt }
           : {}),
         ...(patch.headSha !== undefined ? { headSha: patch.headSha } : {}),
         ...(patch.baseSha !== undefined ? { baseSha: patch.baseSha } : {}),
@@ -1485,10 +1545,11 @@ export class FileServerStore {
             continue;
           }
           recovered += 1;
+          // Attempts increment at claim time only (dispatcher), so
+          // crash-recovery requeue does not double-count toward the cap.
           kept.push({
             ...record,
             state: "queued",
-            attempts: record.attempts + 1,
             updatedAt: nowIso,
           });
           continue;

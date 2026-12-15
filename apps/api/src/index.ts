@@ -4,6 +4,7 @@ import { pathToFileURL } from "node:url";
 import { FileServerStore } from "@changeimpact/server-store";
 import { assertDataDirOutsideRepositories, buildApp } from "./app.js";
 import { loadApiConfig } from "./config.js";
+import type { GitHubDispatcher } from "./github-dispatcher.js";
 
 export { buildApp, assertDataDirOutsideRepositories } from "./app.js";
 export { loadApiConfig, ApiConfigError, type ApiConfig } from "./config.js";
@@ -54,6 +55,10 @@ export async function main(): Promise<number> {
   const shutdown = async (): Promise<void> => {
     await app.close();
   };
+  const dispatcher = (
+    app as unknown as { githubDispatcher?: GitHubDispatcher }
+  ).githubDispatcher;
+  dispatcher?.start();
   process.once("SIGTERM", () => {
     void shutdown();
   });

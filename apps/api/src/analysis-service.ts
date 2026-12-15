@@ -1,4 +1,5 @@
-import { isChangeImpactError } from "@changeimpact/core";
+import { createHash } from "node:crypto";
+import { isChangeImpactError, type ScanConfigInput } from "@changeimpact/core";
 import {
   ANALYSIS_STAGES,
   buildAnalysisReports,
@@ -32,10 +33,34 @@ type AppendEventInput = {
  * events, typed failure capture. No engine logic is duplicated here —
  * composition comes from `buildAnalysisReports` (shared with the CLI).
  */
+export interface SubmitAnalysisInput {
+  workspaceId: string;
+  apiRepositoryId: string;
+  gitRepositoryId: string;
+  base: string;
+  head: string;
+  comparison?: "merge-base" | "direct" | undefined;
+  includeUntracked?: boolean | undefined;
+  requestHash: string;
+  idempotencyKeyHash: string;
+  canonicalPath: string;
+  scanConfig?: ScanConfigInput | undefined;
+  /**
+   * When true, a prior run terminally failed with `interrupted`
+   * (server restart recovery) is retried under a derived claim instead
+   * of replaying the dead record. Only safe for commit-pinned inputs.
+   */
+  retryInterrupted?: boolean | undefined;
+}
+
 export class AnalysisService {
   private active = 0;
   private readonly waiters: Array<() => void> = [];
   private readonly subscribers = new Map<string, Set<SseSubscriber>>();
+  private readonly completionWaiters = new Map<
+    string,
+    Array<(record: RunRecord) => void>
+  >();
 
   constructor(
     private readonly store: FileServerStore,
@@ -60,9 +85,128 @@ export class AnalysisService {
     };
   }
 
+  /**
+   * Idempotent submit with an awaitable completion (ADR-034 A3): creates
+   * the run through the store's atomic claim; a replay never re-enqueues
+   * (the queued→running CAS in execute is the second guard). Resolves
+   * with the terminal record.
+   */
+  async submit(input: SubmitAnalysisInput): Promise<RunRecord> {
+    const claimInput = {
+      workspaceId: input.workspaceId,
+      apiRepositoryId: input.apiRepositoryId,
+      gitRepositoryId: input.gitRepositoryId,
+      base: input.base,
+      head: input.head,
+      worktree: false,
+      comparison: input.comparison ?? "merge-base",
+      includeUntracked: input.includeUntracked ?? false,
+      requestHash: input.requestHash,
+      idempotencyKeyHash: input.idempotencyKeyHash,
+    };
+    let { record, created } = await this.store.createRunIdempotent(claimInput);
+    if (!created && input.retryInterrupted === true) {
+      // Loop the derivation: a chained interruption (retry run itself
+      // interrupted by another restart) derives from the latest dead
+      // record, never replays it.
+      for (let hop = 0; hop < 5 && !created; hop += 1) {
+        const prior = await this.store.getRun(input.workspaceId, record.id);
+        if (
+          prior === null ||
+          prior.status !== "failed" ||
+          prior.errorCode !== "interrupted"
+        ) {
+          break;
+        }
+        const retryKey = createHash("sha256")
+          .update(`${input.idempotencyKeyHash}:interrupted-retry:${prior.id}`, "utf8")
+          .digest("hex");
+        const retry = await this.store.createRunIdempotent({
+          ...claimInput,
+          idempotencyKeyHash: retryKey,
+        });
+        record = retry.record;
+        created = retry.created;
+      }
+    }
+    // Register the waiter BEFORE enqueueing and before any further
+    // await, so a fast completion can never slip between registration
+    // and the terminal re-check below (lost-wakeup fix, P7-3 review).
+    let resolveWaiter!: (record: RunRecord) => void;
+    const waiterPromise = new Promise<RunRecord>((resolve) => {
+      resolveWaiter = resolve;
+    });
+    const list = this.completionWaiters.get(record.id) ?? [];
+    list.push(resolveWaiter);
+    this.completionWaiters.set(record.id, list);
+    const deregister = (): void => {
+      const current = this.completionWaiters.get(record.id);
+      if (current !== undefined) {
+        const next = current.filter((r) => r !== resolveWaiter);
+        if (next.length === 0) this.completionWaiters.delete(record.id);
+        else this.completionWaiters.set(record.id, next);
+      }
+    };
+    if (created) {
+      this.enqueue(record, input.canonicalPath, input.scanConfig);
+    }
+    let existing: RunRecord | null;
+    try {
+      existing = await this.store.getRun(input.workspaceId, record.id);
+    } catch (error) {
+      deregister();
+      throw error;
+    }
+    if (
+      existing !== null &&
+      (existing.status === "completed" ||
+        existing.status === "failed" ||
+        existing.status === "cancelled")
+    ) {
+      deregister();
+      return existing;
+    }
+    return waiterPromise;
+  }
+
+  private async notifyCompletion(record: RunRecord): Promise<void> {
+    // Fetch fresh first; only a terminal record releases waiters.
+    // Capture+delete is one synchronous step after the fetch, and
+    // submit() re-checks terminality after registering, so no wakeup
+    // can be lost between the two.
+    let terminal: RunRecord | null = null;
+    for (let attempt = 0; attempt < 3 && terminal === null; attempt += 1) {
+      try {
+        const fresh = await this.store.getRun(record.workspaceId, record.id);
+        if (
+          fresh !== null &&
+          (fresh.status === "completed" ||
+            fresh.status === "failed" ||
+            fresh.status === "cancelled")
+        ) {
+          terminal = fresh;
+        }
+      } catch {
+        terminal = null;
+      }
+      if (terminal === null && attempt < 2) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+    }
+    if (terminal === null) return;
+    const waiters = this.completionWaiters.get(record.id);
+    if (waiters === undefined || waiters.length === 0) return;
+    this.completionWaiters.delete(record.id);
+    for (const resolve of waiters) resolve(terminal);
+  }
+
   /** Fire-and-forget enqueue; execution errors are captured on the run. */
-  enqueue(record: RunRecord, canonicalPath: string): void {
-    void this.execute(record, canonicalPath).catch((error: unknown) => {
+  enqueue(
+    record: RunRecord,
+    canonicalPath: string,
+    scanConfig?: ScanConfigInput,
+  ): void {
+    void this.execute(record, canonicalPath, scanConfig).catch((error: unknown) => {
       this.audit({
         event: "analysis.enqueue_error",
         runId: record.id,
@@ -117,9 +261,11 @@ export class AnalysisService {
   private async execute(
     record: RunRecord,
     canonicalPath: string,
+    scanConfig?: ScanConfigInput,
   ): Promise<void> {
-    const release = await this.acquire();
+    let release: (() => void) | undefined;
     try {
+      release = await this.acquire();
       const fresh = await this.store.getRun(record.workspaceId, record.id);
       if (fresh === null || fresh.status !== "queued") return;
       try {
@@ -150,6 +296,7 @@ export class AnalysisService {
         ...(fresh.includeUntracked
           ? { gitConfig: { includeUntracked: true } }
           : {}),
+        ...(scanConfig !== undefined ? { scanConfig } : {}),
         onStage,
       });
       const reports = buildAnalysisReports(result);
@@ -205,7 +352,8 @@ export class AnalysisService {
         errorName: error instanceof Error ? error.name : "unknown",
       });
     } finally {
-      release();
+      release?.();
+      await this.notifyCompletion(record);
     }
   }
 }
