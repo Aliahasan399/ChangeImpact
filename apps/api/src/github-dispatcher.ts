@@ -2,7 +2,6 @@ import { resolveScanConfig } from "@changeimpact/core";
 import {
   GitHubRestClient,
   InstallationTokenManager,
-  isRetryablePublishError,
   processDelivery,
   publishDelivery,
   GITHUB_POLICY_VERSION,
@@ -352,9 +351,20 @@ export class GitHubDispatcher {
         outcome: publishResult.kind,
       });
     } catch (error) {
-      const attempts = isRetryablePublishError(error)
-        ? (record.publishAttempts ?? 0) + 1
-        : MAX_PUBLISH_ATTEMPTS;
+      // Bounded-retry taxonomy: transient/network/rate-limit errors and
+      // recoverable 404/403/auth states retry with backoff; only
+      // config/token-shape failures give up immediately.
+      const code0 =
+        error instanceof Error && "code" in error
+          ? String((error as { code?: unknown }).code ?? "unknown")
+          : "unknown";
+      const immediateGiveUp =
+        code0 === "github_token_invalid" ||
+        code0 === "github_config_invalid" ||
+        code0 === "github_installation_suspended";
+      const attempts = immediateGiveUp
+        ? MAX_PUBLISH_ATTEMPTS
+        : (record.publishAttempts ?? 0) + 1;
       const code =
         error instanceof Error && "code" in error
           ? String((error as { code?: unknown }).code ?? "unknown")

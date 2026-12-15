@@ -252,11 +252,12 @@ export async function publishDelivery(
             body,
           );
         } catch (error) {
-          // A planted marker quote (or lost ownership) must not strand
-          // publication: fall through to bot-filtered list search.
+          // A planted marker quote (or lost ownership/deletion race)
+          // must not strand publication: fall through to list search.
           if (
             !(error instanceof GitHubIntegrationError) ||
-            error.code !== "github_forbidden"
+            (error.code !== "github_forbidden" &&
+              error.code !== "github_not_found")
           ) {
             throw error;
           }
@@ -332,19 +333,33 @@ export async function publishDelivery(
   }
   if (checkId !== null) {
     const batch = nextBatch();
-    await ports.updateCheckRun(token, record.repositoryId, checkId, {
-      status: "completed",
-      conclusion,
-      outputTitle: `ChangeImpact: ${conclusion}`,
-      outputSummary: summary,
-      annotations: batch,
-    });
-    sentCount += batch.length;
-    startBatch += 1;
-    await ports.updateDelivery(record.deliveryId, {
-      annotationsSent: sentCount,
-    });
-  } else {
+    try {
+      await ports.updateCheckRun(token, record.repositoryId, checkId, {
+        status: "completed",
+        conclusion,
+        outputTitle: `ChangeImpact: ${conclusion}`,
+        outputSummary: summary,
+        annotations: batch,
+      });
+    } catch (error) {
+      if (
+        !(error instanceof GitHubIntegrationError) ||
+        error.code !== "github_not_found"
+      ) {
+        throw error;
+      }
+      // Persisted check was deleted: fall through to list/create below.
+      checkId = null;
+    }
+    if (checkId !== null) {
+      sentCount += batch.length;
+      startBatch += 1;
+      await ports.updateDelivery(record.deliveryId, {
+        annotationsSent: sentCount,
+      });
+    }
+  }
+  if (checkId === null) {
     const created = await ports.createCheckRun(token, record.repositoryId, {
       name: CHECK_NAME,
       headSha: record.headSha,
