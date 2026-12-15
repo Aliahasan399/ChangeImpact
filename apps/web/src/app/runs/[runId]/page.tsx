@@ -94,6 +94,16 @@ export default async function RunDetailPage({
         <Link href="/runs" className="text-sm text-blue-700 underline-offset-2 hover:underline dark:text-blue-300">
           All runs
         </Link>
+        {run.status === "completed" ? (
+          <>
+            <Link href={`/runs/${run.id}/findings`} className="text-sm text-blue-700 underline-offset-2 hover:underline dark:text-blue-300">
+              Findings
+            </Link>
+            <Link href={`/runs/${run.id}/graph`} className="text-sm text-blue-700 underline-offset-2 hover:underline dark:text-blue-300">
+              Graph
+            </Link>
+          </>
+        ) : null}
       </div>
 
       {run.partial === true ? (

@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { GraphTextAlternative } from "../src/components/graph-text-alternative.js";
 import { LoginForm } from "../src/components/login-form.js";
+import { RiskBadge } from "../src/components/risk-badge.js";
 import { StartAnalysisForm } from "../src/components/start-analysis-form.js";
 import { StatusBadge } from "../src/components/status-badge.js";
 
@@ -21,6 +23,59 @@ describe("StatusBadge", () => {
   it("renders the run status accessibly", () => {
     render(<StatusBadge status="completed" />);
     expect(screen.getByText("completed")).toBeTruthy();
+  });
+});
+
+describe("RiskBadge", () => {
+  it("renders band and score as text (not color-only)", () => {
+    render(<RiskBadge band="critical" score={92} />);
+    expect(screen.getByText(/critical · 92/i)).toBeTruthy();
+  });
+
+  it("renders an em dash when unassessed", () => {
+    render(<RiskBadge band={null} score={null} />);
+    expect(screen.getByText("—")).toBeTruthy();
+  });
+});
+
+describe("GraphTextAlternative", () => {
+  it("lists nodes/edges and links finding nodes to detail", () => {
+    render(
+      <GraphTextAlternative
+        runId="run-1"
+        graph={{
+          kind: "finding-evidence-projection",
+          runId: "run-1",
+          rootId: "finding:f1",
+          requestedRootId: "f1",
+          depth: 2,
+          truncated: false,
+          omittedNodes: 0,
+          omittedEdges: 0,
+          nodes: [
+            {
+              id: "finding:f1",
+              kind: "finding",
+              label: "src/a.ts",
+              data: { findingId: "f1" },
+            },
+            { id: "evidence:e1", kind: "evidence", label: "src/a.ts" },
+          ],
+          edges: [
+            {
+              id: "e",
+              from: "finding:f1",
+              to: "evidence:e1",
+              kind: "evidence-ref",
+              certainty: "confirmed",
+            },
+          ],
+        }}
+      />,
+    );
+    const link = screen.getByRole("link", { name: /open finding/i });
+    expect(link.getAttribute("href")).toBe("/runs/run-1/findings/f1");
+    expect(screen.getByText(/finding:f1 —evidence-ref→ evidence:e1/i)).toBeTruthy();
   });
 });
 
