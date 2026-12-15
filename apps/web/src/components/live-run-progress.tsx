@@ -69,6 +69,12 @@ export function LiveRunProgress({
         if (code === "events-expired") {
           source.close();
           setProgress((prev) => ({ ...prev, closed: true }));
+        } else if (!doneRef.current) {
+          // Terminal analysis failure: refresh so the page shows the
+          // failed state instead of spinning forever (MEDIUM-2).
+          doneRef.current = true;
+          source.close();
+          router.refresh();
         }
       }
     };
@@ -103,7 +109,10 @@ export function LiveRunProgress({
       className="rounded-md border border-zinc-200 bg-white px-4 py-3 dark:border-zinc-800 dark:bg-zinc-900"
     >
       <p className="flex items-center gap-2 text-sm font-medium">
-        <LoaderCircle aria-hidden="true" className="h-4 w-4 animate-spin" />
+        <LoaderCircle
+          aria-hidden="true"
+          className={`h-4 w-4${progress.closed ? "" : " animate-spin"}`}
+        />
         {initialStatus === "queued" ? "Queued" : "Running"} —{" "}
         {progress.stage !== null
           ? progress.stageCount !== null && progress.stageIndex !== null

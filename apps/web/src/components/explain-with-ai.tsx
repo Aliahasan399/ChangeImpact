@@ -2,7 +2,10 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import type { AiExplanationArtifact } from "@changeimpact/core/api";
+import {
+  AiExplanationArtifactSchema,
+  type AiExplanationArtifact,
+} from "@changeimpact/core/api";
 import { Sparkles } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -39,7 +42,7 @@ export function ExplainWithAi({
             "content-type": "application/json",
             "x-changeimpact-request": "1",
           },
-          body: JSON.stringify({ findingId }),
+          body: JSON.stringify({ findingId, confirm: true }),
         },
       );
       if (!res.ok) {
@@ -76,8 +79,18 @@ export function ExplainWithAi({
         }
         return;
       }
-      const artifact = (await res.json()) as AiExplanationArtifact;
-      setState({ kind: "done", artifact });
+      const parsed = AiExplanationArtifactSchema.safeParse(
+        await res.json().catch(() => null),
+      );
+      if (!parsed.success) {
+        setState({
+          kind: "error",
+          message: "The server returned an invalid explanation. Try again later.",
+          showSettingsLink: false,
+        });
+        return;
+      }
+      setState({ kind: "done", artifact: parsed.data });
     } catch {
       setState({
         kind: "error",

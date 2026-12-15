@@ -369,42 +369,17 @@ export type AiConsentRevokeQuery = z.infer<
   typeof AiConsentRevokeQuerySchema
 >;
 
-export const AiPublicIdentitySchema = z.strictObject({
-  providerKind: z.enum(["remote", "local"]),
-  providerId: z.string().min(1),
-  endpointIdentity: z.string().min(1),
-  modelId: z.string().min(1),
-  promptVersion: z.string().min(1),
-  maxPayloadBytes: z.number().int().min(1024).max(65536),
-});
-export type AiPublicIdentity = z.infer<typeof AiPublicIdentitySchema>;
-
-export const AiConsentRecordSummarySchema = z.strictObject({
-  repositoryId: HEX64_ID,
-  policyVersion: z.string().min(1),
-  providerKind: z.enum(["remote", "local"]),
-  providerId: z.string().min(1),
-  endpointIdentity: z.string().min(1),
-  modelId: z.string().min(1),
-  promptVersion: z.string().min(1),
-  maxPayloadBytes: z.number().int().min(1024).max(65536),
-  retentionAcknowledged: z.boolean(),
-  grantedAt: z.string().min(1),
-  revokedAt: z.string().min(1).nullable(),
-});
-export type AiConsentRecordSummary = z.infer<
-  typeof AiConsentRecordSummarySchema
->;
-
+/**
+ * Consent status (ADR-033 R-J): booleans + policyVersion ONLY — no
+ * provider/endpoint/model/budget disclosure to report:read holders.
+ */
 export const AiConsentStatusResponseSchema = z.strictObject({
   repositoryId: HEX64_ID,
-  featuresEnabled: z.boolean(),
-  workspaceAllowed: z.boolean(),
   configured: z.boolean(),
-  identity: AiPublicIdentitySchema.nullable(),
-  granted: z.boolean(),
-  reason: z.string().min(1).nullable(),
-  record: AiConsentRecordSummarySchema.nullable(),
+  present: z.boolean(),
+  valid: z.boolean(),
+  revoked: z.boolean(),
+  policyVersion: z.string().min(1).nullable(),
 });
 export type AiConsentStatusResponse = z.infer<
   typeof AiConsentStatusResponseSchema
@@ -412,6 +387,8 @@ export type AiConsentStatusResponse = z.infer<
 
 export const AiExplanationRequestSchema = z.strictObject({
   findingId: z.string().min(1).max(1024),
+  /** Per-request confirmation gate (ADR-033 §8): explicit operator intent. */
+  confirm: z.literal(true),
 });
 export type AiExplanationRequest = z.infer<
   typeof AiExplanationRequestSchema

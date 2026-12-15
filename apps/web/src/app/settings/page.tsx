@@ -38,11 +38,12 @@ export default async function SettingsPage({
 
   const repositories =
     reposResult.ok === true ? reposResult.data.repositories : [];
-  const activeRepoId =
-    selectedRepo ??
-    repositories.find((r) => r.gitRepositoryId === selectedRepo)
-      ?.gitRepositoryId ??
-    repositories[0]?.gitRepositoryId;
+  const selectedRegistered =
+    selectedRepo !== undefined &&
+    repositories.some((r) => r.gitRepositoryId === selectedRepo)
+      ? selectedRepo
+      : undefined;
+  const activeRepoId = selectedRegistered ?? repositories[0]?.gitRepositoryId;
   const activeRepo = repositories.find(
     (r) => r.gitRepositoryId === activeRepoId,
   );
@@ -158,6 +159,7 @@ export default async function SettingsPage({
                 </span>
               </p>
               <AiConsentPanel
+                key={activeRepoId ?? "none"}
                 status={
                   consentResult !== null && consentResult.ok === true
                     ? consentResult.data

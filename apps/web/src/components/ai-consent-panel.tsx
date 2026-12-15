@@ -2,16 +2,17 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import type { AiConsentStatusResponse } from "@changeimpact/core/api";
+import { AiConsentStatusResponseSchema, type AiConsentStatusResponse } from "@changeimpact/core/api";
 import { ShieldCheck, ShieldOff } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
 const CSRF_HEADERS = { "x-changeimpact-request": "1" } as const;
 
 /**
- * Server AI consent controls (ADR-033): grant requires an explicit
- * retention acknowledgement checkbox; identity shown is the server-env
- * derived public identity — the browser cannot choose provider/key/model.
+ * Server AI consent controls (ADR-033 R-J/R-I): the status payload is
+ * booleans + policyVersion only — provider identity is never disclosed to
+ * the browser. Grant requires an explicit retention acknowledgement;
+ * both mutations go through the session proxy with the CSRF header.
  */
 export function AiConsentPanel({
   status,
@@ -35,9 +36,7 @@ export function AiConsentPanel({
   if (effective === null) return null;
   const repositoryId = effective.repositoryId;
 
-  async function apply(
-    action: "grant" | "revoke",
-  ): Promise<void> {
+  async function apply(action: "grant" | "revoke"): Promise<void> {
     setBusy(true);
     setError(null);
     try {
@@ -63,8 +62,14 @@ export function AiConsentPanel({
         );
         return;
       }
-      const next = (await res.json()) as AiConsentStatusResponse;
-      setCurrent(next);
+      const parsed = AiConsentStatusResponseSchema.safeParse(
+        await res.json().catch(() => null),
+      );
+      if (!parsed.success) {
+        setError("The server returned an invalid consent status. Reload the page.");
+        return;
+      }
+      setCurrent(parsed.data);
       setAcknowledged(false);
       router.refresh();
     } catch {
@@ -77,61 +82,43 @@ export function AiConsentPanel({
   return (
     <div className="space-y-3 text-sm">
       <p className="flex items-center gap-2 font-medium" role="status">
-        {effective.granted ? (
+        {effective.valid ? (
           <>
             <ShieldCheck aria-hidden="true" className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
-            Consent granted for this repository
+            Consent valid for this repository
           </>
         ) : (
           <>
             <ShieldOff aria-hidden="true" className="h-4 w-4 text-zinc-500" />
-            No valid consent{effective.reason !== null ? ` (${effective.reason})` : ""}
+            No valid consent
+            {effective.revoked ? " (revoked)" : effective.present ? " (record present but not valid for the current server provider)" : ""}
           </>
         )}
       </p>
       <dl className="grid gap-x-6 gap-y-1 text-sm sm:grid-cols-2">
         <div>
-          <dt className="text-zinc-500 dark:text-zinc-400">Server AI enabled</dt>
-          <dd>{effective.featuresEnabled && effective.workspaceAllowed ? "yes" : "no"}</dd>
-        </div>
-        <div>
-          <dt className="text-zinc-500 dark:text-zinc-400">Provider configured</dt>
+          <dt className="text-zinc-500 dark:text-zinc-400">Provider configured (server)</dt>
           <dd>{effective.configured ? "yes" : "no"}</dd>
         </div>
-        {effective.identity !== null ? (
-          <>
-            <div>
-              <dt className="text-zinc-500 dark:text-zinc-400">Provider</dt>
-              <dd className="font-mono text-xs break-all">{effective.identity.providerId} ({effective.identity.providerKind})</dd>
-            </div>
-            <div>
-              <dt className="text-zinc-500 dark:text-zinc-400">Model</dt>
-              <dd className="font-mono text-xs break-all">{effective.identity.modelId}</dd>
-            </div>
-            <div>
-              <dt className="text-zinc-500 dark:text-zinc-400">Prompt / payload budget</dt>
-              <dd className="font-mono text-xs">{effective.identity.promptVersion} · {effective.identity.maxPayloadBytes} bytes</dd>
-            </div>
-            <div>
-              <dt className="text-zinc-500 dark:text-zinc-400">Endpoint identity</dt>
-              <dd className="font-mono text-xs break-all">{effective.identity.endpointIdentity}</dd>
-            </div>
-          </>
-        ) : null}
-        {effective.record !== null ? (
-          <div>
-            <dt className="text-zinc-500 dark:text-zinc-400">Record</dt>
-            <dd className="font-mono text-xs">
-              granted {effective.record.grantedAt}
-              {effective.record.revokedAt !== null
-                ? ` · revoked ${effective.record.revokedAt}`
-                : ""}
-            </dd>
-          </div>
-        ) : null}
+        <div>
+          <dt className="text-zinc-500 dark:text-zinc-400">Consent record present</dt>
+          <dd>{effective.present ? "yes" : "no"}</dd>
+        </div>
+        <div>
+          <dt className="text-zinc-500 dark:text-zinc-400">Revoked</dt>
+          <dd>{effective.revoked ? "yes" : "no"}</dd>
+        </div>
+        <div>
+          <dt className="text-zinc-500 dark:text-zinc-400">Policy version</dt>
+          <dd className="font-mono text-xs">{effective.policyVersion ?? "—"}</dd>
+        </div>
       </dl>
+      <p className="text-xs text-zinc-500 dark:text-zinc-400">
+        Provider identity is configured by the server operator in the server
+        environment and is not shown here.
+      </p>
 
-      {effective.granted ? (
+      {effective.present && !effective.revoked ? (
         <Button variant="outline" disabled={busy} onClick={() => void apply("revoke")}>
           {busy ? "Revoking…" : "Revoke consent"}
         </Button>
@@ -159,7 +146,7 @@ export function AiConsentPanel({
           {!effective.configured ? (
             <p className="text-xs text-zinc-500 dark:text-zinc-400">
               Grant is unavailable until the server operator configures a
-              provider (kind, base URL, model) in the server environment.
+              provider in the server environment.
             </p>
           ) : null}
         </div>

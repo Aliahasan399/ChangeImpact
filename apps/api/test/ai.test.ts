@@ -9,6 +9,7 @@ import {
   type ExplanationProvider,
   type ProviderResponse,
 } from "@changeimpact/ai";
+import { ChangeImpactError } from "@changeimpact/core";
 import { FileServerStore } from "@changeimpact/server-store";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { buildApp } from "../src/app.js";
@@ -90,7 +91,10 @@ function fakeProvider(): ExplanationProvider {
   };
 }
 
-async function makeApp(aiEnabled: boolean) {
+async function makeApp(
+  aiEnabled: boolean,
+  override?: ExplanationProvider,
+) {
   const config = loadApiConfig({
     CHANGEIMPACT_SERVER_DATA_DIR: dir,
     ...(aiEnabled ? AI_ENV : {}),
@@ -99,10 +103,16 @@ async function makeApp(aiEnabled: boolean) {
     store,
     config,
     audit: () => undefined,
-    ...(aiEnabled ? { aiProviderOverride: fakeProvider() } : {}),
+    ...(aiEnabled
+      ? { aiProviderOverride: override ?? fakeProvider() }
+      : {}),
   });
   await app.ready();
   return app;
+}
+
+function payload(findingId: string): { findingId: string; confirm: true } {
+  return { findingId, confirm: true };
 }
 
 async function seedCompletedRun(): Promise<string> {
@@ -210,10 +220,13 @@ describe("server AI consent", () => {
       headers: { authorization: `Bearer ${readerToken}` },
     });
     expect(status.statusCode).toBe(200);
-    expect(status.json()).toMatchObject({
-      featuresEnabled: false,
+    expect(status.json()).toEqual({
+      repositoryId: GIT_REPO_ID,
       configured: false,
-      granted: false,
+      present: false,
+      valid: false,
+      revoked: false,
+      policyVersion: null,
     });
     const grant = await app.inject({
       method: "POST",
@@ -224,7 +237,7 @@ describe("server AI consent", () => {
         retentionAcknowledged: true,
       },
     });
-    expect(grant.statusCode).toBe(409);
+    expect(grant.statusCode).toBe(403);
     expect(grant.json()).toMatchObject({ code: "ai_disabled" });
     await app.close();
   });
@@ -273,7 +286,7 @@ describe("server AI explanations", () => {
       method: "POST",
       url: `/v1/analyses/${runId}/explanations`,
       headers: { authorization: `Bearer ${aiToken}` },
-      payload: { findingId: firstFindingId },
+      payload: payload(firstFindingId),
     });
     expect(before.statusCode).toBe(403);
     expect(before.json()).toMatchObject({ code: "ai_consent_required" });
@@ -288,13 +301,17 @@ describe("server AI explanations", () => {
       },
     });
     expect(grant.statusCode).toBe(200);
-    expect(grant.json()).toMatchObject({ granted: true, reason: null });
+    expect(grant.json()).toMatchObject({
+      valid: true,
+      present: true,
+      revoked: false,
+    });
 
     const noScope = await app.inject({
       method: "POST",
       url: `/v1/analyses/${runId}/explanations`,
       headers: { authorization: `Bearer ${readerToken}` },
-      payload: { findingId: firstFindingId },
+      payload: payload(firstFindingId),
     });
     expect(noScope.statusCode).toBe(403);
 
@@ -302,7 +319,7 @@ describe("server AI explanations", () => {
       method: "POST",
       url: `/v1/analyses/${runId}/explanations`,
       headers: { authorization: `Bearer ${aiToken}` },
-      payload: { findingId: firstFindingId },
+      payload: payload(firstFindingId),
     });
     expect(explained.statusCode).toBe(200);
     const artifact = explained.json() as {
@@ -318,7 +335,7 @@ describe("server AI explanations", () => {
       method: "POST",
       url: `/v1/analyses/${runId}/explanations`,
       headers: { authorization: `Bearer ${aiToken}` },
-      payload: { findingId: "no-such-finding" },
+      payload: payload("no-such-finding"),
     });
     expect(unknownFinding.statusCode).toBe(404);
 
@@ -328,13 +345,17 @@ describe("server AI explanations", () => {
       headers: { authorization: `Bearer ${adminToken}` },
     });
     expect(revoke.statusCode).toBe(200);
-    expect(revoke.json()).toMatchObject({ granted: false, reason: "revoked" });
+    expect(revoke.json()).toMatchObject({
+      valid: false,
+      present: true,
+      revoked: true,
+    });
 
     const after = await app.inject({
       method: "POST",
       url: `/v1/analyses/${runId}/explanations`,
       headers: { authorization: `Bearer ${aiToken}` },
-      payload: { findingId: firstFindingId },
+      payload: payload(firstFindingId),
     });
     expect(after.statusCode).toBe(403);
     expect(after.json()).toMatchObject({ code: "ai_consent_required" });
@@ -348,10 +369,87 @@ describe("server AI explanations", () => {
       method: "POST",
       url: `/v1/analyses/${runId}/explanations`,
       headers: { authorization: `Bearer ${aiToken}` },
+      payload: payload(firstFindingId),
+    });
+    expect(res.statusCode).toBe(403);
+    expect(res.json()).toMatchObject({ code: "ai_disabled" });
+    await app.close();
+  });
+
+  it("requires the per-request confirm gate and provider identity match", async () => {
+    const app = await makeApp(true);
+    const runId = await seedCompletedRun();
+    await app.inject({
+      method: "POST",
+      url: "/v1/ai/consent",
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { repositoryId: GIT_REPO_ID, retentionAcknowledged: true },
+    });
+    const unconfirmed = await app.inject({
+      method: "POST",
+      url: `/v1/analyses/${runId}/explanations`,
+      headers: { authorization: `Bearer ${aiToken}` },
       payload: { findingId: firstFindingId },
     });
-    expect(res.statusCode).toBe(409);
-    expect(res.json()).toMatchObject({ code: "ai_disabled" });
+    expect(unconfirmed.statusCode).toBe(400);
+    const unknownRepoGrant = await app.inject({
+      method: "POST",
+      url: "/v1/ai/consent",
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        repositoryId: "f".repeat(64),
+        retentionAcknowledged: true,
+      },
+    });
+    expect(unknownRepoGrant.statusCode).toBe(404);
+    await app.close();
+
+    const mismatched = { ...fakeProvider(), model: "other-model" };
+    const app2 = await makeApp(true, mismatched);
+    await app2.inject({
+      method: "POST",
+      url: "/v1/ai/consent",
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { repositoryId: GIT_REPO_ID, retentionAcknowledged: true },
+    });
+    const refused = await app2.inject({
+      method: "POST",
+      url: `/v1/analyses/${runId}/explanations`,
+      headers: { authorization: `Bearer ${aiToken}` },
+      payload: payload(firstFindingId),
+    });
+    expect(refused.statusCode).toBe(503);
+    expect(refused.json()).toMatchObject({ code: "ai_not_configured" });
+    await app2.close();
+  });
+
+  it("maps provider failures to a fixed 502 without leaking secrets", async () => {
+    const failing: ExplanationProvider = {
+      ...fakeProvider(),
+      async explain(): Promise<ProviderResponse> {
+        throw new ChangeImpactError(
+          "E_AI_NETWORK",
+          "secret-token-xyzzy http://internal.example",
+        );
+      },
+    };
+    const app = await makeApp(true, failing);
+    const runId = await seedCompletedRun();
+    await app.inject({
+      method: "POST",
+      url: "/v1/ai/consent",
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { repositoryId: GIT_REPO_ID, retentionAcknowledged: true },
+    });
+    const res = await app.inject({
+      method: "POST",
+      url: `/v1/analyses/${runId}/explanations`,
+      headers: { authorization: `Bearer ${aiToken}` },
+      payload: payload(firstFindingId),
+    });
+    expect(res.statusCode).toBe(502);
+    expect(res.body).not.toContain("secret-token-xyzzy");
+    expect(res.body).not.toContain("internal.example");
     await app.close();
   });
 });

@@ -25,7 +25,6 @@ import {
   RepositoryResponseSchema,
   RunSummaryResponseSchema,
   type AiConsentStatusResponse,
-  type AiPublicIdentity,
   type GraphEdge,
   type GraphNode,
   type RunSummaryResponse,
@@ -82,7 +81,7 @@ import {
   rateLimited,
   requireScopes,
 } from "./auth.js";
-import type { ApiConfig } from "./config.js";
+import { resolveServerAi, type ApiAiConfig, type ApiConfig } from "./config.js";
 import {
   sendProblem,
   unauthorized,
@@ -1662,106 +1661,61 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
   // provider identity derives ONLY from server env at startup. Browser
   // input can never supply provider/key/model (ADR-033).
 
-  const aiConsentReasons = new Set([
-    "missing",
-    "revoked",
-    "stale-policy",
-    "provider-kind",
-    "provider",
-    "endpoint",
-    "model",
-    "prompt-version",
-    "snippets",
-    "payload-budget",
-    "data-categories",
-    "policy-unverifiable",
-    "retention-unacknowledged",
-    "revoked-during-grant",
-  ]);
-
-  const aiPublicIdentity = (): AiPublicIdentity | null => {
-    const { identity, resolved } = config.ai;
-    if (identity === null || resolved === null) return null;
-    return {
-      providerKind: identity.providerKind,
-      providerId: identity.providerId,
-      endpointIdentity: identity.endpointIdentity,
-      modelId: identity.modelId,
-      promptVersion: EXPLAIN_PROMPT_VERSION,
-      maxPayloadBytes: resolved.maxPayloadBytes,
-    };
-  };
+  // Per-request resolution (R-J): identity/budget derive from the
+  // captured server env on every AI request, never from request input.
+  const currentAi = (): ApiAiConfig =>
+    resolveServerAi(config.ai.sourceEnv, config.ai.sourceDataDir);
 
   const consentExpectation = (
     repositoryId: string,
+    ai: ApiAiConfig,
   ): ConsentExpectation | null => {
-    const identity = aiPublicIdentity();
-    if (identity === null) return null;
+    if (ai.identity === null || ai.resolved === null) return null;
     return {
       repositoryId,
-      providerKind: identity.providerKind,
-      providerId: identity.providerId,
-      endpointIdentity: identity.endpointIdentity,
-      modelId: identity.modelId,
-      promptVersion: identity.promptVersion,
-      maxPayloadBytes: identity.maxPayloadBytes,
+      providerKind: ai.identity.providerKind,
+      providerId: ai.identity.providerId,
+      endpointIdentity: ai.identity.endpointIdentity,
+      modelId: ai.identity.modelId,
+      promptVersion: EXPLAIN_PROMPT_VERSION,
+      maxPayloadBytes: ai.resolved.maxPayloadBytes,
     };
   };
 
+  // R-J shape: booleans + policyVersion ONLY (no identity/record leak).
   const consentStatusFor = async (
     repositoryId: string,
   ): Promise<AiConsentStatusResponse> => {
-    let record: AiConsentStatusResponse["record"] = null;
-    let granted = false;
-    let reason: string | null;
+    const ai = currentAi();
+    let present = false;
+    let valid = false;
+    let revoked = false;
+    let policyVersion: string | null = null;
     try {
-      const store = await loadConsentStore(config.ai.consentDir);
+      const store = await loadConsentStore(ai.consentDir);
       const found = store.records.find(
         (entry) => entry.repositoryId === repositoryId,
       );
       if (found !== undefined) {
-        record = {
-          repositoryId: found.repositoryId,
-          policyVersion: found.policyVersion,
-          providerKind: found.providerKind,
-          providerId: found.providerId,
-          endpointIdentity: found.endpointIdentity,
-          modelId: found.modelId,
-          promptVersion: found.promptVersion,
-          maxPayloadBytes: found.maxPayloadBytes,
-          retentionAcknowledged: found.retentionAcknowledged,
-          grantedAt: found.grantedAt,
-          revokedAt: found.revokedAt,
-        };
+        present = true;
+        revoked = found.revokedAt !== null;
+        policyVersion = found.policyVersion;
       }
-      const expected = consentExpectation(repositoryId);
+      const expected = consentExpectation(repositoryId, ai);
       if (expected !== null) {
         validateConsent(store, expected);
-        granted = true;
-        reason = null;
-      } else {
-        reason = "not-configured";
+        valid = true;
       }
-    } catch (error) {
-      if (isChangeImpactError(error)) {
-        const rawReason = error.details["reason"];
-        reason =
-          typeof rawReason === "string" && aiConsentReasons.has(rawReason)
-            ? rawReason
-            : "unverifiable";
-      } else {
-        reason = "unverifiable";
-      }
+    } catch {
+      valid = false;
     }
     return AiConsentStatusResponseSchema.parse({
       repositoryId,
-      featuresEnabled: config.ai.featuresEnabled,
-      workspaceAllowed: config.ai.workspaceAllowed,
-      configured: config.ai.configured,
-      identity: aiPublicIdentity(),
-      granted,
-      reason,
-      record,
+      configured: ai.configured,
+      present,
+      valid,
+      revoked,
+      policyVersion,
     });
   };
 
@@ -1769,14 +1723,14 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     if (isChangeImpactError(error)) {
       switch (error.code) {
         case "E_AI_DISABLED":
-          return sendProblem(reply, 409, "ai_disabled", "AI Disabled", "Server AI features are disabled or not allowed for this workspace.");
+          return sendProblem(reply, 403, "ai_disabled", "AI Disabled", "Server AI features are disabled or not allowed for this workspace.");
         case "E_AI_CONSENT_REQUIRED":
         case "E_AI_POLICY_UNVERIFIED":
           return sendProblem(reply, 403, "ai_consent_required", "AI Consent Required", "Valid AI consent is required for this repository and provider.");
         case "E_AI_PROVIDER_CONFIG":
         case "E_AI_PROVIDER_UNSUPPORTED":
         case "E_AI_ENDPOINT_REJECTED":
-          return sendProblem(reply, 409, "ai_not_configured", "AI Not Configured", "The server AI provider is not configured correctly.");
+          return sendProblem(reply, 503, "ai_not_configured", "AI Not Configured", "The server AI provider is not configured correctly.");
         default:
           return sendProblem(reply, 502, "internal", "Bad Gateway", "AI provider request failed.");
       }
@@ -1784,14 +1738,14 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     return sendProblem(reply, 500, "internal", "Internal Server Error", "AI request failed.");
   };
 
-  /** Gate 1+2+config (ADR-032): returns false after sending the problem. */
-  const assertAiAvailable = (reply: FastifyReply): boolean => {
-    if (!config.ai.featuresEnabled || !config.ai.workspaceAllowed) {
-      sendProblem(reply, 409, "ai_disabled", "AI Disabled", "Server AI features are disabled or not allowed for this workspace.");
+  /** Gate 1+2+config (ADR-032/R-J): 403 ai_disabled, 503 ai_not_configured. */
+  const assertAiAvailable = (reply: FastifyReply, ai: ApiAiConfig): boolean => {
+    if (!ai.featuresEnabled || !ai.workspaceAllowed) {
+      sendProblem(reply, 403, "ai_disabled", "AI Disabled", "Server AI features are disabled or not allowed for this workspace.");
       return false;
     }
-    if (!config.ai.configured || consentExpectation("0".repeat(64)) === null) {
-      sendProblem(reply, 409, "ai_not_configured", "AI Not Configured", "The server AI provider is not configured correctly.");
+    if (!ai.configured || consentExpectation("0".repeat(64), ai) === null) {
+      sendProblem(reply, 503, "ai_not_configured", "AI Not Configured", "The server AI provider is not configured correctly.");
       return false;
     }
     return true;
@@ -1821,7 +1775,8 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
       }
       const principal = request.principal;
       if (principal === undefined) return unauthorized(reply);
-      if (!assertAiAvailable(reply)) return;
+      const ai = currentAi();
+      if (!assertAiAvailable(reply, ai)) return;
       const repositories = await store.listRepositories(
         principal.workspaceId,
       );
@@ -1832,12 +1787,12 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
       ) {
         return sendProblem(reply, 404, "not_found", "Not Found", "Repository not found.");
       }
-      const expected = consentExpectation(parsed.data.repositoryId);
+      const expected = consentExpectation(parsed.data.repositoryId, ai);
       if (expected === null) {
-        return sendProblem(reply, 409, "ai_not_configured", "AI Not Configured", "The server AI provider is not configured correctly.");
+        return sendProblem(reply, 503, "ai_not_configured", "AI Not Configured", "The server AI provider is not configured correctly.");
       }
       try {
-        await grantConsent(config.ai.consentDir, {
+        await grantConsent(ai.consentDir, {
           repositoryId: parsed.data.repositoryId,
           providerKind: expected.providerKind,
           providerId: expected.providerId,
@@ -1895,7 +1850,7 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     { preHandler: authGuard("ai:invoke") },
     async (request, reply) => {
       // Precedence: unknown run 404 → body 400 → not-completed 409 →
-      // AI gates 409 → consent 403 → unknown finding 404 → provider 502.
+      // AI gates (403/503) → consent 403 → unknown finding 404 → provider 502.
       const record = await loadRunOr404(request, reply);
       if (record === null) return;
       const parsed = AiExplanationRequestSchema.safeParse(request.body);
@@ -1904,30 +1859,31 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
       }
       const loaded = await loadImpactForRecord(record, reply);
       if (loaded === null) return;
-      if (!assertAiAvailable(reply)) return;
+      const ai = currentAi();
+      if (!assertAiAvailable(reply, ai)) return;
       const { impact } = loaded;
-      const expected = consentExpectation(impact.scan.repositoryId);
+      const expected = consentExpectation(impact.scan.repositoryId, ai);
       if (expected === null) {
-        return sendProblem(reply, 409, "ai_not_configured", "AI Not Configured", "The server AI provider is not configured correctly.");
+        return sendProblem(reply, 503, "ai_not_configured", "AI Not Configured", "The server AI provider is not configured correctly.");
       }
       try {
-        await checkConsent(config.ai.consentDir, expected);
+        await checkConsent(ai.consentDir, expected);
       } catch (error) {
         return sendAiError(reply, error);
       }
       if (!impact.findings.some((entry) => entry.id === parsed.data.findingId)) {
         return sendProblem(reply, 404, "not_found", "Not Found", "Finding not found.");
       }
-      const resolved = config.ai.resolved;
-      const envSettings = config.ai.envSettings;
+      const resolved = ai.resolved;
+      const envSettings = ai.envSettings;
       if (resolved === null || envSettings === null) {
-        return sendProblem(reply, 409, "ai_not_configured", "AI Not Configured", "The server AI provider is not configured correctly.");
+        return sendProblem(reply, 503, "ai_not_configured", "AI Not Configured", "The server AI provider is not configured correctly.");
       }
       let provider: ExplanationProvider;
       try {
         if (options.aiProviderOverride !== undefined) {
           const override = options.aiProviderOverride;
-          const identity = aiPublicIdentity();
+          const identity = ai.identity;
           if (
             identity === null ||
             override.id !== identity.providerId ||
@@ -1935,7 +1891,7 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
             override.endpointIdentity !== identity.endpointIdentity ||
             override.model !== identity.modelId
           ) {
-            return sendProblem(reply, 409, "ai_not_configured", "AI Not Configured", "The server AI provider is not configured correctly.");
+            return sendProblem(reply, 503, "ai_not_configured", "AI Not Configured", "The server AI provider is not configured correctly.");
           }
           const configCheck = ProviderConfigSchema.safeParse({
             kind: identity.providerKind,
@@ -1949,7 +1905,7 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
             (identity.providerKind === "remote" &&
               envSettings.apiKey === undefined)
           ) {
-            return sendProblem(reply, 409, "ai_not_configured", "AI Not Configured", "The server AI provider is not configured correctly.");
+            return sendProblem(reply, 503, "ai_not_configured", "AI Not Configured", "The server AI provider is not configured correctly.");
           }
           provider = override;
         } else {
@@ -1981,15 +1937,16 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
             signal: AbortSignal.timeout(resolved.timeoutMs + 5000),
           },
         );
+        const validated = AiExplanationArtifactSchema.parse(artifact);
         const principal = request.principal;
         audit({
-          event: "ai.explanation",
+          event: "ai.explanation.requested",
           tokenId: principal?.tokenId ?? null,
           runId: record.id,
           findingId: parsed.data.findingId,
-          status: artifact.status,
+          status: validated.status,
         });
-        return reply.send(AiExplanationArtifactSchema.parse(artifact));
+        return reply.send(validated);
       } catch (error) {
         return sendAiError(reply, error);
       }

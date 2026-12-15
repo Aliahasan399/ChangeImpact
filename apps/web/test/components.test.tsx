@@ -67,20 +67,11 @@ class MockEventSource {
 
 const CONSENT_STATUS = {
   repositoryId: "b".repeat(64),
-  featuresEnabled: true,
-  workspaceAllowed: true,
   configured: true,
-  identity: {
-    providerKind: "local" as const,
-    providerId: "openai-compatible:local",
-    endpointIdentity: "e".repeat(64),
-    modelId: "test-model",
-    promptVersion: "explain-finding@1.0.0",
-    maxPayloadBytes: 16384,
-  },
-  granted: false,
-  reason: "missing",
-  record: null,
+  present: false,
+  valid: false,
+  revoked: false,
+  policyVersion: null,
 };
 
 describe("StatusBadge", () => {
@@ -166,13 +157,33 @@ describe("LiveRunProgress", () => {
     await waitFor(() => expect(refresh).toHaveBeenCalled());
     expect(source.closed).toBe(true);
   });
+
+  it("refreshes on a terminal error event (failed run)", async () => {
+    MockEventSource.instances = [];
+    vi.stubGlobal("EventSource", MockEventSource);
+    render(<LiveRunProgress runId="run-2" initialStatus="running" />);
+    const source = MockEventSource.instances[0]!;
+    source.emit("error", {
+      seq: 3,
+      runId: "run-2",
+      type: "error",
+      code: "E_ANALYSIS",
+    });
+    await waitFor(() => expect(refresh).toHaveBeenCalled());
+    expect(source.closed).toBe(true);
+  });
 });
 
 describe("AiConsentPanel", () => {
   it("requires acknowledgement, then grants via the proxy with CSRF header", async () => {
     const fetchMock = vi.fn(async () => ({
       ok: true,
-      json: async () => ({ ...CONSENT_STATUS, granted: true, reason: null }),
+      json: async () => ({
+        ...CONSENT_STATUS,
+        valid: true,
+        present: true,
+        policyVersion: "ai-policy/1.0",
+      }),
     }));
     vi.stubGlobal("fetch", fetchMock);
     render(<AiConsentPanel status={CONSENT_STATUS} />);
@@ -183,7 +194,7 @@ describe("AiConsentPanel", () => {
     );
     fireEvent.click(grantButton);
     await waitFor(() =>
-      expect(screen.getByText(/Consent granted for this repository/i)).toBeTruthy(),
+      expect(screen.getByText(/Consent valid for this repository/i)).toBeTruthy(),
     );
     const [url, init] = fetchMock.mock.calls[0] as unknown as [
       string,
@@ -225,6 +236,22 @@ describe("ExplainWithAi", () => {
     await waitFor(() => expect(screen.getByText("S.")).toBeTruthy());
     expect(screen.getByRole("status").textContent).toContain("AI-generated");
     expect(screen.getByText(/\[e1\]/i)).toBeTruthy();
+  });
+
+  it("maps ai_disabled errors without a Settings link", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({
+        ok: false,
+        json: async () => ({ code: "ai_disabled" }),
+      })),
+    );
+    render(<ExplainWithAi runId="run-1" findingId="f1" />);
+    fireEvent.click(screen.getByRole("button", { name: /explain with ai/i }));
+    await waitFor(() =>
+      expect(screen.getByText(/Server AI features are disabled/i)).toBeTruthy(),
+    );
+    expect(screen.queryByRole("link", { name: /settings/i })).toBeNull();
   });
 
   it("maps consent errors to a Settings link", async () => {

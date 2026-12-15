@@ -31,6 +31,9 @@ export interface ApiAiConfig {
   identity: ConsentIdentity | null;
   resolved: ResolvedProviderSettings | null;
   envSettings: AiEnvSettings | null;
+  /** Captured env source for per-request re-resolution (R-J). */
+  sourceEnv: NodeJS.ProcessEnv;
+  sourceDataDir: string;
 }
 
 export interface ApiConfig {
@@ -76,7 +79,7 @@ function parseOrigins(raw: string | undefined): readonly string[] {
  * surface stays available. Consent store lives in a dedicated server-dir
  * subdirectory (never a repository working tree by construction).
  */
-function resolveServerAi(
+export function resolveServerAi(
   env: NodeJS.ProcessEnv,
   dataDir: string,
 ): ApiAiConfig {
@@ -89,6 +92,8 @@ function resolveServerAi(
     identity: null,
     resolved: null,
     envSettings: null,
+    sourceEnv: env,
+    sourceDataDir: dataDir,
   };
   try {
     const envSettings = resolveAiEnvSettings({
@@ -114,6 +119,8 @@ function resolveServerAi(
       identity,
       resolved,
       envSettings,
+      sourceEnv: env,
+      sourceDataDir: dataDir,
     };
   } catch {
     return base;
