@@ -148,12 +148,12 @@ async function lockIsStale(lockPath: string): Promise<boolean> {
   } catch {
     return false;
   }
+  // Fresh mtime (recent create or heartbeat refresh) + live pid is never
+  // stale — createdAt age alone must not steal from a live holder (D1).
   if (Date.now() - stat.mtimeMs > LOCK_STALE_MS) return true;
   const info = await readLockFile(lockPath);
   if (info === null) return false;
-  if (!pidAlive(info.pid)) return true;
-  const age = Date.now() - Date.parse(info.createdAt);
-  return age > LOCK_STALE_MS || age < -5000;
+  return !pidAlive(info.pid);
 }
 
 export async function withStoreLock<T>(
@@ -488,8 +488,25 @@ export class FileServerStore {
       try {
         await fs.link(temp, file);
       } catch (error) {
-        if ((error as { code?: unknown }).code !== "EEXIST") throw error;
-        // Loser (or pre-existing): read the winner's content below.
+        const code = (error as { code?: unknown }).code;
+        if (code === "EEXIST") {
+          // Loser (or pre-existing): read the winner's content below.
+        } else if (
+          code === "EPERM" ||
+          code === "EXDEV" ||
+          code === "ENOTSUP" ||
+          code === "ENOSYS"
+        ) {
+          // Filesystem without hardlinks: publish by rename only while
+          // the target is still absent (best-effort race on exotic FS).
+          const exists = await fs
+            .stat(file)
+            .then(() => true)
+            .catch(() => false);
+          if (!exists) await fs.rename(temp, file);
+        } else {
+          throw error;
+        }
       }
     } finally {
       await fs.unlink(temp).catch(() => undefined);

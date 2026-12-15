@@ -319,18 +319,19 @@ describe("review regression fixes", () => {
       const app = await makeApp();
       const junction = path.join(dir, "repo-alias");
       await fs.symlink(repoDir, junction, "junction");
+      // Alias-first ordering (D3): identity must still dedupe and agree.
       const first = await app.inject({
         method: "POST",
         url: "/v1/repositories",
         headers: { authorization: `Bearer ${adminToken}` },
-        payload: { path: repoDir },
+        payload: { path: junction },
       });
       expect(first.statusCode).toBe(201);
       const alias = await app.inject({
         method: "POST",
         url: "/v1/repositories",
         headers: { authorization: `Bearer ${adminToken}` },
-        payload: { path: junction },
+        payload: { path: repoDir },
       });
       expect(alias.statusCode).toBe(200);
       expect(alias.json()).toEqual(first.json());

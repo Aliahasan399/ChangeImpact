@@ -341,17 +341,19 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
         );
         return;
       }
-      const gitRepositoryId = resolveRepositoryIdentity(layout.root).id;
       // Canonical path is realpathed for dedupe (MEDIUM-6): junction/
-      // symlink aliases of one checkout register once. The stored
-      // gitRepositoryId keeps minting parity (path.resolve only, R-A).
+      // symlink aliases of one checkout register once, whichever spelling
+      // comes first. Identity derives from the canonical path so the
+      // record, later runs (which root at canonicalPath), and reports
+      // always agree (D3; location identity is spelling-sensitive, R-A).
       const canonicalPath = await canonicalizePath(layout.root);
+      const gitRepositoryId = resolveRepositoryIdentity(canonicalPath).id;
       const { record, created } = await store.registerRepository({
         workspaceId: principal.workspaceId,
         canonicalPath,
         canonicalKey: canonicalKeyFor(canonicalPath),
         gitRepositoryId,
-        displayName: displayNameForPath(layout.root),
+        displayName: displayNameForPath(canonicalPath),
       });
       audit({
         event: "repository.registered",

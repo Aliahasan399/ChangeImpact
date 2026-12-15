@@ -216,4 +216,20 @@ describe("store lock", () => {
     await fs.utimes(lockPath, past, past);
     await expect(withStoreLock(dir, async () => 42, 250)).resolves.toBe(42);
   });
+
+  it("live pid with aged createdAt but fresh mtime is never stolen (D1)", async () => {
+    const lockPath = path.join(dir, "store.lock");
+    await fs.writeFile(
+      lockPath,
+      JSON.stringify({
+        pid: process.pid,
+        token: "long-holder",
+        createdAt: new Date(Date.now() - 600_000).toISOString(),
+      }),
+      "utf8",
+    );
+    await expect(
+      withStoreLock(dir, async () => 1, 250),
+    ).rejects.toMatchObject({ code: "STORE_LOCK_TIMEOUT" });
+  });
 });

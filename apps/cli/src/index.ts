@@ -1295,16 +1295,17 @@ export async function executeServerTokenRevoke(
   const store = serverStoreFor(options);
   const meta = await store.init();
   const revoked = await store.revokeToken(meta.workspaceId, options.tokenId);
-  serverAudit(options, {
-    event: "token.revoked",
-    tokenId: options.tokenId,
-    workspaceId: meta.workspaceId,
-    revoked,
-  });
-  // Echo only well-formed ids: never reflect arbitrary pasted input.
+  // Echo/audit only well-formed ids: never reflect arbitrary pasted input
+  // (a mistakenly pasted raw token must not land in stdout or audit).
   const displayId = /^[0-9a-f-]{36}$/iu.test(options.tokenId)
     ? options.tokenId
     : "(invalid id)";
+  serverAudit(options, {
+    event: "token.revoked",
+    tokenId: displayId,
+    workspaceId: meta.workspaceId,
+    revoked,
+  });
   print(
     revoked
       ? `Token ${displayId} revoked.\n`
