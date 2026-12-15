@@ -94,7 +94,8 @@ describe("GitHub delivery inbox", () => {
     expect(result.pruned).toBe(1);
     const recovered = await fresh.getGitHubDelivery(DELIVERY);
     expect(recovered?.state).toBe("queued");
-    expect(recovered?.attempts).toBe(1);
+    // Attempts increment at claim time (dispatcher), not recovery.
+    expect(recovered?.attempts).toBe(0);
     expect(recorded.record.deliveryId).toBe(DELIVERY);
   });
 });

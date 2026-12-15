@@ -171,6 +171,9 @@ importers:
 
   integrations/github:
     dependencies:
+      '@changeimpact/core':
+        specifier: workspace:*
+        version: link:../../packages/core
       '@changeimpact/report':
         specifier: workspace:*
         version: link:../../packages/report

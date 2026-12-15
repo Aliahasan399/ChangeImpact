@@ -576,6 +576,8 @@ export interface NewGitHubDelivery {
   headSha: string;
   baseRepositoryId: number;
   headRepositoryId: number | null;
+  /** Resolved operator config persisted at acceptance (ADR-034 A2/A7). */
+  effectiveConfig?: Record<string, unknown> | null | undefined;
 }
 
 const GitHubDeliveriesFileSchema = z.strictObject({
@@ -1310,7 +1312,7 @@ export class FileServerStore {
       // dropped under the same lock before append so the inbox cannot
       // grow past its cap through long-lived terminal residue.
       const nowMs = Date.now();
-      const records = loaded.filter((r) => {
+      const pruned = loaded.filter((r) => {
         const terminal =
           r.state === "completed" || r.state === "failed" || r.state === "superseded";
         if (!terminal) return true;
@@ -1320,7 +1322,22 @@ export class FileServerStore {
           nowMs - updatedMs > GITHUB_DELIVERY_RETENTION_MS
         );
       });
-      const existing = records.find((r) => r.deliveryId === input.deliveryId);
+      // A6 supersede-on-acceptance: a newer delivery for the same PR
+      // supersedes any still-held draft record (held records are never
+      // claimed by the dispatcher, so without this they leak forever).
+      const nowIso = new Date().toISOString();
+      const records = pruned.map((r) =>
+        r.state === "held" &&
+        r.workspaceId === input.workspaceId &&
+        r.repositoryId === input.repositoryId &&
+        r.pullNumber === input.pullNumber &&
+        r.deliveryId !== input.deliveryId
+          ? { ...r, state: "superseded" as const, updatedAt: nowIso }
+          : r,
+      );
+      const existing = records.find(
+        (r) => r.deliveryId === input.deliveryId,
+      );
       if (existing !== undefined) {
         if (existing.state === "failed" && existing.attempts < MAX_GITHUB_ATTEMPTS) {
           // ADR-034 A7: redelivery of a retryable failed record requeues it.
@@ -1369,7 +1386,7 @@ export class FileServerStore {
         lastErrorCode: null,
         runId: null,
         semanticKey: null,
-        effectiveConfig: null,
+        effectiveConfig: input.effectiveConfig ?? null,
         outcome: null,
         checkRunId: null,
         commentId: null,
@@ -1524,10 +1541,11 @@ export class FileServerStore {
             continue;
           }
           recovered += 1;
+          // Attempts increment at claim time only (dispatcher), so
+          // crash-recovery requeue does not double-count toward the cap.
           kept.push({
             ...record,
             state: "queued",
-            attempts: record.attempts + 1,
             updatedAt: nowIso,
           });
           continue;

@@ -63,7 +63,12 @@ async function fakeGitHubFetch(
     });
   }
   if (target.includes("/pulls/")) {
-    return json(200, { head: { sha: fake.headSha }, state: "open", draft: false });
+    return json(200, {
+      head: { sha: fake.headSha },
+      base: { sha: baseSha },
+      state: "open",
+      draft: false,
+    });
   }
   if (target.includes("/check-runs") && method === "GET") {
     const mine = fake.checks.filter((c) => c.name === "ChangeImpact");
@@ -348,8 +353,19 @@ describe("PR analysis orchestration (P7-3)", () => {
       const r = await store.getGitHubDelivery(deliveryId);
       return r?.state === "waiting-for-mirror";
     });
-    // Exhaust the wait budget directly, then one tick finalizes it.
+    // Exhaust the wait budget directly and backdate updatedAt past the
+    // final 14h wait stage, then one tick finalizes it.
     await store.updateGitHubDelivery(deliveryId, { attempts: 5 });
+    const deliveriesFile = path.join(dir, "data", "github-deliveries.json");
+    const data = JSON.parse(await fs.readFile(deliveriesFile, "utf8")) as {
+      records: Array<{ deliveryId: string; updatedAt: string }>;
+    };
+    for (const record of data.records) {
+      if (record.deliveryId === deliveryId) {
+        record.updatedAt = new Date(Date.now() - 15 * 3_600_000).toISOString();
+      }
+    }
+    await fs.writeFile(deliveriesFile, JSON.stringify(data), "utf8");
     await dispatcher.tick();
     const record = await store.getGitHubDelivery(deliveryId);
     expect(record?.state).toBe("completed");

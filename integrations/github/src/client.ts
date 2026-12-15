@@ -238,24 +238,34 @@ export class GitHubRestClient {
     }
   }
 
-  /** PR head recheck (ADR-034 R-L): current head SHA from the API. */
+  /** PR head/base recheck (ADR-034 R-L): current SHAs from the API. */
   async getPullRequestHead(
     repositoryId: number,
     pullNumber: number,
-  ): Promise<{ headSha: string }> {
+  ): Promise<{ headSha: string; baseSha: string }> {
     const data = await this.request<unknown>(
       "GET",
       `/repositories/${repositoryId}/pulls/${pullNumber}`,
       { idempotent: true },
     );
-    const head = (data as { head?: { sha?: unknown } } | null)?.head;
-    if (typeof head?.sha !== "string" || !/^[0-9a-f]{40}$/iu.test(head.sha)) {
+    const record = data as {
+      head?: { sha?: unknown };
+      base?: { sha?: unknown };
+    } | null;
+    const headSha = record?.head?.sha;
+    const baseSha = record?.base?.sha;
+    if (
+      typeof headSha !== "string" ||
+      !/^[0-9a-f]{40}$/iu.test(headSha) ||
+      typeof baseSha !== "string" ||
+      !/^[0-9a-f]{40}$/iu.test(baseSha)
+    ) {
       throw new GitHubIntegrationError(
         "github_api_error",
         "GitHub API returned an invalid pull request response.",
       );
     }
-    return { headSha: head.sha };
+    return { headSha, baseSha };
   }
 
   async listCheckRuns(

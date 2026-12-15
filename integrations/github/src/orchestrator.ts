@@ -1,5 +1,6 @@
 import { GitHubIntegrationError } from "./errors.js";
 import {
+  coercePersistedEffectiveConfig,
   computeConfigDigest,
   computeSemanticKey,
   type EffectiveGitHubConfig,
@@ -25,6 +26,8 @@ export interface DeliveryView {
   headSha: string;
   state: string;
   attempts: number;
+  /** Persisted operator config from acceptance, when present (A2/A7). */
+  effectiveConfig?: unknown;
 }
 
 export interface MirrorResolution {
@@ -82,7 +85,7 @@ export interface GitHubWorkPorts {
     token: string,
     repositoryId: number,
     pullNumber: number,
-  ): Promise<{ headSha: string }>;
+  ): Promise<{ headSha: string; baseSha?: string | undefined }>;
   upsertInProgressCheck(input: {
     token: string;
     repositoryId: number;
@@ -117,6 +120,16 @@ const BAND_RANK: Readonly<Record<string, number>> = {
 
 function errorCodeOf(error: unknown): string {
   if (error instanceof GitHubIntegrationError) return error.code;
+  // Preserve typed engine/store codes (E_GIT, E_BASE_NOT_FOUND, …)
+  // structurally — the package does not depend on their classes.
+  if (
+    error !== null &&
+    typeof error === "object" &&
+    typeof (error as { code?: unknown }).code === "string" &&
+    /^[A-Z][A-Z0-9_]+$/u.test((error as { code: string }).code)
+  ) {
+    return (error as { code: string }).code;
+  }
   return "github_api_error";
 }
 
@@ -177,7 +190,12 @@ export async function processDelivery(
     return { kind: "unsupported", reason: "missing-installation" };
   }
 
-  const configDigest = computeConfigDigest(effectiveConfig);
+  // A2/A7: a config persisted at acceptance wins over the dispatcher's
+  // current config, so retries after restart/env changes reuse the
+  // original gate decision and semantic identity.
+  const persisted = coercePersistedEffectiveConfig(record.effectiveConfig);
+  const effective = persisted ?? effectiveConfig;
+  const configDigest = computeConfigDigest(effective);
   const semanticKey = computeSemanticKey({
     installationId: record.installationId,
     repositoryId: record.repositoryId,
@@ -188,7 +206,7 @@ export async function processDelivery(
   });
   await ports.updateDelivery(record.deliveryId, {
     semanticKey,
-    effectiveConfig: { ...effectiveConfig } as Record<string, unknown>,
+    effectiveConfig: { ...effective } as unknown as Record<string, unknown>,
     draft: false,
   });
 
@@ -200,14 +218,22 @@ export async function processDelivery(
   }
 
   let prHead: string;
+  let prBase: string | undefined;
   try {
-    prHead = (
-      await ports.getPullRequestHead(token, record.repositoryId, record.pullNumber)
-    ).headSha;
+    const pr = await ports.getPullRequestHead(
+      token,
+      record.repositoryId,
+      record.pullNumber,
+    );
+    prHead = pr.headSha;
+    prBase = pr.baseSha;
   } catch (error) {
     return fail(errorCodeOf(error));
   }
-  if (prHead !== record.headSha) {
+  if (
+    prHead !== record.headSha ||
+    (prBase !== undefined && prBase !== record.baseSha)
+  ) {
     await ports.updateDelivery(record.deliveryId, { state: "superseded" });
     return { kind: "superseded" };
   }
@@ -252,14 +278,19 @@ export async function processDelivery(
     return fail(analysis.errorCode, analysis.runId);
   }
 
-  // Pre-publish head recheck: a moved head supersedes this result.
+  // Pre-publish head/base recheck: moved refs supersede this result.
+  // (P7-4's publisher must recheck again immediately before publishing:
+  // this outcome is not by itself publishable proof of currency.)
   try {
     const recheck = await ports.getPullRequestHead(
       token,
       record.repositoryId,
       record.pullNumber,
     );
-    if (recheck.headSha !== record.headSha) {
+    if (
+      recheck.headSha !== record.headSha ||
+      (recheck.baseSha !== undefined && recheck.baseSha !== record.baseSha)
+    ) {
       await ports.updateDelivery(record.deliveryId, {
         state: "superseded",
         runId: analysis.runId,

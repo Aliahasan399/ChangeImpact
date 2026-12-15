@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { isChangeImpactError, type ScanConfigInput } from "@changeimpact/core";
 import {
   ANALYSIS_STAGES,
@@ -44,6 +45,12 @@ export interface SubmitAnalysisInput {
   idempotencyKeyHash: string;
   canonicalPath: string;
   scanConfig?: ScanConfigInput | undefined;
+  /**
+   * When true, a prior run terminally failed with `interrupted`
+   * (server restart recovery) is retried under a derived claim instead
+   * of replaying the dead record. Only safe for commit-pinned inputs.
+   */
+  retryInterrupted?: boolean | undefined;
 }
 
 export class AnalysisService {
@@ -85,7 +92,7 @@ export class AnalysisService {
    * with the terminal record.
    */
   async submit(input: SubmitAnalysisInput): Promise<RunRecord> {
-    const { record, created } = await this.store.createRunIdempotent({
+    const claimInput = {
       workspaceId: input.workspaceId,
       apiRepositoryId: input.apiRepositoryId,
       gitRepositoryId: input.gitRepositoryId,
@@ -96,7 +103,44 @@ export class AnalysisService {
       includeUntracked: input.includeUntracked ?? false,
       requestHash: input.requestHash,
       idempotencyKeyHash: input.idempotencyKeyHash,
+    };
+    let { record, created } = await this.store.createRunIdempotent(claimInput);
+    if (!created && input.retryInterrupted === true) {
+      const prior = await this.store.getRun(input.workspaceId, record.id);
+      if (
+        prior !== null &&
+        prior.status === "failed" &&
+        prior.errorCode === "interrupted"
+      ) {
+        const retryKey = createHash("sha256")
+          .update(`${input.idempotencyKeyHash}:interrupted-retry:${prior.id}`, "utf8")
+          .digest("hex");
+        const retry = await this.store.createRunIdempotent({
+          ...claimInput,
+          idempotencyKeyHash: retryKey,
+        });
+        record = retry.record;
+        created = retry.created;
+      }
+    }
+    // Register the waiter BEFORE enqueueing and before any further
+    // await, so a fast completion can never slip between registration
+    // and the terminal re-check below (lost-wakeup fix, P7-3 review).
+    let resolveWaiter!: (record: RunRecord) => void;
+    const waiterPromise = new Promise<RunRecord>((resolve) => {
+      resolveWaiter = resolve;
     });
+    const list = this.completionWaiters.get(record.id) ?? [];
+    list.push(resolveWaiter);
+    this.completionWaiters.set(record.id, list);
+    const deregister = (): void => {
+      const current = this.completionWaiters.get(record.id);
+      if (current !== undefined) {
+        const next = current.filter((r) => r !== resolveWaiter);
+        if (next.length === 0) this.completionWaiters.delete(record.id);
+        else this.completionWaiters.set(record.id, next);
+      }
+    };
     if (created) {
       this.enqueue(record, input.canonicalPath, input.scanConfig);
     }
@@ -107,26 +151,35 @@ export class AnalysisService {
         existing.status === "failed" ||
         existing.status === "cancelled")
     ) {
+      deregister();
       return existing;
     }
-    return new Promise<RunRecord>((resolve) => {
-      const list = this.completionWaiters.get(record.id) ?? [];
-      list.push(resolve);
-      this.completionWaiters.set(record.id, list);
-    });
+    return waiterPromise;
   }
 
   private async notifyCompletion(record: RunRecord): Promise<void> {
+    // Fetch fresh first; only a terminal record releases waiters.
+    // Capture+delete is one synchronous step after the fetch, and
+    // submit() re-checks terminality after registering, so no wakeup
+    // can be lost between the two.
+    let terminal: RunRecord | null = null;
+    try {
+      const fresh = await this.store.getRun(record.workspaceId, record.id);
+      if (
+        fresh !== null &&
+        (fresh.status === "completed" ||
+          fresh.status === "failed" ||
+          fresh.status === "cancelled")
+      ) {
+        terminal = fresh;
+      }
+    } catch {
+      terminal = null;
+    }
+    if (terminal === null) return;
     const waiters = this.completionWaiters.get(record.id);
     if (waiters === undefined || waiters.length === 0) return;
     this.completionWaiters.delete(record.id);
-    let terminal: RunRecord = record;
-    try {
-      const fresh = await this.store.getRun(record.workspaceId, record.id);
-      if (fresh !== null) terminal = fresh;
-    } catch {
-      // Fall back to the in-flight record snapshot.
-    }
     for (const resolve of waiters) resolve(terminal);
   }
 
@@ -193,8 +246,9 @@ export class AnalysisService {
     canonicalPath: string,
     scanConfig?: ScanConfigInput,
   ): Promise<void> {
-    const release = await this.acquire();
+    let release: (() => void) | undefined;
     try {
+      release = await this.acquire();
       const fresh = await this.store.getRun(record.workspaceId, record.id);
       if (fresh === null || fresh.status !== "queued") return;
       try {
@@ -281,7 +335,7 @@ export class AnalysisService {
         errorName: error instanceof Error ? error.name : "unknown",
       });
     } finally {
-      release();
+      release?.();
       await this.notifyCompletion(record);
     }
   }

@@ -1,3 +1,4 @@
+import { resolveScanConfig } from "@changeimpact/core";
 import { describe, expect, it } from "vitest";
 import {
   computeConfigDigest,
@@ -9,7 +10,7 @@ import {
 const CONFIG: EffectiveGitHubConfig = {
   failOn: "high",
   prCommentMaxFindings: 10,
-  scanConfig: { maxFiles: 20000 },
+  scanConfig: resolveScanConfig({}),
   policyVersion: GITHUB_POLICY_VERSION,
 };
 
@@ -22,7 +23,7 @@ describe("semantic identity", () => {
       computeConfigDigest({ ...CONFIG, failOn: "critical" }),
     ).not.toBe(digest);
     expect(
-      computeConfigDigest({ ...CONFIG, scanConfig: { maxFiles: 5 } }),
+      computeConfigDigest({ ...CONFIG, scanConfig: resolveScanConfig({ maxFiles: 5 }) }),
     ).not.toBe(digest);
 
     const base = {
