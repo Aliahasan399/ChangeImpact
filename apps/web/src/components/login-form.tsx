@@ -22,6 +22,7 @@ export function LoginForm() {
         body: JSON.stringify({ token }),
       });
       if (!res.ok) {
+        setToken("");
         setError("The API rejected this token. Check it and try again.");
         return;
       }
@@ -32,6 +33,7 @@ export function LoginForm() {
       // new session cookie.
       window.location.assign("/runs");
     } catch {
+      setToken("");
       setError("Could not reach the server. Is the API running?");
     } finally {
       setBusy(false);

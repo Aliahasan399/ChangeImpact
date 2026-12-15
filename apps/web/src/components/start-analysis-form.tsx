@@ -70,7 +70,7 @@ export function StartAnalysisForm({
       }
       const run = (await res.json()) as { id: string };
       idempotencyKeyRef.current = crypto.randomUUID();
-      router.push(`/runs/${run.id}`);
+      router.push(`/runs/${encodeURIComponent(run.id)}`);
       router.refresh();
     } catch {
       setError("Could not reach the server. Is the API running?");

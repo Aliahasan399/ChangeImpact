@@ -33,6 +33,7 @@ export function LiveRunProgress({
     closed: false,
   });
   const doneRef = useRef(false);
+  const [terminalSeen, setTerminalSeen] = useState(false);
 
   useEffect(() => {
     const source = new EventSource(
@@ -64,6 +65,7 @@ export function LiveRunProgress({
       }));
       if (kind === "done" && !doneRef.current) {
         doneRef.current = true;
+        setTerminalSeen(true);
         source.close();
         router.refresh();
       }
@@ -71,6 +73,7 @@ export function LiveRunProgress({
         const code = typeof data["code"] === "string" ? data["code"] : null;
         if (code === "events-expired") {
           source.close();
+          setTerminalSeen(true);
           setProgress((prev) => ({ ...prev, closed: true }));
         } else if (code !== null && !doneRef.current) {
           // Terminal analysis failure (named event WITH a code): refresh
@@ -79,6 +82,7 @@ export function LiveRunProgress({
           // same listener with code===null and must fall through to
           // native EventSource reconnect — never close the source.
           doneRef.current = true;
+          setTerminalSeen(true);
           source.close();
           router.refresh();
         }
@@ -105,14 +109,20 @@ export function LiveRunProgress({
 
   // The server emits the terminal event BEFORE persisting the terminal
   // transition (so replay never loses it), so a single refresh on `done`
-  // can race a still-running snapshot. Poll-refresh while mounted; the
-  // component unmounts once the server renders the terminal state.
+  // can race a still-running snapshot. After a terminal signal, retry a
+  // bounded few refreshes to catch the persisted transition; SSE alone
+  // covers the running phase (no unconditional polling).
   useEffect(() => {
-    const timer = setInterval(() => {
-      if (!document.hidden) router.refresh();
-    }, 3000);
-    return () => clearInterval(timer);
-  }, [router]);
+    if (!terminalSeen) return;
+    const timers = [400, 1200, 2500, 4000].map((delay) =>
+      setTimeout(() => {
+        if (!document.hidden) router.refresh();
+      }, delay),
+    );
+    return () => {
+      for (const timer of timers) clearTimeout(timer);
+    };
+  }, [terminalSeen, router]);
 
   const percent =
     progress.stageIndex !== null && progress.stageCount !== null && progress.stageCount > 0

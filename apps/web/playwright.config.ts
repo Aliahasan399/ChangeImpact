@@ -19,6 +19,7 @@ export default defineConfig({
   workers: 1,
   reporter: [["list"]],
   globalSetup: "./e2e/global-setup.ts",
+  globalTeardown: "./e2e/global-teardown.ts",
   use: {
     baseURL: WEB_BASE,
     trace: "retain-on-failure",
@@ -33,6 +34,8 @@ export default defineConfig({
         CHANGEIMPACT_SERVER_DATA_DIR: E2E_DATA_DIR,
         CHANGEIMPACT_SERVER_PORT: "3100",
         CHANGEIMPACT_SERVER_HOST: "127.0.0.1",
+        // Pin AI off regardless of the invoking shell's env (determinism).
+        CHANGEIMPACT_AI_ENABLED: "",
       },
     },
     {

@@ -72,10 +72,10 @@ Measured by the Playwright e2e suite (`apps/web/e2e`, local run 2026-12-15):
 
 | Operation | Time |
 | --- | --- |
-| Full e2e suite (7 tests: unauthorized, seeded flow + axe ×4 pages, settings, start-analysis, Lighthouse) | ~1.5 min total |
-| Seeded dashboard flow (login → runs → summary → findings filter → detail → graph, axe each page) | 12.0 s |
-| Start analysis via UI on a 2-commit fixture repo (submit → SSE live progress → completed → findings) | 15.3 s (test wall clock incl. browser/server overhead) |
-| Lighthouse accessibility audit of `/login` (headless Chromium) | 32.4 s (test wall clock; score ≥ 0.95 gate) |
+| Full e2e suite (7 tests: unauthorized, seeded flow + axe ×4 pages, settings, start-analysis, Lighthouse) | 59.3 s total |
+| Seeded dashboard flow (login → runs → summary → findings filter → detail → graph, axe each page) | 8.6 s |
+| Start analysis via UI on a 2-commit fixture repo (submit → SSE live progress → completed → findings) | 9.3 s (test wall clock incl. browser/server overhead) |
+| Lighthouse accessibility audit of `/login` (headless Chromium) | 17.5 s (test wall clock; score ≥ 0.95 gate) |
 
 Server-side bounds (by construction, ADR-033): analyses run with bounded
 concurrency (default 1, max 4); SSE logs retained per run (≤500 events /

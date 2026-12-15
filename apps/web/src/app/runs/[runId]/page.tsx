@@ -29,10 +29,14 @@ async function fetchReport(
   runId: string,
 ): Promise<ImpactReport | null> {
   try {
-    const res = await fetch(`${apiBaseUrl()}/v1/analyses/${runId}/report?format=json`, {
-      headers: { authorization: `Bearer ${token}` },
-      cache: "no-store",
-    });
+    const res = await fetch(
+      `${apiBaseUrl()}/v1/analyses/${encodeURIComponent(runId)}/report?format=json`,
+      {
+        headers: { authorization: `Bearer ${token}` },
+        cache: "no-store",
+        signal: AbortSignal.timeout(15_000),
+      },
+    );
     if (!res.ok) return null;
     return parseImpactReport((await res.json()) as unknown);
   } catch {
@@ -50,7 +54,7 @@ export default async function RunDetailPage({
   const { runId } = await params;
 
   const [runResult, reposResult] = await Promise.all([
-    apiFetch(session, `/v1/analyses/${runId}`, RunSummaryResponseSchema),
+    apiFetch(session, `/v1/analyses/${encodeURIComponent(runId)}`, RunSummaryResponseSchema),
     apiFetch(session, "/v1/repositories", RepositoryListResponseSchema),
   ]);
   if (runResult.ok === false && runResult.unauthorized === true) {

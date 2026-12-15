@@ -36,6 +36,27 @@ describe("originAllowed (loopback pinning)", () => {
     expect(originAllowed(request)).toBe(true);
   });
 
+  it("pins loopback alias acceptance and rejects host/port mismatches", () => {
+    const withHeaders = (
+      origin: string,
+      host: string,
+      url = "http://localhost:3000/api/auth/login",
+    ): Request =>
+      new Request(url, { headers: new Headers({ origin, host }) });
+    // Intentional alias: localhost URL branch matches same loopback port.
+    expect(
+      originAllowed(withHeaders("http://localhost:3000", "127.0.0.1:3000")),
+    ).toBe(true);
+    // Port mismatch on both URL and Host header → reject.
+    expect(
+      originAllowed(withHeaders("http://127.0.0.1:3000", "127.0.0.1:9999")),
+    ).toBe(false);
+    // Foreign origin hostname never passes even with a matching Host.
+    expect(
+      originAllowed(withHeaders("http://evil.example:3000", "evil.example:3000")),
+    ).toBe(false);
+  });
+
   it("rejects cross-origin, foreign hosts (rebinding), and missing Origin", () => {
     expect(originAllowed(requestWith("https://evil.example"))).toBe(false);
     expect(originAllowed(requestWith(null))).toBe(false);

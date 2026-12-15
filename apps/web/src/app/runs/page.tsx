@@ -107,7 +107,7 @@ export default async function RunsPage() {
                     </td>
                     <td className="px-4 py-2.5">
                       <Link
-                        href={`/runs/${run.id}`}
+                        href={`/runs/${encodeURIComponent(run.id)}`}
                         className="font-medium text-blue-700 underline-offset-2 hover:underline dark:text-blue-300"
                       >
                         Open

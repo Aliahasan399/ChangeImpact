@@ -977,6 +977,11 @@ export class FileServerStore {
     workspaceId: string,
     runId: string,
   ): Promise<RunRecord | null> {
+    // Defense in depth: run ids are server-generated UUIDs; anything else
+    // (including traversal-shaped input from a future caller) is absent.
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(runId)) {
+      return null;
+    }
     if (!this.initialized) await this.init();
     let stat;
     try {
@@ -1123,6 +1128,9 @@ export class FileServerStore {
     runId: string,
     kind: "impact" | "change",
   ): Promise<string | null> {
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(runId)) {
+      return null;
+    }
     if (!this.initialized) await this.init();
     const file = this.reportPath(runId, kind);
     const stat = await fs.stat(file).catch((error: unknown) => {

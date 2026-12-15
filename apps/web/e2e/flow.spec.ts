@@ -62,10 +62,20 @@ test.describe("dashboard flow over seeded run", () => {
     await expect(page).toHaveURL(/\/findings$/);
     await expect(page.getByText(/matching/i)).toBeVisible();
 
-    // Filter by risk band via the GET form.
+    // Filter by risk band via the GET form; the matching count must drop
+    // (the seeded golden run contains non-critical findings too).
+    const totalText =
+      (await page.getByText(/matching/i).textContent()) ?? "";
+    const totalBefore = Number(/(\d+)\s+matching/i.exec(totalText)?.[1] ?? NaN);
     await page.getByLabel(/Risk band/i).selectOption("critical");
     await page.getByRole("button", { name: /apply filters/i }).click();
     await expect(page).toHaveURL(/band=critical/);
+    await expect
+      .poll(async () => {
+        const text = (await page.getByText(/matching/i).textContent()) ?? "";
+        return Number(/(\d+)\s+matching/i.exec(text)?.[1] ?? NaN);
+      })
+      .toBeLessThan(totalBefore);
     await expectNoSeriousAxe(page);
 
     // Clear filters back to the full list, then open the first detail.
@@ -109,8 +119,17 @@ test.describe("start analysis over the fixture repository", () => {
     await expect(
       page.getByRole("heading", { name: "Run summary" }),
     ).toBeVisible();
-    // Live progress (SSE) + poll-refresh eventually renders the exact
-    // lowercase status badge (not the "Completed" field label).
+    // The live-progress region renders while the run is in flight.
+    await expect
+      .poll(
+        async () =>
+          (await page.locator('[role="status"]').first().textContent().catch(() => null)) ??
+          "",
+        { timeout: 30_000 },
+      )
+      .toMatch(/Running|Queued|stage/i);
+    // Live progress (SSE) + bounded post-terminal refresh eventually
+    // renders the exact lowercase status badge (not "Completed" label).
     await expect(page.getByText("completed", { exact: true })).toBeVisible({
       timeout: 120_000,
     });

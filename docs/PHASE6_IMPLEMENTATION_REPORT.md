@@ -102,8 +102,22 @@ green, ancestry + post-merge CI verification.
   target node over the evidence file node (pinned priority).
 - Corrupt AI consent store: fail-closed; recovery is API-side revoke
   (browser reset UX deferred).
+- Idempotency crash window: a crash between run-record and index writes
+  can duplicate a run on same-key retry before restart (adoption heals it
+  at startup; duplicate analysis only, no data risk).
+- Audit gaps: denied/failed AI attempts and `auth.failure` lines carry no
+  correlation handle (token id / IP) beyond fixed fields; SSE persistence
+  stalls fail the run rather than degrade (documented R-A behaviour).
 - Web sessions are process-memory only (restart = re-login, per R-I);
   `next start` must stay single-process for the session map (documented).
+- Lighthouse ≥95 is gated on `/login`; authenticated pages are covered by
+  the axe serious/critical gate (ADR-033 "core pages" criterion partially
+  met). Logout failure surfaces an inline error instead of navigating
+  (HttpOnly cookie cannot be cleared from JS; session may persist).
+- Loopback alias acceptance: `localhost` and `127.0.0.1` origins on the
+  served port are treated as equivalent (same loopback host:port; pinned
+  by tests) — not a cross-origin hole, but wider than exact-Host matching.
+- Check-runs per PR are 10 from P6-7 (4-leg Git matrix ×2 + `e2e` ×2).
 
 ## How to run
 

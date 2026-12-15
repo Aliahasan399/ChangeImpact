@@ -16,6 +16,8 @@ import {
  * Runs against the same file store the API process serves.
  */
 export default async function globalSetup(): Promise<void> {
+  // Temp-only fixed root (never a repo path); wiped again in teardown so
+  // live seed tokens do not persist after the suite.
   await fs.rm(E2E_ROOT, {
     recursive: true,
     force: true,
@@ -151,6 +153,6 @@ export default async function globalSetup(): Promise<void> {
       baseRef: "base-ref",
       headRef: "main",
     }),
-    "utf8",
+    { encoding: "utf8", mode: 0o600 },
   );
 }

@@ -128,7 +128,8 @@ pnpm build && pnpm typecheck && pnpm lint && pnpm test && pnpm test:integration
 pnpm --filter @changeimpact/web test:e2e   # Playwright + axe + Lighthouse (CI job: e2e)
 ```
 
-Playwright installs Chromium (`playwright install chromium`); the e2e suite
+Playwright installs Chromium (`playwright install --with-deps chromium` on
+Linux); the e2e suite
 seeds a disposable store + fixture repo, drives login → runs → findings →
 detail → graph → settings, asserts unauthenticated API/web rejection, runs
 axe (no serious/critical violations) on core pages, and gates Lighthouse
