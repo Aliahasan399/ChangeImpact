@@ -68,8 +68,17 @@ import {
   formatChangeSummary,
   formatImpactSummary,
   formatSummary,
+  projectChangedOnly,
   sanitizeTerminal,
 } from "./format.js";
+import {
+  discoverCliConfig,
+  resolveCliConfig,
+  type CliFlagValues,
+  type ResolvedCliConfig,
+} from "./cli-config.js";
+import { executeInit } from "./init.js";
+import { installNoNetworkGuard, noNetworkError } from "./no-network.js";
 
 export { runScan } from "@changeimpact/engine";
 export type { RunScanOptions, RunScanResult } from "@changeimpact/engine";
@@ -90,6 +99,11 @@ export interface ScanCommandOptions {
   maxFileBytes?: number;
   maxTotalBytes?: number;
   maxDepth?: number;
+  /** Explicit config file path (ADR-034 R-A). */
+  config?: string;
+  include?: string[];
+  exclude?: string[];
+  noNetwork?: boolean;
 }
 
 function parsePositiveInteger(value: string): number {
@@ -109,27 +123,20 @@ function parsePositiveInteger(value: string): number {
   return parsed;
 }
 
-function buildConfigInput(options: ScanCommandOptions): ScanConfigInput {
-  const config: ScanConfigInput = {};
-  if (options.maxFiles !== undefined) {
-    config.maxFiles = options.maxFiles;
-  }
-  if (options.maxDirectories !== undefined) {
-    config.maxDirectories = options.maxDirectories;
-  }
-  if (options.maxEntries !== undefined) {
-    config.maxEntries = options.maxEntries;
-  }
-  if (options.maxFileBytes !== undefined) {
-    config.maxFileBytes = options.maxFileBytes;
-  }
-  if (options.maxTotalBytes !== undefined) {
-    config.maxTotalBytes = options.maxTotalBytes;
-  }
-  if (options.maxDepth !== undefined) {
-    config.maxDepth = options.maxDepth;
-  }
-  return config;
+function scanFlagsFrom(
+  options: ScanCommandOptions,
+): CliFlagValues {
+  return {
+    include: options.include,
+    exclude: options.exclude,
+    noNetwork: options.noNetwork,
+    maxFiles: options.maxFiles,
+    maxDirectories: options.maxDirectories,
+    maxEntries: options.maxEntries,
+    maxFileBytes: options.maxFileBytes,
+    maxTotalBytes: options.maxTotalBytes,
+    maxDepth: options.maxDepth,
+  };
 }
 
 export async function executeScan(
@@ -144,9 +151,14 @@ export async function executeScan(
     );
   }
 
+  const cliConfig = await resolveCliConfig(
+    root,
+    scanFlagsFrom(options),
+    options.config,
+  );
   const result = await runScan({
     root,
-    ...buildConfigInput(options),
+    ...cliConfig.scanInput,
   });
 
   const output =
@@ -177,6 +189,47 @@ export interface ChangesCommandOptions {
   failOn?: string;
   /** Path to a supplied Istanbul/V8 coverage JSON artifact. */
   coverage?: string;
+  /** Explicit config file path (ADR-034 R-A). */
+  config?: string;
+  include?: string[];
+  exclude?: string[];
+  /** Output projection only; full analysis always runs (R-B). */
+  changedOnly?: boolean;
+  noNetwork?: boolean;
+  /** Internal: scan config resolved from config file/env/flags. */
+  scanConfig?: ScanConfigInput;
+}
+
+function revisionFlagsFrom(
+  options: ChangesCommandOptions,
+): CliFlagValues {
+  return {
+    failOn: options.failOn,
+    comparison: options.comparison,
+    includeUntracked: options.includeUntracked,
+    include: options.include,
+    exclude: options.exclude,
+    changedOnly: options.changedOnly,
+    noNetwork: options.noNetwork,
+  };
+}
+
+async function resolveRevisionCliConfig(
+  root: string,
+  options: ChangesCommandOptions,
+): Promise<{ merged: ChangesCommandOptions; cliConfig: ResolvedCliConfig }> {
+  const cliConfig = await resolveCliConfig(
+    root,
+    revisionFlagsFrom(options),
+    options.config,
+  );
+  const merged: ChangesCommandOptions = { ...options, scanConfig: cliConfig.scanInput };
+  if (cliConfig.failOn !== undefined) merged.failOn = cliConfig.failOn;
+  if (cliConfig.comparison !== undefined) merged.comparison = cliConfig.comparison;
+  if (cliConfig.includeUntracked !== undefined) {
+    merged.includeUntracked = cliConfig.includeUntracked;
+  }
+  return { merged, cliConfig };
 }
 
 const BAND_RANK = new Map<string, number>(
@@ -250,6 +303,9 @@ async function runRevisionAnalysis(
     ...(options.includeUntracked === true
       ? { gitConfig: { includeUntracked: true } }
       : {}),
+    ...(options.scanConfig !== undefined
+      ? { scanConfig: options.scanConfig }
+      : {}),
     ...(coverageBytes !== undefined ? { coverage: { bytes: coverageBytes } } : {}),
   });
 }
@@ -311,8 +367,9 @@ export async function executeChanges(
   root: string,
   options: ChangesCommandOptions = {},
 ): Promise<ChangesExecutionResult> {
-  const resolved = resolveRevisionOptions(options, "changes");
-  const result = await runRevisionAnalysis(root, options, resolved);
+  const { merged } = await resolveRevisionCliConfig(root, options);
+  const resolved = resolveRevisionOptions(merged, "changes");
+  const result = await runRevisionAnalysis(root, merged, resolved);
 
   const report = buildChangeReport({
     analysisId: result.analysisId,
@@ -354,32 +411,55 @@ export async function executeAnalyze(
   root: string,
   options: ChangesCommandOptions = {},
 ): Promise<AnalyzeExecutionResult> {
-  const resolved = resolveRevisionOptions(options, "analyze", ["text", "json", "md"]);
+  const { merged: mergedOptions, cliConfig } =
+    await resolveRevisionCliConfig(root, options);
+  const resolved = resolveRevisionOptions(mergedOptions, "analyze", [
+    "text",
+    "json",
+    "md",
+  ]);
   let failOnRank: number | undefined;
-  if (options.failOn !== undefined) {
-    failOnRank = BAND_RANK.get(options.failOn);
+  if (mergedOptions.failOn !== undefined) {
+    failOnRank = BAND_RANK.get(mergedOptions.failOn);
     if (failOnRank === undefined) {
       throw new ChangeImpactError(
         "E_USAGE",
-        `Unsupported --fail-on "${options.failOn}". Use "low", "medium", "high", or "critical".`,
+        `Unsupported --fail-on "${mergedOptions.failOn}". Use "low", "medium", "high", or "critical".`,
       );
     }
   }
   const coverageBytes =
-    options.coverage !== undefined ? await readCoverageFile(options.coverage) : undefined;
-  const result = await runRevisionAnalysis(root, options, resolved, coverageBytes);
+    mergedOptions.coverage !== undefined
+      ? await readCoverageFile(mergedOptions.coverage)
+      : undefined;
+  const result = await runRevisionAnalysis(
+    root,
+    mergedOptions,
+    resolved,
+    coverageBytes,
+  );
 
   // Shared composition with the API (ADR-033 R-L).
   const { changeReport, impactReport: report } = buildAnalysisReports(result);
   const json = stringifyImpactReport(report);
 
+  // ADR-034 R-B: --changed-only is a text/md output projection over the
+  // full analysis (graph facts and JSON output are never reduced).
+  const projected =
+    cliConfig.changedOnly === true && resolved.format !== "json"
+      ? projectChangedOnly(report, changeReport)
+      : undefined;
+
   let output: string;
   if (resolved.format === "json") {
     output = `${json}\n`;
   } else if (resolved.format === "md") {
-    output = renderMarkdownReport({ changeReport, impactReport: report });
+    output = renderMarkdownReport({
+      changeReport,
+      impactReport: projected?.report ?? report,
+    });
   } else {
-    output = `${formatImpactSummary(report, options.out)}\n`;
+    output = `${formatImpactSummary(report, options.out, projected)}\n`;
   }
   if (options.out !== undefined) {
     await fs.writeFile(path.resolve(options.out), output, "utf8");
@@ -389,15 +469,26 @@ export async function executeAnalyze(
   }
 
   // Policy threshold evaluated only after output is written (ADR-031 R10).
+  // ADR-034 R-E: with --fail-on set, incomplete analyses (partial scan or
+  // unassessed findings) fail closed — absent assessment is never low risk.
   let exitCode = 0;
   if (failOnRank !== undefined) {
     const met = result.riskAssessments.filter(
       (a) => (BAND_RANK.get(a.band) ?? -1) >= failOnRank,
     );
+    const assessed = new Set(result.riskAssessments.map((a) => a.findingId));
+    const unassessed = report.findings.some((f) => !assessed.has(f.id));
+    const incomplete = report.scan.partial === true || unassessed;
+    if (incomplete) {
+      exitCode = 1;
+      process.stderr.write(
+        "Incomplete analysis: --fail-on cannot pass on partial or unassessed results.\n",
+      );
+    }
     if (met.length > 0) {
       exitCode = 1;
       process.stderr.write(
-        `Risk threshold met: --fail-on ${options.failOn} (${met.length} finding(s) at or above ${options.failOn}).\n`,
+        `Risk threshold met: --fail-on ${mergedOptions.failOn} (${met.length} finding(s) at or above ${mergedOptions.failOn}).\n`,
       );
     }
   }
@@ -744,6 +835,7 @@ export interface ExplainCommandOptions {
   finding?: string;
   dryRun?: boolean;
   allowAi?: boolean;
+  noNetwork?: boolean;
   fallback?: boolean;
   format?: string;
   out?: string;
@@ -952,6 +1044,14 @@ export async function executeExplain(
         : formatExplanationText(artifact),
     );
     return { artifact, dryRun: null };
+  }
+
+  // ADR-034 R-D/A9: explicit offline check before any provider work.
+  if (
+    options.noNetwork === true ||
+    (options.env ?? process.env)["CHANGEIMPACT_NO_NETWORK"] === "1"
+  ) {
+    throw noNetworkError();
   }
 
   // Four-gate AI chain. Order: feature → workspace → consent → invocation
@@ -1284,6 +1384,9 @@ function exitCodeFor(error: unknown): number {
       error.code === "E_USAGE" ||
       error.code === "E_REPO_NOT_FOUND" ||
       error.code === "E_REPO_INVALID" ||
+      error.code === "E_CONFIG_INVALID" ||
+      error.code === "E_CONFIG_UNSUPPORTED" ||
+      error.code === "E_NO_NETWORK" ||
       AI_USAGE_CODES.has(error.code)
     ) {
       return 2;
@@ -1293,16 +1396,63 @@ function exitCodeFor(error: unknown): number {
   return 3;
 }
 
+function collectListOption(value: string, previous: string[] = []): string[] {
+  return [
+    ...previous,
+    ...value
+      .split(",")
+      .map((entry) => entry.trim())
+      .filter((entry) => entry.length > 0),
+  ];
+}
+
 export async function main(
   argv: readonly string[] = process.argv,
 ): Promise<number> {
   let policyExitCode = 0;
+  let guardInstalled = false;
   const program = new Command();
   program
     .name("changeimpact")
     .description("Local-first repository intelligence for JavaScript and TypeScript")
     .version(CLI_VERSION)
     .exitOverride();
+
+  // Offline guard (ADR-034 R-D): installed by the binary entry only, when
+  // the flag, env, or discovered config enables --no-network. Library
+  // execute* calls never patch the host process.
+  program.hook("preAction", async (_thisCommand, actionCommand) => {
+    if (guardInstalled) return;
+    const opts = actionCommand.opts() as {
+      noNetwork?: boolean;
+      config?: string;
+    };
+    let enabled = opts.noNetwork === true;
+    if (!enabled && process.env["CHANGEIMPACT_NO_NETWORK"] === "1") {
+      enabled = true;
+    }
+    if (!enabled) {
+      // A8 command matrix: only scan/changes/analyze load config.
+      // explain/server/ai/init never discover config for the guard.
+      const leaf = actionCommand.name();
+      if (leaf === "scan" || leaf === "changes" || leaf === "analyze") {
+        try {
+          const firstArg = (actionCommand.args as unknown[])[0];
+          const file = await discoverCliConfig(
+            typeof firstArg === "string" ? firstArg : ".",
+            opts.config,
+          );
+          enabled = file?.noNetwork === true;
+        } catch {
+          // Config errors surface from the command execution itself.
+        }
+      }
+    }
+    if (enabled) {
+      installNoNetworkGuard();
+      guardInstalled = true;
+    }
+  });
 
   program
     .command("scan <path>")
@@ -1331,8 +1481,29 @@ export async function main(
       parsePositiveInteger,
     )
     .option("--max-depth <depth>", "maximum directory depth", parsePositiveInteger)
+    .option("--config <path>", "explicit config file (json or statically-parsed ts)")
+    .option("--include <glob>", "only scan matching root-relative POSIX globs (repeatable, comma-separated)", collectListOption)
+    .option("--exclude <glob>", "exclude matching root-relative POSIX globs (repeatable, comma-separated)", collectListOption)
+    .option("--no-network", "disable outbound network access for this process")
     .action(async (root: string, options: ScanCommandOptions) => {
       await executeScan(root, options);
+    });
+
+  program
+    .command("init [path]")
+    .description("Write a starter changeimpact.config.json (never overwrites without --force)")
+    .option("--force", "overwrite an existing configuration")
+    .option("--ts", "write changeimpact.config.ts instead of JSON")
+    .option("--github-actions [ref]", "also write a pinned GitHub Actions CI workflow (optional full-SHA ref pin)")
+    .action(async (target: string | undefined, options: { force?: boolean; ts?: boolean; githubActions?: boolean | string }) => {
+      await executeInit(target ?? ".", {
+        force: options.force === true,
+        ts: options.ts === true,
+        githubActions: options.githubActions !== undefined,
+        ...(typeof options.githubActions === "string"
+          ? { githubActionsRef: options.githubActions }
+          : {}),
+      });
     });
 
   program
@@ -1343,12 +1514,15 @@ export async function main(
     .option("--worktree", "analyze the working tree as head (WORKING_TREE)")
     .option(
       "--comparison <mode>",
-      "comparison mode: merge-base or direct",
-      "merge-base",
+      "comparison mode: merge-base or direct (default: merge-base)",
     )
     .option("--format <format>", "output format: text or json", "text")
     .option("--out <file>", "write the report to a file")
     .option("--include-untracked", "include untracked files for worktree head")
+    .option("--config <path>", "explicit config file (json or statically-parsed ts)")
+    .option("--include <glob>", "only scan matching root-relative POSIX globs (repeatable, comma-separated)", collectListOption)
+    .option("--exclude <glob>", "exclude matching root-relative POSIX globs (repeatable, comma-separated)", collectListOption)
+    .option("--no-network", "disable outbound network access for this process")
     .action(async (root: string, options: ChangesCommandOptions) => {
       await executeChanges(root, options);
     });
@@ -1361,8 +1535,7 @@ export async function main(
     .option("--worktree", "analyze the working tree as head (WORKING_TREE)")
     .option(
       "--comparison <mode>",
-      "comparison mode: merge-base or direct",
-      "merge-base",
+      "comparison mode: merge-base or direct (default: merge-base)",
     )
     .option("--format <format>", "output format: text, json, or md", "text")
     .option("--out <file>", "write the report to a file")
@@ -1370,8 +1543,13 @@ export async function main(
     .option("--coverage <file>", "supplied Istanbul/V8 coverage JSON artifact")
     .option(
       "--fail-on <band>",
-      "exit 1 when any assessed finding is at or above this risk band (low|medium|high|critical)",
+      "exit 1 when any assessed finding is at or above this risk band (low|medium|high|critical); partial/unassessed also fails",
     )
+    .option("--config <path>", "explicit config file (json or statically-parsed ts)")
+    .option("--include <glob>", "only scan matching root-relative POSIX globs (repeatable, comma-separated)", collectListOption)
+    .option("--exclude <glob>", "exclude matching root-relative POSIX globs (repeatable, comma-separated)", collectListOption)
+    .option("--changed-only", "project text/md output to findings in changed files (full analysis retained)")
+    .option("--no-network", "disable outbound network access for this process")
     .action(async (root: string, options: ChangesCommandOptions) => {
       const outcome = await executeAnalyze(root, options);
       policyExitCode = outcome.exitCode;
@@ -1433,6 +1611,7 @@ export async function main(
       "maximum payload budget in bytes",
       parsePositiveInteger,
     )
+    .option("--no-network", "disable outbound network access (blocks --allow-ai provider calls)")
     .action(async (options: ExplainCommandOptions) => {
       await executeExplain(options);
     });

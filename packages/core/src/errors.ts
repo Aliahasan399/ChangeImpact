@@ -37,6 +37,10 @@ export const ERROR_CODES = [
   "E_AI_PAYLOAD_INVALID",
   "E_AI_CITATION_INVALID",
   "E_AI_POLICY_UNVERIFIED",
+  // Phase 7 CLI configuration (ADR-034 R-A/R-D).
+  "E_CONFIG_INVALID",
+  "E_CONFIG_UNSUPPORTED",
+  "E_NO_NETWORK",
 ] as const;
 
 export type ErrorCode = (typeof ERROR_CODES)[number];

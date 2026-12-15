@@ -292,8 +292,18 @@ describe("analyze command (M3-3)", () => {
         format: "json",
         failOn: "critical",
       });
+      // ADR-034 R-E: --fail-on also fails closed on partial/unassessed.
+      const assessedIds = new Set(
+        critical.report.riskAssessments.map((a) => a.findingId),
+      );
+      const incomplete =
+        critical.report.scan.partial ||
+        critical.report.findings.some((f) => !assessedIds.has(f.id));
       expect(critical.exitCode).toBe(
-        critical.report.riskAssessments.some((a) => a.band === "critical") ? 1 : 0,
+        incomplete ||
+          critical.report.riskAssessments.some((a) => a.band === "critical")
+          ? 1
+          : 0,
       );
 
       const coveragePath = `${repo.dir}/coverage.json`;
