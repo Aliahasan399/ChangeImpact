@@ -1,5 +1,7 @@
 export {
   FileServerStore,
+  RUN_STATUSES,
+  RunRecordSchema,
   ServerStoreError,
   canonicalKeyFor,
   displayNameForPath,
@@ -7,6 +9,11 @@ export {
   withStoreLock,
   type CreatedToken,
   type RepositoryRecord,
+  type RunIndexEntry,
+  type RunRecord,
+  type RunStatus,
+  type RunSummaryCounts,
+  type SseEventRecord,
   type TokenPrincipal,
   type TokenRecord,
 } from "./store.js";

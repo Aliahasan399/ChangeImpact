@@ -11,6 +11,7 @@ export interface ApiConfig {
   dataDir: string;
   host: string;
   port: number;
+  maxConcurrentAnalyses: number;
   corsOrigins: readonly string[];
   /** Fixed-window rate limits per minute (ADR-033 R-L). */
   rateLimits: {
@@ -54,10 +55,26 @@ export function loadApiConfig(
       error instanceof Error ? error.message : "Server data directory is invalid.",
     );
   }
+  const concurrentRaw = env["CHANGEIMPACT_SERVER_MAX_CONCURRENT_ANALYSES"];
+  let maxConcurrentAnalyses = 1;
+  if (concurrentRaw !== undefined && concurrentRaw.length > 0) {
+    if (!/^\d+$/u.test(concurrentRaw)) {
+      throw new ApiConfigError(
+        "CHANGEIMPACT_SERVER_MAX_CONCURRENT_ANALYSES must be an integer 1..4.",
+      );
+    }
+    maxConcurrentAnalyses = Number(concurrentRaw);
+    if (maxConcurrentAnalyses < 1 || maxConcurrentAnalyses > 4) {
+      throw new ApiConfigError(
+        "CHANGEIMPACT_SERVER_MAX_CONCURRENT_ANALYSES must be between 1 and 4.",
+      );
+    }
+  }
   return {
     dataDir,
     host: env["CHANGEIMPACT_SERVER_HOST"] ?? "127.0.0.1",
     port: parsePort(env["CHANGEIMPACT_SERVER_PORT"]),
+    maxConcurrentAnalyses,
     corsOrigins: parseOrigins(env["CHANGEIMPACT_CORS_ORIGINS"]),
     rateLimits: {
       unauthenticatedPerMinute: 60,

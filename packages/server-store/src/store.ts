@@ -18,7 +18,13 @@ import { z } from "zod";
  */
 
 export class ServerStoreError extends Error {
-  readonly code: "STORE_CONFIG" | "STORE_CORRUPT" | "STORE_IO" | "STORE_LOCK_TIMEOUT";
+  readonly code:
+    | "STORE_CONFIG"
+    | "STORE_CORRUPT"
+    | "STORE_IO"
+    | "STORE_LOCK_TIMEOUT"
+    | "STORE_CONFLICT"
+    | "STORE_TOO_LARGE";
   constructor(code: ServerStoreError["code"], message: string) {
     super(message);
     this.name = "ServerStoreError";
@@ -190,7 +196,20 @@ export async function withStoreLock<T>(
       await handle.close();
       acquired = true;
     } catch (error) {
-      if ((error as { code?: unknown }).code !== "EEXIST") throw error;
+      const code = (error as { code?: unknown }).code;
+      if (code === "EPERM" || code === "EBUSY" || code === "EACCES") {
+        // Transient Windows sharing violation on lock creation: retry
+        // until the acquire deadline instead of failing the operation.
+        if (Date.now() >= deadline) {
+          throw new ServerStoreError(
+            "STORE_LOCK_TIMEOUT",
+            "Server store is busy; try again shortly.",
+          );
+        }
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        continue;
+      }
+      if (code !== "EEXIST") throw error;
       if (await lockIsStale(lockPath)) {
         const trash = `${lockPath}.stale.${process.pid}.${randomUUID()}`;
         try {
@@ -262,13 +281,17 @@ async function assertPosixModes(dir: string, file: string): Promise<void> {
 }
 
 async function writeJsonAtomic(file: string, value: unknown): Promise<void> {
+  await writeTextAtomic(file, `${JSON.stringify(value)}\n`);
+}
+
+async function writeTextAtomic(file: string, text: string): Promise<void> {
   const dir = path.dirname(file);
   await ensureDir(dir);
   const temp = `${file}.${process.pid}.${randomUUID()}.tmp`;
   let handle: Awaited<ReturnType<typeof fs.open>> | undefined;
   try {
     handle = await fs.open(temp, "wx", 0o600);
-    await handle.writeFile(`${JSON.stringify(value)}\n`, "utf8");
+    await handle.writeFile(text, "utf8");
     await handle.sync();
     await handle.close();
     handle = undefined;
@@ -276,7 +299,25 @@ async function writeJsonAtomic(file: string, value: unknown): Promise<void> {
       await fs.chmod(temp, 0o600).catch(() => undefined);
       await assertPosixModes(dir, temp);
     }
-    await fs.rename(temp, file);
+    // Windows transient sharing violations (AV/indexers) make rename
+    // intermittently EPERM/EBUSY/EACCES — bounded retry (Windows only
+    // manifests; harmless elsewhere).
+    let renameAttempts = 0;
+    for (;;) {
+      try {
+        await fs.rename(temp, file);
+        break;
+      } catch (error) {
+        const code = (error as { code?: unknown }).code;
+        const transient =
+          code === "EPERM" || code === "EBUSY" || code === "EACCES";
+        renameAttempts += 1;
+        if (!transient || renameAttempts > 5) throw error;
+        await new Promise((resolve) =>
+          setTimeout(resolve, 100 * renameAttempts),
+        );
+      }
+    }
   } catch (error) {
     if (handle !== undefined) await handle.close().catch(() => undefined);
     await fs.unlink(temp).catch(() => undefined);
@@ -376,6 +417,94 @@ const RepositoriesFileSchema = z.strictObject({
   repositories: z.array(RepositoryRecordSchema).max(10_000),
 });
 
+export const RUN_STATUSES = [
+  "queued",
+  "running",
+  "completed",
+  "failed",
+  "cancelled",
+] as const;
+export type RunStatus = (typeof RUN_STATUSES)[number];
+
+const SseEventRecordSchema = z.strictObject({
+  seq: z.number().int().positive(),
+  runId: z.string().uuid(),
+  type: z.enum(["stage", "progress", "done", "error"]),
+  timestamp: z.string().min(1),
+  stage: z.string().min(1).optional(),
+  stageIndex: z.number().int().nonnegative().optional(),
+  stageCount: z.number().int().positive().optional(),
+  code: z.string().min(1).optional(),
+});
+export type SseEventRecord = z.infer<typeof SseEventRecordSchema>;
+
+const RunSummaryCountsSchema = z.strictObject({
+  findingCount: z.number().int().nonnegative(),
+  evidenceCount: z.number().int().nonnegative(),
+  gapCount: z.number().int().nonnegative(),
+  recommendationCount: z.number().int().nonnegative(),
+  testGapCount: z.number().int().nonnegative(),
+  riskAssessmentCount: z.number().int().nonnegative(),
+});
+export type RunSummaryCounts = z.infer<typeof RunSummaryCountsSchema>;
+
+/**
+ * Run record = workspace-bearing envelope (ADR-033 R-F) binding the
+ * report pair and the idempotency claim. Report JSON gains no fields.
+ */
+export const RunRecordSchema = z.strictObject({
+  id: z.string().uuid(),
+  workspaceId: z.string().min(1),
+  apiRepositoryId: z.string().uuid(),
+  gitRepositoryId: z.string().regex(/^[a-f0-9]{64}$/u),
+  status: z.enum(RUN_STATUSES),
+  base: z.string().min(1),
+  head: z.string().min(1).nullable(),
+  worktree: z.boolean(),
+  comparison: z.enum(["merge-base", "direct"]),
+  includeUntracked: z.boolean(),
+  requestHash: z.string().regex(/^[a-f0-9]{64}$/u),
+  idempotencyKeyHash: z.string().regex(/^[a-f0-9]{64}$/u),
+  createdAt: z.string().min(1),
+  startedAt: z.string().min(1).nullable(),
+  completedAt: z.string().min(1).nullable(),
+  analysisId: z.string().regex(/^[a-f0-9]{64}$/u).nullable(),
+  errorCode: z.string().min(1).nullable(),
+  partial: z.boolean().nullable(),
+  summary: RunSummaryCountsSchema.nullable(),
+  nextEventSeq: z.number().int().positive(),
+  events: z.array(SseEventRecordSchema).max(500),
+});
+export type RunRecord = z.infer<typeof RunRecordSchema>;
+
+const RunIndexEntrySchema = z.strictObject({
+  runId: z.string().uuid(),
+  workspaceId: z.string().min(1),
+  apiRepositoryId: z.string().uuid(),
+  status: z.enum(RUN_STATUSES),
+  createdAt: z.string().min(1),
+  idempotencyKeyHash: z.string().regex(/^[a-f0-9]{64}$/u),
+  requestHash: z.string().regex(/^[a-f0-9]{64}$/u),
+});
+export type RunIndexEntry = z.infer<typeof RunIndexEntrySchema>;
+
+const RunsIndexSchema = z.strictObject({
+  version: z.literal(1),
+  entries: z.array(RunIndexEntrySchema).max(10_000),
+});
+
+const RUN_TRANSITIONS: Readonly<Record<RunStatus, readonly RunStatus[]>> = {
+  queued: ["running", "cancelled", "failed"],
+  running: ["completed", "failed"],
+  completed: [],
+  failed: [],
+  cancelled: [],
+};
+
+const MAX_RETAINED_EVENTS = 500;
+const MAX_RETAINED_EVENT_BYTES = 256 * 1024;
+const MAX_REPORT_BYTES = 64 * 1024 * 1024;
+
 const ServerMetaSchema = z.strictObject({
   version: z.literal(1),
   workspaceId: z.string().uuid(),
@@ -423,6 +552,15 @@ export class FileServerStore {
   private cursorKeyPath(): string {
     return path.join(this.dir, "cursor.key");
   }
+  private runsIndexPath(): string {
+    return path.join(this.dir, "runs-index.json");
+  }
+  private runPath(runId: string): string {
+    return path.join(this.dir, "runs", `${runId}.json`);
+  }
+  private reportPath(runId: string, kind: "impact" | "change"): string {
+    return path.join(this.dir, "reports", runId, `${kind}.json`);
+  }
 
   /** Idempotent init: wx-create files; a racing loser reads the winner. */
   async init(): Promise<{ workspaceId: string }> {
@@ -441,6 +579,11 @@ export class FileServerStore {
       { version: 1, repositories: [] },
       RepositoriesFileSchema,
     );
+    await this.createIfMissing(
+      this.runsIndexPath(),
+      { version: 1, entries: [] },
+      RunsIndexSchema,
+    );
     // Validate existing files fail-closed at boot (incl. cursor key).
     await readJsonCapped(this.tokensPath(), TokenFileSchema);
     await readJsonCapped(this.repositoriesPath(), RepositoriesFileSchema);
@@ -457,6 +600,7 @@ export class FileServerStore {
     await readJsonCapped(this.metaPath(), ServerMetaSchema);
     await readJsonCapped(this.tokensPath(), TokenFileSchema);
     await readJsonCapped(this.repositoriesPath(), RepositoriesFileSchema);
+    await readJsonCapped(this.runsIndexPath(), RunsIndexSchema);
     const keyText = await fs.readFile(this.cursorKeyPath(), "utf8").catch(() => {
       throw corruptError();
     });
@@ -718,6 +862,327 @@ export class FileServerStore {
         repositories: [...parsed.repositories, record],
       });
       return { record, created: true };
+    });
+  }
+
+  // --- Runs (ADR-033 R-D/R-E/R-F): envelope records, index, events ---
+
+  private async loadRunIndex(): Promise<RunIndexEntry[]> {
+    const parsed = await readJsonCapped(this.runsIndexPath(), RunsIndexSchema);
+    return parsed.entries;
+  }
+
+  private async saveRunIndex(entries: RunIndexEntry[]): Promise<void> {
+    await writeJsonAtomic(this.runsIndexPath(), { version: 1, entries });
+  }
+
+  private async loadRunRecord(runId: string): Promise<RunRecord> {
+    return readJsonCapped(this.runPath(runId), RunRecordSchema);
+  }
+
+  private async saveRunRecord(record: RunRecord): Promise<void> {
+    await writeJsonAtomic(this.runPath(record.id), record);
+  }
+
+  private static indexEntryOf(record: RunRecord): RunIndexEntry {
+    return {
+      runId: record.id,
+      workspaceId: record.workspaceId,
+      apiRepositoryId: record.apiRepositoryId,
+      status: record.status,
+      createdAt: record.createdAt,
+      idempotencyKeyHash: record.idempotencyKeyHash,
+      requestHash: record.requestHash,
+    };
+  }
+
+  /**
+   * Atomic idempotent claim (R-D): under the store lock, an existing
+   * (workspace, keyHash) returns the original run (hash match) or a
+   * STORE_CONFLICT (hash mismatch); a new claim persists `queued`
+   * before returning so the 202 response never precedes durability.
+   */
+  async createRunIdempotent(input: {
+    workspaceId: string;
+    apiRepositoryId: string;
+    gitRepositoryId: string;
+    base: string;
+    head: string | null;
+    worktree: boolean;
+    comparison: "merge-base" | "direct";
+    includeUntracked: boolean;
+    requestHash: string;
+    idempotencyKeyHash: string;
+  }): Promise<{ record: RunRecord; created: boolean }> {
+    if (!this.initialized) await this.init();
+    return withStoreLock(this.dir, async () => {
+      const entries = await this.loadRunIndex();
+      const existingEntry = entries.find(
+        (entry) =>
+          entry.workspaceId === input.workspaceId &&
+          entry.idempotencyKeyHash === input.idempotencyKeyHash,
+      );
+      if (existingEntry !== undefined) {
+        if (existingEntry.requestHash !== input.requestHash) {
+          throw new ServerStoreError(
+            "STORE_CONFLICT",
+            "Idempotency key was already used with a different request.",
+          );
+        }
+        const record = await this.loadRunRecord(existingEntry.runId);
+        return { record, created: false };
+      }
+      if (entries.length >= 10_000) {
+        throw configError("Run store is full.");
+      }
+      const record: RunRecord = {
+        id: randomUUID(),
+        workspaceId: input.workspaceId,
+        apiRepositoryId: input.apiRepositoryId,
+        gitRepositoryId: input.gitRepositoryId,
+        status: "queued",
+        base: input.base,
+        head: input.head,
+        worktree: input.worktree,
+        comparison: input.comparison,
+        includeUntracked: input.includeUntracked,
+        requestHash: input.requestHash,
+        idempotencyKeyHash: input.idempotencyKeyHash,
+        createdAt: new Date().toISOString(),
+        startedAt: null,
+        completedAt: null,
+        analysisId: null,
+        errorCode: null,
+        partial: null,
+        summary: null,
+        nextEventSeq: 1,
+        events: [],
+      };
+      await this.saveRunRecord(record);
+      await this.saveRunIndex([
+        ...entries,
+        FileServerStore.indexEntryOf(record),
+      ]);
+      return { record, created: true };
+    });
+  }
+
+  async getRun(
+    workspaceId: string,
+    runId: string,
+  ): Promise<RunRecord | null> {
+    if (!this.initialized) await this.init();
+    let stat;
+    try {
+      stat = await fs.stat(this.runPath(runId));
+    } catch (error) {
+      if ((error as { code?: unknown }).code === "ENOENT") return null;
+      throw corruptError();
+    }
+    if (!stat.isFile()) throw corruptError();
+    const record = await this.loadRunRecord(runId);
+    return record.workspaceId === workspaceId ? record : null;
+  }
+
+  /** Index entries for a workspace, newest first (stable tie-break by id). */
+  async listRunIndex(workspaceId: string): Promise<RunIndexEntry[]> {
+    if (!this.initialized) await this.init();
+    const entries = await this.loadRunIndex();
+    return entries
+      .filter((entry) => entry.workspaceId === workspaceId)
+      .sort((a, b) =>
+        a.createdAt === b.createdAt
+          ? a.runId.localeCompare(b.runId)
+          : b.createdAt.localeCompare(a.createdAt),
+      );
+  }
+
+  async transitionRun(
+    workspaceId: string,
+    runId: string,
+    to: RunStatus,
+    patch: Partial<
+      Pick<
+        RunRecord,
+        "startedAt" | "completedAt" | "analysisId" | "errorCode" | "partial" | "summary"
+      >
+    > = {},
+  ): Promise<RunRecord> {
+    if (!this.initialized) await this.init();
+    return withStoreLock(this.dir, async () => {
+      const record = await this.loadRunRecord(runId);
+      if (record.workspaceId !== workspaceId) throw corruptError();
+      const allowed = RUN_TRANSITIONS[record.status] ?? [];
+      if (!allowed.includes(to)) {
+        throw new ServerStoreError(
+          "STORE_CONFLICT",
+          `Illegal run transition ${record.status} -> ${to}.`,
+        );
+      }
+      const next: RunRecord = { ...record, ...patch, status: to };
+      await this.saveRunRecord(next);
+      const entries = await this.loadRunIndex();
+      await this.saveRunIndex(
+        entries.map((entry) =>
+          entry.runId === runId
+            ? { ...entry, status: to }
+            : entry,
+        ),
+      );
+      return next;
+    });
+  }
+
+  /**
+   * Append a retained SSE event (persist-before-broadcast, R-E): the
+   * record is saved before the caller emits to clients. Retention is
+   * bounded by count and approximate bytes; `nextEventSeq` is persisted
+   * separately so trimming never reuses sequence numbers.
+   */
+  async appendEvent(
+    workspaceId: string,
+    runId: string,
+    event: {
+      type: SseEventRecord["type"];
+      stage?: string;
+      stageIndex?: number;
+      stageCount?: number;
+      code?: string;
+    },
+  ): Promise<SseEventRecord> {
+    if (!this.initialized) await this.init();
+    return withStoreLock(this.dir, async () => {
+      const record = await this.loadRunRecord(runId);
+      if (record.workspaceId !== workspaceId) throw corruptError();
+      const stored: SseEventRecord = {
+        seq: record.nextEventSeq,
+        runId: record.id,
+        type: event.type,
+        timestamp: new Date().toISOString(),
+        ...(event.stage !== undefined ? { stage: event.stage } : {}),
+        ...(event.stageIndex !== undefined
+          ? { stageIndex: event.stageIndex }
+          : {}),
+        ...(event.stageCount !== undefined
+          ? { stageCount: event.stageCount }
+          : {}),
+        ...(event.code !== undefined ? { code: event.code } : {}),
+      };
+      const events = [...record.events, stored];
+      let bytes = events.reduce(
+        (sum, entry) => sum + JSON.stringify(entry).length,
+        0,
+      );
+      while (
+        events.length > MAX_RETAINED_EVENTS ||
+        bytes > MAX_RETAINED_EVENT_BYTES
+      ) {
+        const dropped = events.shift();
+        if (dropped === undefined) break;
+        bytes -= JSON.stringify(dropped).length;
+      }
+      await this.saveRunRecord({
+        ...record,
+        events,
+        nextEventSeq: record.nextEventSeq + 1,
+      });
+      return stored;
+    });
+  }
+
+  async saveReports(
+    runId: string,
+    impactJson: string,
+    changeJson: string,
+  ): Promise<void> {
+    if (!this.initialized) await this.init();
+    for (const text of [impactJson, changeJson]) {
+      if (Buffer.byteLength(text, "utf8") > MAX_REPORT_BYTES) {
+        throw new ServerStoreError(
+          "STORE_TOO_LARGE",
+          "Report artifact exceeds the size limit.",
+        );
+      }
+    }
+    await writeTextAtomic(this.reportPath(runId, "impact"), impactJson);
+    await writeTextAtomic(this.reportPath(runId, "change"), changeJson);
+  }
+
+  async loadReportText(
+    runId: string,
+    kind: "impact" | "change",
+  ): Promise<string | null> {
+    if (!this.initialized) await this.init();
+    const file = this.reportPath(runId, kind);
+    const stat = await fs.stat(file).catch((error: unknown) => {
+      if ((error as { code?: unknown }).code === "ENOENT") return null;
+      throw corruptError();
+    });
+    if (stat === null) return null;
+    if (!stat.isFile() || stat.size > MAX_REPORT_BYTES) throw corruptError();
+    const text = await fs.readFile(file, "utf8").catch(() => {
+      throw corruptError();
+    });
+    if (Buffer.byteLength(text, "utf8") > MAX_REPORT_BYTES) {
+      throw corruptError();
+    }
+    return text;
+  }
+
+  /**
+   * Startup recovery (R-F): queued/running runs become failed with
+   * `interrupted` (never silently re-run — WORKING_TREE trees may have
+   * changed). Corrupt single records are skipped and counted.
+   */
+  async recoverInterruptedRuns(
+    workspaceId: string,
+  ): Promise<{ recovered: number; corrupt: number }> {
+    if (!this.initialized) await this.init();
+    return withStoreLock(this.dir, async () => {
+      const entries = await this.loadRunIndex();
+      let recovered = 0;
+      let corrupt = 0;
+      const nextEntries = [...entries];
+      for (let index = 0; index < nextEntries.length; index += 1) {
+        const entry = nextEntries[index];
+        if (
+          entry === undefined ||
+          entry.workspaceId !== workspaceId ||
+          (entry.status !== "queued" && entry.status !== "running")
+        ) {
+          continue;
+        }
+        let record: RunRecord;
+        try {
+          record = await this.loadRunRecord(entry.runId);
+        } catch {
+          corrupt += 1;
+          continue;
+        }
+        const now = new Date().toISOString();
+        const failed: RunRecord = {
+          ...record,
+          status: "failed",
+          errorCode: "interrupted",
+          completedAt: now,
+          events: [
+            ...record.events,
+            {
+              seq: record.nextEventSeq,
+              runId: record.id,
+              type: "error" as const,
+              timestamp: now,
+              code: "interrupted",
+            },
+          ].slice(-MAX_RETAINED_EVENTS),
+          nextEventSeq: record.nextEventSeq + 1,
+        };
+        await this.saveRunRecord(failed);
+        nextEntries[index] = { ...entry, status: "failed" };
+        recovered += 1;
+      }
+      if (recovered > 0) await this.saveRunIndex(nextEntries);
+      return { recovered, corrupt };
     });
   }
 }

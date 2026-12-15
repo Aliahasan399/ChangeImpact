@@ -26,8 +26,18 @@ export async function main(): Promise<number> {
   }
   const store = new FileServerStore(config.dataDir);
   try {
-    await store.init();
+    const meta = await store.init();
     await assertDataDirOutsideRepositories(store, config.dataDir);
+    const recovered = await store.recoverInterruptedRuns(meta.workspaceId);
+    if (recovered.recovered > 0 || recovered.corrupt > 0) {
+      process.stdout.write(
+        `${JSON.stringify({
+          event: "server.recovered",
+          recovered: recovered.recovered,
+          corrupt: recovered.corrupt,
+        })}\n`,
+      );
+    }
   } catch (error) {
     process.stderr.write(
       `Error: ${error instanceof Error ? error.message : String(error)}\n`,

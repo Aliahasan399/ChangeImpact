@@ -12,10 +12,16 @@ import {
 import { scanRepository } from "@changeimpact/repo-intel";
 
 export {
+  ANALYSIS_STAGES,
   runChangeAnalysis,
+  type AnalysisStage,
   type RunChangeAnalysisOptions,
   type RunChangeAnalysisResult,
 } from "./change-analysis.js";
+export {
+  buildAnalysisReports,
+  type AnalysisReports,
+} from "./reports.js";
 export {
   mapChangedSymbols,
   type SymbolMappingOptions,

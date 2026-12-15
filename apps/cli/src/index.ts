@@ -5,7 +5,6 @@ import { createInterface } from "node:readline/promises";
 import { pathToFileURL } from "node:url";
 import {
   ChangeImpactError,
-  evidenceId,
   isChangeImpactError,
   RISK_BANDS,
   type ScanConfigInput,
@@ -38,7 +37,7 @@ import {
   type ProviderKind,
 } from "@changeimpact/ai";
 import {
-  buildEvidenceForEdges,
+  buildAnalysisReports,
   runChangeAnalysis,
   runScan,
 } from "@changeimpact/engine";
@@ -52,7 +51,6 @@ import {
 } from "@changeimpact/server-store";
 import {
   buildChangeReport,
-  buildImpactReport,
   parseImpactReport,
   renderMarkdownReport,
   stringifyChangeReport,
@@ -371,55 +369,14 @@ export async function executeAnalyze(
     options.coverage !== undefined ? await readCoverageFile(options.coverage) : undefined;
   const result = await runRevisionAnalysis(root, options, resolved, coverageBytes);
 
-  // Resolve risk factor edge evidence (fan-in edges) into evidence rows.
-  const referencedEvidenceIds = new Set<string>();
-  for (const assessment of result.riskAssessments) {
-    for (const factor of assessment.factors) {
-      for (const id of factor.evidenceIds) referencedEvidenceIds.add(id);
-    }
-  }
-  const additionalEvidence = buildEvidenceForEdges(
-    result.headArtifacts.edges.filter((e) => referencedEvidenceIds.has(evidenceId(e.id))),
-    result.headArtifacts,
-  );
-
-  const report = buildImpactReport({
-    analysisId: result.analysisId,
-    baseSnapshot: result.baseSnapshot,
-    headSnapshot: result.headSnapshot,
-    effectiveBaseOid: result.effectiveBaseOid,
-    headOid: result.headOid,
-    gitVersion: result.gitVersion,
-    comparison: result.comparison,
-    effectiveLimits: result.effectiveLimits,
-    changeSet: result.changeSet,
-    symbolChanges: result.symbolChanges,
-    symbolMappingGaps: result.symbolMappingGaps,
-    impact: result.impact,
-    testIntelligence: result.testIntelligence,
-    riskAssessments: result.riskAssessments,
-    coverage: result.coverage,
-    additionalEvidence,
-  });
+  // Shared composition with the API (ADR-033 R-L).
+  const { changeReport, impactReport: report } = buildAnalysisReports(result);
   const json = stringifyImpactReport(report);
 
   let output: string;
   if (resolved.format === "json") {
     output = `${json}\n`;
   } else if (resolved.format === "md") {
-    const changeReport = buildChangeReport({
-      analysisId: result.analysisId,
-      baseSnapshot: result.baseSnapshot,
-      headSnapshot: result.headSnapshot,
-      effectiveBaseOid: result.effectiveBaseOid,
-      headOid: result.headOid,
-      gitVersion: result.gitVersion,
-      comparison: result.comparison,
-      effectiveLimits: result.effectiveLimits,
-      changeSet: result.changeSet,
-      symbolChanges: result.symbolChanges,
-      symbolMappingGaps: result.symbolMappingGaps,
-    });
     output = renderMarkdownReport({ changeReport, impactReport: report });
   } else {
     output = `${formatImpactSummary(report, options.out)}\n`;

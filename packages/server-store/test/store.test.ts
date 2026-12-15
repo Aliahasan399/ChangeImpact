@@ -18,7 +18,12 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  await fs.rm(dir, { recursive: true, force: true });
+  await fs.rm(dir, {
+    recursive: true,
+    force: true,
+    maxRetries: 5,
+    retryDelay: 200,
+  });
 });
 
 describe("resolveServerDataDir", () => {
@@ -194,6 +199,132 @@ describe("repositories", () => {
     expect(displayNameForPath("/work/my-repo", "linux")).toBe("my-repo");
     expect(displayNameForPath("C:\\bad\u0001name", "win32")).toBe("badname");
     expect(displayNameForPath("/", "linux")).toBe("repository");
+  });
+});
+
+describe("runs", () => {
+  const runInput = (overrides: Record<string, unknown> = {}) => ({
+    workspaceId: "ws-test",
+    apiRepositoryId: "11111111-1111-4111-8111-111111111111",
+    gitRepositoryId: "a".repeat(64),
+    base: "base-sha",
+    head: "head-sha",
+    worktree: false,
+    comparison: "direct" as const,
+    includeUntracked: false,
+    requestHash: "b".repeat(64),
+    idempotencyKeyHash: "c".repeat(64),
+    ...overrides,
+  });
+
+  it("idempotent create dedupes concurrent duplicates and conflicts on hash mismatch", async () => {
+    const store = new FileServerStore(dir);
+    await store.init();
+    const [first, second] = await Promise.all([
+      store.createRunIdempotent(runInput()),
+      store.createRunIdempotent(runInput()),
+    ]);
+    expect(first.record.id).toBe(second.record.id);
+    expect([first.created, second.created].sort()).toEqual([false, true]);
+    await expect(
+      store.createRunIdempotent(runInput({ requestHash: "d".repeat(64) })),
+    ).rejects.toMatchObject({ code: "STORE_CONFLICT" });
+  });
+
+  it("enforces the run state machine", async () => {
+    const store = new FileServerStore(dir);
+    const { workspaceId } = await store.init();
+    const { record } = await store.createRunIdempotent(
+      runInput({ workspaceId }),
+    );
+    await expect(
+      store.transitionRun(workspaceId, record.id, "completed"),
+    ).rejects.toMatchObject({ code: "STORE_CONFLICT" });
+    const running = await store.transitionRun(workspaceId, record.id, "running", {
+      startedAt: new Date().toISOString(),
+    });
+    expect(running.status).toBe("running");
+    const completed = await store.transitionRun(
+      workspaceId,
+      record.id,
+      "completed",
+      { completedAt: new Date().toISOString(), analysisId: "e".repeat(64) },
+    );
+    expect(completed.status).toBe("completed");
+    await expect(
+      store.transitionRun(workspaceId, record.id, "running"),
+    ).rejects.toMatchObject({ code: "STORE_CONFLICT" });
+  });
+
+  it("appendEvent persists monotonic seq with bounded retention", async () => {
+    const store = new FileServerStore(dir);
+    const { workspaceId } = await store.init();
+    const { record } = await store.createRunIdempotent(
+      runInput({ workspaceId }),
+    );
+    // Seed 500 retained events directly (505 locked appends with fsync
+    // each exceed test timeouts under load); retention logic is what is
+    // under test, exercised by the appends below.
+    const seeded = {
+      ...record,
+      nextEventSeq: 501,
+      events: Array.from({ length: 500 }, (_unused, index) => ({
+        seq: index + 1,
+        runId: record.id,
+        type: "progress" as const,
+        timestamp: new Date().toISOString(),
+        code: `c${index}`,
+      })),
+    };
+    await fs.writeFile(
+      path.join(dir, "runs", `${record.id}.json`),
+      JSON.stringify(seeded),
+      "utf8",
+    );
+    for (let i = 0; i < 5; i += 1) {
+      await store.appendEvent(workspaceId, record.id, {
+        type: "progress",
+        code: `new${i}`,
+      });
+    }
+    const loaded = await store.getRun(workspaceId, record.id);
+    expect(loaded?.events).toHaveLength(500);
+    expect(loaded?.events[0]?.seq).toBe(6);
+    expect(loaded?.nextEventSeq).toBe(506);
+  });
+
+  it("reports round-trip with size cap", async () => {
+    const store = new FileServerStore(dir);
+    const { workspaceId } = await store.init();
+    const { record } = await store.createRunIdempotent(
+      runInput({ workspaceId }),
+    );
+    await store.saveReports(record.id, "{\"a\":1}", "{\"b\":2}");
+    expect(await store.loadReportText(record.id, "impact")).toBe("{\"a\":1}");
+    expect(await store.loadReportText(record.id, "change")).toBe("{\"b\":2}");
+    await expect(
+      store.saveReports(record.id, "x".repeat(64 * 1024 * 1024 + 1), "{}"),
+    ).rejects.toMatchObject({ code: "STORE_TOO_LARGE" });
+  });
+
+  it("recovery marks queued/running interrupted and skips corrupt records", async () => {
+    const store = new FileServerStore(dir);
+    const { workspaceId } = await store.init();
+    const queued = await store.createRunIdempotent(runInput({ workspaceId }));
+    const runningInput = runInput({
+      workspaceId,
+      idempotencyKeyHash: "d".repeat(64),
+    });
+    const running = await store.createRunIdempotent(runningInput);
+    await store.transitionRun(workspaceId, running.record.id, "running");
+    const result = await store.recoverInterruptedRuns(workspaceId);
+    expect(result.recovered).toBe(2);
+    for (const id of [queued.record.id, running.record.id]) {
+      const loaded = await store.getRun(workspaceId, id);
+      expect(loaded?.status).toBe("failed");
+      expect(loaded?.errorCode).toBe("interrupted");
+      expect(loaded?.events.at(-1)?.code).toBe("interrupted");
+    }
   });
 });
 

@@ -41,9 +41,15 @@ importers:
       '@changeimpact/core':
         specifier: workspace:*
         version: link:../../packages/core
+      '@changeimpact/engine':
+        specifier: workspace:*
+        version: link:../../packages/engine
       '@changeimpact/git-intel':
         specifier: workspace:*
         version: link:../../packages/git-intel
+      '@changeimpact/report':
+        specifier: workspace:*
+        version: link:../../packages/report
       '@changeimpact/server-store':
         specifier: workspace:*
         version: link:../../packages/server-store
