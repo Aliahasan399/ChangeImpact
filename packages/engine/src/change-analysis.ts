@@ -110,6 +110,7 @@ export const ANALYSIS_STAGES = [
   "impact",
   "tests",
   "risk",
+  "reporting",
 ] as const;
 export type AnalysisStage = (typeof ANALYSIS_STAGES)[number];
 
@@ -718,6 +719,7 @@ export async function runChangeAnalysis(
     phase4Digest,
   });
 
+  await options.onStage?.("reporting");
   return {
     changeSet,
     analysisId: id,

@@ -582,12 +582,15 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
         return reply.send(toRunSummary(cancelled));
       } catch (error) {
         if (error instanceof ServerStoreError && error.code === "STORE_CONFLICT") {
+          const fresh = await store
+            .getRun(principal.workspaceId, record.id)
+            .catch(() => null);
           sendProblem(
             reply,
             409,
             "conflict",
             "Conflict",
-            record.status === "running"
+            fresh?.status === "running"
               ? "Running analyses cannot be cancelled in Phase 6."
               : "Run is already in a terminal state.",
           );
@@ -632,7 +635,7 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
         sendProblem(
           reply,
           429,
-          "sse_capacity",
+          "rate_limited",
           "Too Many Requests",
           "Too many concurrent event streams for this run.",
         );
@@ -652,23 +655,37 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
       let lastSent = lastId ?? 0;
       const buffered: SseEventRecord[] = [];
       let live = false;
+      let pendingWrites = 0;
       const write = (chunk: string): void => {
         if (closed) return;
         try {
-          reply.raw.write(chunk);
+          const drained = reply.raw.write(chunk);
+          if (!drained) {
+            pendingWrites += 1;
+            // Slow-client cap (R-E): close the connection rather than
+            // buffering without bound or silently dropping events.
+            if (pendingWrites > 100) cleanup();
+          }
         } catch {
           cleanup();
         }
+      };
+      reply.raw.on("drain", () => {
+        pendingWrites = 0;
+      });
+      const writeEvent = (event: SseEventRecord): void => {
+        if (closed || event.seq <= lastSent) return;
+        lastSent = event.seq;
+        write(frame(event));
+        // Terminal events close the stream (R-E).
+        if (event.type === "done" || event.type === "error") cleanup();
       };
       const unsubscribe = analysisService.subscribe(record.id, (event) => {
         if (!live) {
           buffered.push(event);
           return;
         }
-        if (event.seq > lastSent) {
-          lastSent = event.seq;
-          write(frame(event));
-        }
+        writeEvent(event);
       });
       const heartbeat = setInterval(() => write(": hb\n\n"), 15_000);
       heartbeat.unref();
@@ -685,29 +702,32 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
       };
       request.raw.on("close", cleanup);
 
+      // Refresh after subscribing (replay-gap fix): events appended
+      // between the snapshot load and subscribe are picked up here,
+      // deduped against the live buffer by seq.
+      const refreshed = await store
+        .getRun(principal.workspaceId, record.id)
+        .catch(() => null);
+      const replayRecord = refreshed ?? record;
       const firstRetainedSeq =
-        record.events[0]?.seq ?? record.nextEventSeq;
+        replayRecord.events[0]?.seq ?? replayRecord.nextEventSeq;
       if (lastId !== undefined && lastId < firstRetainedSeq - 1) {
-        write(
-          frame({
-            seq: record.nextEventSeq,
-            runId: record.id,
-            type: "error",
-            timestamp: new Date().toISOString(),
-            code: "events-expired",
-          }),
+        // Persisted (consumes a seq) so reconnects dedupe correctly.
+        const expired = await store.appendEvent(
+          principal.workspaceId,
+          record.id,
+          { type: "error", code: "events-expired" },
         );
+        write(frame(expired));
         cleanup();
         return;
       }
-      for (const event of record.events) {
-        if (event.seq > lastSent) {
-          lastSent = event.seq;
-          write(frame(event));
-        }
+      for (const event of replayRecord.events) {
+        writeEvent(event);
+        if (closed) return;
       }
       const terminal = ["completed", "failed", "cancelled"].includes(
-        record.status,
+        replayRecord.status,
       );
       if (terminal) {
         cleanup();
@@ -716,10 +736,8 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
       live = true;
       buffered.sort((a, b) => a.seq - b.seq);
       for (const event of buffered) {
-        if (event.seq > lastSent) {
-          lastSent = event.seq;
-          write(frame(event));
-        }
+        writeEvent(event);
+        if (closed) return;
       }
     },
   );

@@ -159,6 +159,9 @@ export class AnalysisService {
         stringifyChangeReport(reports.changeReport),
       );
       const scan = reports.impactReport.scan;
+      // Terminal event persisted BEFORE the completed transition (review
+      // MEDIUM-LOW): a terminal snapshot never lacks its done event.
+      await this.emit(record.workspaceId, record.id, { type: "done" });
       await this.store.transitionRun(record.workspaceId, record.id, "completed", {
         completedAt: new Date().toISOString(),
         analysisId: result.analysisId,
@@ -172,7 +175,6 @@ export class AnalysisService {
           riskAssessmentCount: scan.riskAssessmentCount,
         },
       });
-      await this.emit(record.workspaceId, record.id, { type: "done" });
       this.audit({
         event: "analysis.completed",
         runId: record.id,
@@ -185,13 +187,13 @@ export class AnalysisService {
           ? error.code
           : "E_ANALYSIS";
       try {
-        await this.store.transitionRun(record.workspaceId, record.id, "failed", {
-          completedAt: new Date().toISOString(),
-          errorCode: code,
-        });
         await this.emit(record.workspaceId, record.id, {
           type: "error",
           code,
+        });
+        await this.store.transitionRun(record.workspaceId, record.id, "failed", {
+          completedAt: new Date().toISOString(),
+          errorCode: code,
         });
       } catch {
         // Already terminal (e.g. cancelled mid-flight race): audit only.

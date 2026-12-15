@@ -216,7 +216,13 @@ export async function withStoreLock<T>(
           await fs.rename(lockPath, trash);
           await fs.unlink(trash).catch(() => undefined);
         } catch {
-          // Lost the steal race; loop re-evaluates.
+          // Lost the steal race; loop re-evaluates (deadline-checked).
+          if (Date.now() >= deadline) {
+            throw new ServerStoreError(
+              "STORE_LOCK_TIMEOUT",
+              "Server store is busy; try again shortly.",
+            );
+          }
         }
         continue;
       }
@@ -1090,6 +1096,11 @@ export class FileServerStore {
     });
   }
 
+  /**
+   * Persist the report pair. The two files are NOT atomic as a pair:
+   * readers must gate on run status `completed` (and treat a missing
+   * half as corrupt), never on file existence alone (P6-3 contract).
+   */
   async saveReports(
     runId: string,
     impactJson: string,
@@ -1142,7 +1153,28 @@ export class FileServerStore {
       const entries = await this.loadRunIndex();
       let recovered = 0;
       let corrupt = 0;
+      let indexResynced = false;
       const nextEntries = [...entries];
+      // Adopt orphan records (crash between record save and index save
+      // in createRunIdempotent): re-index loadable records so the
+      // idempotency claim and recovery below see them.
+      const indexedIds = new Set(nextEntries.map((entry) => entry.runId));
+      const runsDir = path.join(this.dir, "runs");
+      const files = await fs.readdir(runsDir).catch(() => [] as string[]);
+      for (const file of files) {
+        if (!file.endsWith(".json")) continue;
+        const runId = file.slice(0, -".json".length);
+        if (indexedIds.has(runId)) continue;
+        try {
+          const orphan = await this.loadRunRecord(runId);
+          if (orphan.workspaceId === workspaceId) {
+            nextEntries.push(FileServerStore.indexEntryOf(orphan));
+            indexResynced = true;
+          }
+        } catch {
+          corrupt += 1;
+        }
+      }
       for (let index = 0; index < nextEntries.length; index += 1) {
         const entry = nextEntries[index];
         if (
@@ -1157,6 +1189,19 @@ export class FileServerStore {
           record = await this.loadRunRecord(entry.runId);
         } catch {
           corrupt += 1;
+          continue;
+        }
+        // Index/record divergence (crash between the two renames): the
+        // record's own status is authoritative — never overwrite a
+        // terminal record; re-sync the index from it instead.
+        if (record.status !== "queued" && record.status !== "running") {
+          if (nextEntries[index]?.status !== record.status) {
+            nextEntries[index] = {
+              ...entry,
+              status: record.status,
+            } as RunIndexEntry;
+            indexResynced = true;
+          }
           continue;
         }
         const now = new Date().toISOString();
@@ -1181,7 +1226,9 @@ export class FileServerStore {
         nextEntries[index] = { ...entry, status: "failed" };
         recovered += 1;
       }
-      if (recovered > 0) await this.saveRunIndex(nextEntries);
+      if (recovered > 0 || indexResynced) {
+        await this.saveRunIndex(nextEntries);
+      }
       return { recovered, corrupt };
     });
   }
