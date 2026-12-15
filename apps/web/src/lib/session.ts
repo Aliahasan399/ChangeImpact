@@ -9,6 +9,7 @@ export const SESSION_COOKIE = "ci_session";
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 
 export interface WebSession {
+  sid: string;
   token: string;
   workspaceId: string;
   scopes: string[];
@@ -45,6 +46,7 @@ export function createSession(
   }
   const sid = randomBytes(32).toString("base64url");
   sessions.set(sid, {
+    sid,
     token,
     workspaceId: identity.workspaceId,
     scopes: identity.scopes,

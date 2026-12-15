@@ -1,5 +1,7 @@
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
+import { readBodyCapped } from "@/lib/http-body";
+import { originAllowed } from "@/lib/origin";
 import {
   apiBaseUrl,
   destroySession,
@@ -16,14 +18,29 @@ function problem(status: number, code: string, detail: string): NextResponse {
   return NextResponse.json({ code, detail }, { status });
 }
 
-function originAllowed(request: Request): boolean {
-  const origin = request.headers.get("origin");
-  if (origin === null) return false;
-  try {
-    return new URL(origin).host === new URL(request.url).host;
-  } catch {
-    return false;
+/** Reject dot/backslash traversal segments in raw and decoded forms (M1). */
+function safeSegments(path: string[]): string[] | null {
+  const decoded: string[] = [];
+  for (const segment of path) {
+    let value: string;
+    try {
+      value = decodeURIComponent(segment);
+    } catch {
+      return null;
+    }
+    if (
+      value.length === 0 ||
+      value === "." ||
+      value === ".." ||
+      value.includes("/") ||
+      value.includes("\\") ||
+      value.includes("\0")
+    ) {
+      return null;
+    }
+    decoded.push(value);
   }
+  return decoded;
 }
 
 /**
@@ -53,17 +70,22 @@ async function handle(
   }
   let body: string | undefined;
   if (method !== "GET" && method !== "DELETE") {
-    const declared = Number(request.headers.get("content-length") ?? "0");
-    if (Number.isFinite(declared) && declared > MAX_FORWARD_BYTES) {
-      return problem(413, "validation_failed", "Request body too large.");
-    }
-    body = await request.text();
-    if (Buffer.byteLength(body, "utf8") > MAX_FORWARD_BYTES) {
+    body = (await readBodyCapped(request, MAX_FORWARD_BYTES)) ?? undefined;
+    if (body === undefined) {
       return problem(413, "validation_failed", "Request body too large.");
     }
   }
+  const segments = safeSegments(path);
+  if (segments === null) {
+    return problem(400, "validation_failed", "Invalid path.");
+  }
   const incomingUrl = new URL(request.url);
-  const upstreamUrl = `${apiBaseUrl()}/v1/${path.join("/")}${incomingUrl.search}`;
+  const upstreamPath = `/v1/${segments.map(encodeURIComponent).join("/")}`;
+  // Confinement assert (M1): normalized pathname must stay under /v1/.
+  if (!new URL(upstreamPath, "http://proxy.invalid").pathname.startsWith("/v1/")) {
+    return problem(400, "validation_failed", "Invalid path.");
+  }
+  const upstreamUrl = `${apiBaseUrl()}${upstreamPath}${incomingUrl.search}`;
   const headers: Record<string, string> = {
     authorization: `Bearer ${session.token}`,
   };
@@ -74,6 +96,7 @@ async function handle(
   const lastEventId = request.headers.get("last-event-id");
   if (lastEventId !== null) headers["last-event-id"] = lastEventId;
 
+  const isEventStream = segments[segments.length - 1] === "events";
   let upstream: Response;
   try {
     upstream = await fetch(upstreamUrl, {
@@ -81,7 +104,9 @@ async function handle(
       headers,
       ...(body !== undefined ? { body } : {}),
       cache: "no-store",
-      signal: request.signal,
+      signal: isEventStream
+        ? request.signal
+        : AbortSignal.any([request.signal, AbortSignal.timeout(30_000)]),
     });
   } catch {
     return problem(502, "internal", "API unreachable.");
@@ -93,6 +118,7 @@ async function handle(
     "content-disposition",
     "retry-after",
     "idempotent-replayed",
+    "x-accel-buffering",
   ]) {
     const value = upstream.headers.get(name);
     if (value !== null) responseHeaders.set(name, value);

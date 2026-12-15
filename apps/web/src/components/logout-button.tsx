@@ -10,7 +10,10 @@ export function LogoutButton() {
     <Button
       variant="ghost"
       onClick={async () => {
-        await fetch("/api/auth/logout", { method: "POST" }).catch(() => undefined);
+        await fetch("/api/auth/logout", {
+          method: "POST",
+          headers: { "x-changeimpact-request": "1" },
+        }).catch(() => undefined);
         router.push("/login");
         router.refresh();
       }}

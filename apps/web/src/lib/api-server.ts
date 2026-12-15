@@ -26,9 +26,13 @@ export async function apiFetch<T>(
 ): Promise<ApiFetchResult<T>> {
   let response: Response;
   try {
+    const timeoutSignal = AbortSignal.timeout(15_000);
     response = await fetch(`${apiBaseUrl()}${path}`, {
       ...init,
       cache: "no-store",
+      signal: AbortSignal.any(
+        init?.signal ? [init.signal, timeoutSignal] : [timeoutSignal],
+      ),
       headers: {
         authorization: `Bearer ${session.token}`,
         ...(init?.headers ?? {}),
@@ -38,6 +42,9 @@ export async function apiFetch<T>(
     return { ok: false, status: 0, detail: "API unreachable" };
   }
   if (response.status === 401) {
+    // RSC renders cannot clear cookies; destroy server-side so the stale
+    // sid dies here and the next proxy call re-authenticates cleanly.
+    destroySession(session.sid);
     return { ok: false, unauthorized: true };
   }
   if (!response.ok) {

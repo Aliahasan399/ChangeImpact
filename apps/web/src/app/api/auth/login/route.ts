@@ -1,19 +1,11 @@
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
+import { readBodyCapped } from "@/lib/http-body";
+import { originAllowed } from "@/lib/origin";
 import { apiBaseUrl, createSession, SESSION_COOKIE } from "@/lib/session";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-
-function originAllowed(request: Request): boolean {
-  const origin = request.headers.get("origin");
-  if (origin === null) return false;
-  try {
-    return new URL(origin).host === new URL(request.url).host;
-  } catch {
-    return false;
-  }
-}
 
 /**
  * Exchange a pasted bearer token for an opaque HttpOnly session cookie
@@ -27,9 +19,22 @@ export async function POST(request: Request): Promise<NextResponse> {
       { status: 403 },
     );
   }
+  if (request.headers.get("x-changeimpact-request") !== "1") {
+    return NextResponse.json(
+      { code: "forbidden", detail: "Missing required request header." },
+      { status: 403 },
+    );
+  }
   let token: unknown;
+  const bodyText = await readBodyCapped(request, 8192);
+  if (bodyText === null) {
+    return NextResponse.json(
+      { code: "validation_failed", detail: "Request body too large." },
+      { status: 413 },
+    );
+  }
   try {
-    token = (await request.json())["token"];
+    token = (JSON.parse(bodyText) as { token?: unknown }).token;
   } catch {
     token = undefined;
   }
@@ -44,17 +49,18 @@ export async function POST(request: Request): Promise<NextResponse> {
     const res = await fetch(`${apiBaseUrl()}/v1/auth/me`, {
       headers: { authorization: `Bearer ${token}` },
       cache: "no-store",
+      signal: AbortSignal.timeout(15_000),
     });
     if (res.ok) {
       const body = (await res.json()) as {
         workspaceId?: unknown;
         scopes?: unknown;
       };
-      if (typeof body.workspaceId === "string" && Array.isArray(body.scopes)) {
-        identity = {
-          workspaceId: body.workspaceId,
-          scopes: body.scopes.filter((s): s is string => typeof s === "string"),
-        };
+      const scopes = Array.isArray(body.scopes)
+        ? body.scopes.filter((s): s is string => typeof s === "string")
+        : [];
+      if (typeof body.workspaceId === "string" && scopes.length > 0) {
+        identity = { workspaceId: body.workspaceId, scopes };
       }
     }
   } catch {
@@ -68,9 +74,11 @@ export async function POST(request: Request): Promise<NextResponse> {
   }
   const sid = createSession(token, identity);
   const store = await cookies();
+  // Secure only on real https (or behind an explicitly trusted proxy).
   const secure =
     new URL(request.url).protocol === "https:" ||
-    request.headers.get("x-forwarded-proto") === "https";
+    (process.env["CHANGEIMPACT_TRUST_PROXY"] === "1" &&
+      request.headers.get("x-forwarded-proto") === "https");
   store.set(SESSION_COOKIE, sid, {
     httpOnly: true,
     sameSite: "strict",

@@ -26,6 +26,9 @@ export default async function RunsPage() {
   if (runsResult.ok === false && runsResult.unauthorized === true) {
     redirect("/login");
   }
+  if (reposResult.ok === false && reposResult.unauthorized === true) {
+    redirect("/login");
+  }
   if (runsResult.ok === false) {
     return (
       <div role="alert" className="rounded-md border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-800 dark:bg-red-950 dark:text-red-200">

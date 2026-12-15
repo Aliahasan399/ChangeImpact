@@ -17,7 +17,10 @@ export function LoginForm() {
     try {
       const res = await fetch("/api/auth/login", {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: {
+          "content-type": "application/json",
+          "x-changeimpact-request": "1",
+        },
         body: JSON.stringify({ token }),
       });
       if (!res.ok) {
@@ -49,9 +52,10 @@ export function LoginForm() {
           value={token}
           onChange={(event) => setToken(event.target.value)}
           className="w-full rounded-md border border-zinc-300 bg-white px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-900"
-          aria-describedby={error !== null ? "login-error" : undefined}
+          aria-describedby={error !== null ? "login-error token-hint" : "token-hint"}
+          aria-invalid={error !== null || undefined}
         />
-        <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
+        <p id="token-hint" className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
           Create one locally with{" "}
           <code className="font-mono">changeimpact server token create --scopes …</code>.
           It is held only in server memory behind an HttpOnly cookie.

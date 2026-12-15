@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { Play } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -29,6 +29,12 @@ export function StartAnalysisForm({
   );
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // One Idempotency-Key per form-fill (MEDIUM-4): retries after a lost
+  // response reuse the key; rotates on material field changes/success.
+  const idempotencyKeyRef = useRef(crypto.randomUUID());
+  useEffect(() => {
+    idempotencyKeyRef.current = crypto.randomUUID();
+  }, [repositoryId, base, head, worktree, comparison]);
 
   if (repositories.length === 0) {
     return (
@@ -49,7 +55,7 @@ export function StartAnalysisForm({
         headers: {
           "content-type": "application/json",
           "x-changeimpact-request": "1",
-          "idempotency-key": crypto.randomUUID(),
+          "idempotency-key": idempotencyKeyRef.current,
         },
         body: JSON.stringify({
           repositoryId,
@@ -63,6 +69,7 @@ export function StartAnalysisForm({
         return;
       }
       const run = (await res.json()) as { id: string };
+      idempotencyKeyRef.current = crypto.randomUUID();
       router.push(`/runs/${run.id}`);
       router.refresh();
     } catch {
@@ -104,6 +111,8 @@ export function StartAnalysisForm({
             className={inputClass}
             value={base}
             required
+            aria-describedby={error !== null ? "start-error" : undefined}
+            aria-invalid={error !== null || undefined}
             onChange={(event) => setBase(event.target.value)}
             placeholder="main"
           />
@@ -148,7 +157,7 @@ export function StartAnalysisForm({
         </label>
       </div>
       {error !== null ? (
-        <p role="alert" className="text-sm text-red-600 dark:text-red-400">
+        <p id="start-error" role="alert" className="text-sm text-red-600 dark:text-red-400">
           {error}
         </p>
       ) : null}
