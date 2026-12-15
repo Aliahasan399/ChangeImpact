@@ -12,6 +12,7 @@ export {
   withStoreLock,
   type CreatedToken,
   type GitHubBinding,
+  type GitHubDeliveryOutcome,
   type GitHubDeliveryRecord,
   type GitHubDeliveryState,
   type NewGitHubDelivery,

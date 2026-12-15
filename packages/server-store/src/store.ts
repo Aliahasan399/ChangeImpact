@@ -518,7 +518,7 @@ const GITHUB_DELIVERY_TRANSITIONS: Readonly<
 > = {
   queued: ["processing", "waiting-for-mirror", "held", "failed"],
   processing: ["completed", "failed", "waiting-for-mirror", "superseded", "queued"],
-  "waiting-for-mirror": ["queued", "failed"],
+  "waiting-for-mirror": ["queued", "failed", "completed"],
   held: ["queued", "failed"],
   completed: [],
   failed: ["queued"],
@@ -545,10 +545,24 @@ export const GitHubDeliveryRecordSchema = z.strictObject({
   runId: z.string().uuid().nullable(),
   semanticKey: z.string().regex(/^[a-f0-9]{64}$/u).nullable(),
   effectiveConfig: z.record(z.string(), z.unknown()).nullable(),
+  outcome: z
+    .strictObject({
+      kind: z.enum(["completed", "unsupported", "failed"]),
+      reason: z.string().max(256).nullable(),
+      conclusion: z.enum(["success", "failure", "neutral"]).nullable(),
+    })
+    .nullable()
+    .optional(),
+  checkRunId: z.number().int().positive().nullable().optional(),
+  commentId: z.number().int().positive().nullable().optional(),
+  publishedAt: z.string().min(1).nullable().optional(),
   receivedAt: z.string().min(1),
   updatedAt: z.string().min(1),
 });
 export type GitHubDeliveryRecord = z.infer<typeof GitHubDeliveryRecordSchema>;
+export type GitHubDeliveryOutcome = NonNullable<
+  GitHubDeliveryRecord["outcome"]
+>;
 
 export interface NewGitHubDelivery {
   deliveryId: string;
@@ -1356,6 +1370,10 @@ export class FileServerStore {
         runId: null,
         semanticKey: null,
         effectiveConfig: null,
+        outcome: null,
+        checkRunId: null,
+        commentId: null,
+        publishedAt: null,
         receivedAt: now,
         updatedAt: now,
       };
@@ -1396,6 +1414,17 @@ export class FileServerStore {
       runId?: string | null | undefined;
       semanticKey?: string | null | undefined;
       effectiveConfig?: Record<string, unknown> | null | undefined;
+      outcome?:
+        | {
+            kind: "completed" | "unsupported" | "failed";
+            reason: string | null;
+            conclusion: "success" | "failure" | "neutral" | null;
+          }
+        | null
+        | undefined;
+      checkRunId?: number | null | undefined;
+      commentId?: number | null | undefined;
+      publishedAt?: string | null | undefined;
       headSha?: string | undefined;
       baseSha?: string | undefined;
       draft?: boolean | undefined;
@@ -1430,6 +1459,16 @@ export class FileServerStore {
           : {}),
         ...(patch.effectiveConfig !== undefined
           ? { effectiveConfig: patch.effectiveConfig }
+          : {}),
+        ...(patch.outcome !== undefined ? { outcome: patch.outcome } : {}),
+        ...(patch.checkRunId !== undefined
+          ? { checkRunId: patch.checkRunId }
+          : {}),
+        ...(patch.commentId !== undefined
+          ? { commentId: patch.commentId }
+          : {}),
+        ...(patch.publishedAt !== undefined
+          ? { publishedAt: patch.publishedAt }
           : {}),
         ...(patch.headSha !== undefined ? { headSha: patch.headSha } : {}),
         ...(patch.baseSha !== undefined ? { baseSha: patch.baseSha } : {}),

@@ -1,4 +1,4 @@
-import { isChangeImpactError } from "@changeimpact/core";
+import { isChangeImpactError, type ScanConfigInput } from "@changeimpact/core";
 import {
   ANALYSIS_STAGES,
   buildAnalysisReports,
@@ -32,10 +32,28 @@ type AppendEventInput = {
  * events, typed failure capture. No engine logic is duplicated here —
  * composition comes from `buildAnalysisReports` (shared with the CLI).
  */
+export interface SubmitAnalysisInput {
+  workspaceId: string;
+  apiRepositoryId: string;
+  gitRepositoryId: string;
+  base: string;
+  head: string;
+  comparison?: "merge-base" | "direct" | undefined;
+  includeUntracked?: boolean | undefined;
+  requestHash: string;
+  idempotencyKeyHash: string;
+  canonicalPath: string;
+  scanConfig?: ScanConfigInput | undefined;
+}
+
 export class AnalysisService {
   private active = 0;
   private readonly waiters: Array<() => void> = [];
   private readonly subscribers = new Map<string, Set<SseSubscriber>>();
+  private readonly completionWaiters = new Map<
+    string,
+    Array<(record: RunRecord) => void>
+  >();
 
   constructor(
     private readonly store: FileServerStore,
@@ -60,9 +78,65 @@ export class AnalysisService {
     };
   }
 
+  /**
+   * Idempotent submit with an awaitable completion (ADR-034 A3): creates
+   * the run through the store's atomic claim; a replay never re-enqueues
+   * (the queued→running CAS in execute is the second guard). Resolves
+   * with the terminal record.
+   */
+  async submit(input: SubmitAnalysisInput): Promise<RunRecord> {
+    const { record, created } = await this.store.createRunIdempotent({
+      workspaceId: input.workspaceId,
+      apiRepositoryId: input.apiRepositoryId,
+      gitRepositoryId: input.gitRepositoryId,
+      base: input.base,
+      head: input.head,
+      worktree: false,
+      comparison: input.comparison ?? "merge-base",
+      includeUntracked: input.includeUntracked ?? false,
+      requestHash: input.requestHash,
+      idempotencyKeyHash: input.idempotencyKeyHash,
+    });
+    if (created) {
+      this.enqueue(record, input.canonicalPath, input.scanConfig);
+    }
+    const existing = await this.store.getRun(input.workspaceId, record.id);
+    if (
+      existing !== null &&
+      (existing.status === "completed" ||
+        existing.status === "failed" ||
+        existing.status === "cancelled")
+    ) {
+      return existing;
+    }
+    return new Promise<RunRecord>((resolve) => {
+      const list = this.completionWaiters.get(record.id) ?? [];
+      list.push(resolve);
+      this.completionWaiters.set(record.id, list);
+    });
+  }
+
+  private async notifyCompletion(record: RunRecord): Promise<void> {
+    const waiters = this.completionWaiters.get(record.id);
+    if (waiters === undefined || waiters.length === 0) return;
+    this.completionWaiters.delete(record.id);
+    let terminal: RunRecord = record;
+    try {
+      const fresh = await this.store.getRun(record.workspaceId, record.id);
+      if (fresh !== null) terminal = fresh;
+    } catch {
+      // Fall back to the in-flight record snapshot.
+    }
+    for (const resolve of waiters) resolve(terminal);
+  }
+
   /** Fire-and-forget enqueue; execution errors are captured on the run. */
-  enqueue(record: RunRecord, canonicalPath: string): void {
-    void this.execute(record, canonicalPath).catch((error: unknown) => {
+  enqueue(
+    record: RunRecord,
+    canonicalPath: string,
+    scanConfig?: ScanConfigInput,
+  ): void {
+    void this.execute(record, canonicalPath, scanConfig).catch((error: unknown) => {
       this.audit({
         event: "analysis.enqueue_error",
         runId: record.id,
@@ -117,6 +191,7 @@ export class AnalysisService {
   private async execute(
     record: RunRecord,
     canonicalPath: string,
+    scanConfig?: ScanConfigInput,
   ): Promise<void> {
     const release = await this.acquire();
     try {
@@ -150,6 +225,7 @@ export class AnalysisService {
         ...(fresh.includeUntracked
           ? { gitConfig: { includeUntracked: true } }
           : {}),
+        ...(scanConfig !== undefined ? { scanConfig } : {}),
         onStage,
       });
       const reports = buildAnalysisReports(result);
@@ -206,6 +282,7 @@ export class AnalysisService {
       });
     } finally {
       release();
+      await this.notifyCompletion(record);
     }
   }
 }

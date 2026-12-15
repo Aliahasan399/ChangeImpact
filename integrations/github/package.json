@@ -17,6 +17,7 @@
     "typecheck": "tsc -b --pretty false"
   },
   "dependencies": {
+    "@changeimpact/report": "workspace:*",
     "zod": "4.6.7"
   }
 }
