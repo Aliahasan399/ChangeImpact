@@ -50,6 +50,9 @@ importers:
       '@changeimpact/git-intel':
         specifier: workspace:*
         version: link:../../packages/git-intel
+      '@changeimpact/github':
+        specifier: workspace:*
+        version: link:../../integrations/github
       '@changeimpact/report':
         specifier: workspace:*
         version: link:../../packages/report
@@ -165,6 +168,15 @@ importers:
       typescript:
         specifier: 6.0.3
         version: 6.0.3
+
+  integrations/github:
+    dependencies:
+      '@changeimpact/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
 
   packages/ai:
     dependencies:

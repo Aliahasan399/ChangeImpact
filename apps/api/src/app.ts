@@ -45,6 +45,12 @@ import {
 } from "@changeimpact/ai";
 import { isChangeImpactError } from "@changeimpact/core";
 import {
+  classifyWebhookDelivery,
+  isValidDeliveryId,
+  verifyWebhookSignature,
+  WebhookPayloadError,
+} from "@changeimpact/github";
+import {
   parseChangeReport,
   parseImpactReport,
   renderImpactHtml,
@@ -59,6 +65,7 @@ import {
   resolveRepositoryIdentity,
 } from "@changeimpact/git-intel";
 import {
+  GitHubBindingSchema,
   ServerStoreError,
   canonicalKeyFor,
   displayNameForPath,
@@ -513,10 +520,14 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
       reply.status(204).send();
       return;
     }
-    // Unauthenticated flood guard per IP (health exempt).
+    // Unauthenticated flood guard per IP (health exempt). The GitHub
+    // webhook route is exempt (ADR-034 A4): it has its own per-IP bucket
+    // and HMAC authentication — GitHub egress IPs are shared.
+    const requestPath = request.url.split("?")[0] ?? request.url;
     if (
       bearerToken(request) === null &&
-      request.url.startsWith("/v1/")
+      request.url.startsWith("/v1/") &&
+      requestPath !== "/v1/github/webhook"
     ) {
       const retry = limiter.check(
         `ip:${request.ip}`,
@@ -527,6 +538,10 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
   });
 
   app.addHook("preValidation", async (request, reply) => {
+    // Webhook bodies are raw bytes until HMAC verification (ADR-034 A4);
+    // depth-walking a Buffer would also be meaningless work per request.
+    const requestPath = request.url.split("?")[0] ?? request.url;
+    if (requestPath === "/v1/github/webhook") return;
     if (
       request.body !== undefined &&
       bodyExceedsDepth(request.body, 20)
@@ -1976,6 +1991,206 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
       }
     },
   );
+
+  // --- P7-2 GitHub webhook inbox + bindings (ADR-034 R-H/R-I/R-J) ---
+  // The webhook route exists ONLY in explicit webhook deployment mode
+  // (secret configured at boot); binding management is admin-only.
+
+  const GitHubBindingRequestSchema = z.strictObject({
+    githubRepositoryId: z.number().int().positive(),
+    apiRepositoryId: z.string().uuid(),
+  });
+
+  if (config.github !== undefined) {
+    const webhookSecret = config.github.app.webhookSecret;
+    const webhookLimiter = new FixedWindowRateLimiter();
+
+    app.register(async (instance) => {
+      // Route-scoped raw parser: exact bytes for HMAC, verified before
+      // any JSON parsing (ADR-034 A4). Other routes keep the JSON parser.
+      instance.addContentTypeParser(
+        "application/json",
+        { parseAs: "buffer" },
+        (_request, body, done) => {
+          done(null, body);
+        },
+      );
+
+      instance.post("/v1/github/webhook", async (request, reply) => {
+        const retry = webhookLimiter.check(
+          `github-webhook:${request.ip}`,
+          300,
+        );
+        if (retry !== null) {
+          rateLimited(reply, retry);
+          return;
+        }
+        const rawBody = request.body as Buffer;
+        const signature = request.headers["x-hub-signature-256"];
+        if (
+          !verifyWebhookSignature(
+            rawBody,
+            typeof signature === "string" ? signature : null,
+            webhookSecret,
+          )
+        ) {
+          return sendProblem(
+            reply,
+            401,
+            "unauthorized",
+            "Unauthorized",
+            "Webhook signature verification failed.",
+          );
+        }
+        const deliveryId = request.headers["x-github-delivery"];
+        if (typeof deliveryId !== "string" || !isValidDeliveryId(deliveryId)) {
+          return validationFailed(reply, "GitHub delivery header is invalid.");
+        }
+        const eventHeader = request.headers["x-github-event"];
+        if (typeof eventHeader !== "string" || eventHeader.length === 0) {
+          return validationFailed(reply, "GitHub event header is invalid.");
+        }
+        if (eventHeader !== "pull_request") {
+          return reply.status(202).send({ ignored: true });
+        }
+        let payload: unknown;
+        try {
+          payload = JSON.parse(rawBody.toString("utf8")) as unknown;
+        } catch {
+          return validationFailed(reply, "Webhook payload is malformed.");
+        }
+        let classification;
+        try {
+          classification = classifyWebhookDelivery(eventHeader, payload);
+        } catch (error) {
+          if (error instanceof WebhookPayloadError) {
+            return validationFailed(reply, "Webhook payload is malformed.");
+          }
+          throw error;
+        }
+        if (classification.kind === "ignored") {
+          return reply.status(202).send({ ignored: true });
+        }
+        const event = classification.event;
+        const workspaceId = await store.workspaceId();
+        try {
+          const recorded = await store.recordGitHubDelivery({
+            deliveryId,
+            workspaceId,
+            installationId: event.installationId,
+            repositoryId: event.repositoryId,
+            pullNumber: event.pullNumber,
+            action: event.action,
+            draft: event.draft,
+            baseSha: event.baseSha,
+            headSha: event.headSha,
+            baseRepositoryId: event.baseRepositoryId,
+            headRepositoryId: event.headRepositoryId,
+          });
+          audit({
+            event: recorded.deduplicated
+              ? "github.delivery.deduplicated"
+              : "github.delivery.accepted",
+            deliveryId,
+            repositoryId: event.repositoryId,
+            pullNumber: event.pullNumber,
+          });
+          return reply.status(202).send({
+            accepted: true,
+            deduplicated: recorded.deduplicated,
+          });
+        } catch (error) {
+          if (
+            error instanceof ServerStoreError &&
+            error.code === "STORE_TOO_LARGE"
+          ) {
+            return sendProblem(
+              reply,
+              503,
+              "internal",
+              "Service Unavailable",
+              "GitHub delivery inbox is full.",
+            );
+          }
+          throw error;
+        }
+      });
+    });
+
+    app.post(
+      "/v1/github/bindings",
+      { preHandler: authGuard("admin") },
+      async (request, reply) => {
+        const parsed = GitHubBindingRequestSchema.safeParse(request.body);
+        if (!parsed.success) {
+          return validationFailed(reply, "GitHub binding is invalid.");
+        }
+        const principal = request.principal;
+        if (principal === undefined) return unauthorized(reply);
+        const repositories = await store.listRepositories(
+          principal.workspaceId,
+        );
+        if (
+          !repositories.some((r) => r.id === parsed.data.apiRepositoryId)
+        ) {
+          return sendProblem(reply, 404, "not_found", "Not Found", "Repository not found.");
+        }
+        const binding = await store.putGitHubBinding({
+          workspaceId: principal.workspaceId,
+          githubRepositoryId: parsed.data.githubRepositoryId,
+          apiRepositoryId: parsed.data.apiRepositoryId,
+        });
+        audit({
+          event: "github.binding.created",
+          tokenId: principal.tokenId,
+          githubRepositoryId: binding.githubRepositoryId,
+        });
+        return reply.status(201).send(GitHubBindingSchema.parse(binding));
+      },
+    );
+
+    app.get(
+      "/v1/github/bindings",
+      { preHandler: authGuard("admin") },
+      async (request, reply) => {
+        const principal = request.principal;
+        if (principal === undefined) return unauthorized(reply);
+        const bindings = await store.listGitHubBindings(
+          principal.workspaceId,
+        );
+        return reply.send({
+          bindings: bindings.map((b) => GitHubBindingSchema.parse(b)),
+        });
+      },
+    );
+
+    app.delete(
+      "/v1/github/bindings/:githubRepositoryId",
+      { preHandler: authGuard("admin") },
+      async (request, reply) => {
+        const principal = request.principal;
+        if (principal === undefined) return unauthorized(reply);
+        const raw = (request.params as { githubRepositoryId?: string })
+          .githubRepositoryId;
+        if (raw === undefined || !/^\d+$/u.test(raw)) {
+          return sendProblem(reply, 404, "not_found", "Not Found", "Binding not found.");
+        }
+        const deleted = await store.deleteGitHubBinding(
+          principal.workspaceId,
+          Number(raw),
+        );
+        if (!deleted) {
+          return sendProblem(reply, 404, "not_found", "Not Found", "Binding not found.");
+        }
+        audit({
+          event: "github.binding.deleted",
+          tokenId: principal.tokenId,
+          githubRepositoryId: Number(raw),
+        });
+        return reply.status(204).send();
+      },
+    );
+  }
 
   return app;
 }

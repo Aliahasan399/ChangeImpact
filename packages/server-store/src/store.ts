@@ -499,6 +499,91 @@ const RunsIndexSchema = z.strictObject({
   entries: z.array(RunIndexEntrySchema).max(10_000),
 });
 
+// --- GitHub webhook inbox + bindings (ADR-034 R-H/R-I/R-K) ---
+
+export const GITHUB_DELIVERY_STATES = [
+  "queued",
+  "processing",
+  "waiting-for-mirror",
+  "held",
+  "completed",
+  "failed",
+  "superseded",
+] as const;
+export type GitHubDeliveryState = (typeof GITHUB_DELIVERY_STATES)[number];
+
+const GITHUB_DELIVERY_TRANSITIONS: Readonly<
+  Record<GitHubDeliveryState, readonly GitHubDeliveryState[]>
+> = {
+  queued: ["processing", "waiting-for-mirror", "held", "failed"],
+  processing: ["completed", "failed", "waiting-for-mirror", "superseded", "queued"],
+  "waiting-for-mirror": ["queued", "failed"],
+  held: ["queued", "failed"],
+  completed: [],
+  failed: ["queued"],
+  superseded: [],
+};
+
+const HEX40 = /^[0-9a-f]{40}$/iu;
+
+export const GitHubDeliveryRecordSchema = z.strictObject({
+  deliveryId: z.string().uuid(),
+  workspaceId: z.string().min(1),
+  installationId: z.number().int().positive().nullable(),
+  repositoryId: z.number().int().positive(),
+  pullNumber: z.number().int().positive(),
+  action: z.string().min(1).max(64),
+  draft: z.boolean(),
+  baseSha: z.string().regex(HEX40),
+  headSha: z.string().regex(HEX40),
+  baseRepositoryId: z.number().int().positive(),
+  headRepositoryId: z.number().int().positive().nullable(),
+  state: z.enum(GITHUB_DELIVERY_STATES),
+  attempts: z.number().int().nonnegative(),
+  lastErrorCode: z.string().min(1).max(128).nullable(),
+  runId: z.string().uuid().nullable(),
+  semanticKey: z.string().regex(/^[a-f0-9]{64}$/u).nullable(),
+  effectiveConfig: z.record(z.string(), z.unknown()).nullable(),
+  receivedAt: z.string().min(1),
+  updatedAt: z.string().min(1),
+});
+export type GitHubDeliveryRecord = z.infer<typeof GitHubDeliveryRecordSchema>;
+
+export interface NewGitHubDelivery {
+  deliveryId: string;
+  workspaceId: string;
+  installationId: number | null;
+  repositoryId: number;
+  pullNumber: number;
+  action: string;
+  draft: boolean;
+  baseSha: string;
+  headSha: string;
+  baseRepositoryId: number;
+  headRepositoryId: number | null;
+}
+
+const GitHubDeliveriesFileSchema = z.strictObject({
+  version: z.literal(1),
+  records: z.array(GitHubDeliveryRecordSchema).max(10_000),
+});
+
+export const GitHubBindingSchema = z.strictObject({
+  githubRepositoryId: z.number().int().positive(),
+  apiRepositoryId: z.string().uuid(),
+  workspaceId: z.string().min(1),
+  createdAt: z.string().min(1),
+});
+export type GitHubBinding = z.infer<typeof GitHubBindingSchema>;
+
+const GitHubBindingsFileSchema = z.strictObject({
+  version: z.literal(1),
+  bindings: z.array(GitHubBindingSchema).max(10_000),
+});
+
+const MAX_GITHUB_DELIVERIES = 10_000;
+const GITHUB_DELIVERY_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+
 const RUN_TRANSITIONS: Readonly<Record<RunStatus, readonly RunStatus[]>> = {
   queued: ["running", "cancelled", "failed"],
   running: ["completed", "failed"],
@@ -567,6 +652,12 @@ export class FileServerStore {
   private reportPath(runId: string, kind: "impact" | "change"): string {
     return path.join(this.dir, "reports", runId, `${kind}.json`);
   }
+  private githubDeliveriesPath(): string {
+    return path.join(this.dir, "github-deliveries.json");
+  }
+  private githubBindingsPath(): string {
+    return path.join(this.dir, "github-bindings.json");
+  }
 
   /** Idempotent init: wx-create files; a racing loser reads the winner. */
   async init(): Promise<{ workspaceId: string }> {
@@ -590,6 +681,16 @@ export class FileServerStore {
       { version: 1, entries: [] },
       RunsIndexSchema,
     );
+    await this.createIfMissing(
+      this.githubDeliveriesPath(),
+      { version: 1, records: [] },
+      GitHubDeliveriesFileSchema,
+    );
+    await this.createIfMissing(
+      this.githubBindingsPath(),
+      { version: 1, bindings: [] },
+      GitHubBindingsFileSchema,
+    );
     // Validate existing files fail-closed at boot (incl. cursor key).
     await readJsonCapped(this.tokensPath(), TokenFileSchema);
     await readJsonCapped(this.repositoriesPath(), RepositoriesFileSchema);
@@ -607,6 +708,8 @@ export class FileServerStore {
     await readJsonCapped(this.tokensPath(), TokenFileSchema);
     await readJsonCapped(this.repositoriesPath(), RepositoriesFileSchema);
     await readJsonCapped(this.runsIndexPath(), RunsIndexSchema);
+    await readJsonCapped(this.githubDeliveriesPath(), GitHubDeliveriesFileSchema);
+    await readJsonCapped(this.githubBindingsPath(), GitHubBindingsFileSchema);
     const keyText = await fs.readFile(this.cursorKeyPath(), "utf8").catch(() => {
       throw corruptError();
     });
@@ -1146,6 +1249,278 @@ export class FileServerStore {
       throw corruptError();
     }
     return text;
+  }
+
+  // --- GitHub webhook inbox + bindings (ADR-034 R-H/R-I/R-K) ---
+
+  private async loadGitHubDeliveries(): Promise<GitHubDeliveryRecord[]> {
+    const parsed = await readJsonCapped(
+      this.githubDeliveriesPath(),
+      GitHubDeliveriesFileSchema,
+    );
+    return parsed.records;
+  }
+
+  private async loadGitHubBindings(): Promise<GitHubBinding[]> {
+    const parsed = await readJsonCapped(
+      this.githubBindingsPath(),
+      GitHubBindingsFileSchema,
+    );
+    return parsed.bindings;
+  }
+
+  /**
+   * Durable delivery acceptance: the deliveryId claim is atomic under the
+   * store lock, so concurrent duplicates cannot double-enqueue.
+   */
+  async recordGitHubDelivery(
+    input: NewGitHubDelivery,
+  ): Promise<{ record: GitHubDeliveryRecord; deduplicated: boolean }> {
+    if (!this.initialized) await this.init();
+    return withStoreLock(this.dir, async () => {
+      const records = await this.loadGitHubDeliveries();
+      const existing = records.find((r) => r.deliveryId === input.deliveryId);
+      if (existing !== undefined) {
+        return { record: existing, deduplicated: true };
+      }
+      if (records.length >= MAX_GITHUB_DELIVERIES) {
+        throw new ServerStoreError(
+          "STORE_TOO_LARGE",
+          "GitHub delivery inbox is full.",
+        );
+      }
+      const now = new Date().toISOString();
+      const record: GitHubDeliveryRecord = {
+        deliveryId: input.deliveryId,
+        workspaceId: input.workspaceId,
+        installationId: input.installationId,
+        repositoryId: input.repositoryId,
+        pullNumber: input.pullNumber,
+        action: input.action,
+        draft: input.draft,
+        baseSha: input.baseSha,
+        headSha: input.headSha,
+        baseRepositoryId: input.baseRepositoryId,
+        headRepositoryId: input.headRepositoryId,
+        state: input.draft ? "held" : "queued",
+        attempts: 0,
+        lastErrorCode: null,
+        runId: null,
+        semanticKey: null,
+        effectiveConfig: null,
+        receivedAt: now,
+        updatedAt: now,
+      };
+      await writeJsonAtomic(this.githubDeliveriesPath(), {
+        version: 1,
+        records: [...records, record],
+      });
+      return { record, deduplicated: false };
+    });
+  }
+
+  async getGitHubDelivery(
+    deliveryId: string,
+  ): Promise<GitHubDeliveryRecord | null> {
+    if (!this.initialized) await this.init();
+    const records = await this.loadGitHubDeliveries();
+    return records.find((r) => r.deliveryId === deliveryId) ?? null;
+  }
+
+  async listGitHubDeliveries(
+    states?: readonly GitHubDeliveryState[],
+    limit = 100,
+  ): Promise<GitHubDeliveryRecord[]> {
+    if (!this.initialized) await this.init();
+    const records = await this.loadGitHubDeliveries();
+    return records
+      .filter((r) => states === undefined || states.includes(r.state))
+      .sort((a, b) => (a.receivedAt < b.receivedAt ? -1 : a.receivedAt > b.receivedAt ? 1 : 0))
+      .slice(0, Math.max(1, Math.min(limit, 1000)));
+  }
+
+  async updateGitHubDelivery(
+    deliveryId: string,
+    patch: {
+      state?: GitHubDeliveryState | undefined;
+      attempts?: number | undefined;
+      lastErrorCode?: string | null | undefined;
+      runId?: string | null | undefined;
+      semanticKey?: string | null | undefined;
+      effectiveConfig?: Record<string, unknown> | null | undefined;
+      headSha?: string | undefined;
+      baseSha?: string | undefined;
+      draft?: boolean | undefined;
+    },
+  ): Promise<GitHubDeliveryRecord | null> {
+    if (!this.initialized) await this.init();
+    return withStoreLock(this.dir, async () => {
+      const records = await this.loadGitHubDeliveries();
+      const index = records.findIndex((r) => r.deliveryId === deliveryId);
+      if (index < 0) return null;
+      const current = records[index] as GitHubDeliveryRecord;
+      if (
+        patch.state !== undefined &&
+        patch.state !== current.state &&
+        !GITHUB_DELIVERY_TRANSITIONS[current.state].includes(patch.state)
+      ) {
+        throw new ServerStoreError(
+          "STORE_CONFLICT",
+          "GitHub delivery state transition is not allowed.",
+        );
+      }
+      const next: GitHubDeliveryRecord = {
+        ...current,
+        ...(patch.state !== undefined ? { state: patch.state } : {}),
+        ...(patch.attempts !== undefined ? { attempts: patch.attempts } : {}),
+        ...(patch.lastErrorCode !== undefined
+          ? { lastErrorCode: patch.lastErrorCode }
+          : {}),
+        ...(patch.runId !== undefined ? { runId: patch.runId } : {}),
+        ...(patch.semanticKey !== undefined
+          ? { semanticKey: patch.semanticKey }
+          : {}),
+        ...(patch.effectiveConfig !== undefined
+          ? { effectiveConfig: patch.effectiveConfig }
+          : {}),
+        ...(patch.headSha !== undefined ? { headSha: patch.headSha } : {}),
+        ...(patch.baseSha !== undefined ? { baseSha: patch.baseSha } : {}),
+        ...(patch.draft !== undefined ? { draft: patch.draft } : {}),
+        updatedAt: new Date().toISOString(),
+      };
+      const nextRecords = [...records];
+      nextRecords[index] = next;
+      await writeJsonAtomic(this.githubDeliveriesPath(), {
+        version: 1,
+        records: nextRecords,
+      });
+      return next;
+    });
+  }
+
+  /**
+   * Startup recovery (ADR-034 A7): processing → queued (attempts+1,
+   * never terminal for mere interruption); completed/failed records
+   * older than the retention window are pruned.
+   */
+  async recoverGitHubDeliveries(): Promise<{ recovered: number; pruned: number }> {
+    if (!this.initialized) await this.init();
+    return withStoreLock(this.dir, async () => {
+      const records = await this.loadGitHubDeliveries();
+      const now = Date.now();
+      const nowIso = new Date(now).toISOString();
+      let recovered = 0;
+      let pruned = 0;
+      const kept: GitHubDeliveryRecord[] = [];
+      for (const record of records) {
+        const updatedMs = Date.parse(record.updatedAt);
+        if (
+          (record.state === "completed" || record.state === "failed") &&
+          Number.isFinite(updatedMs) &&
+          now - updatedMs > GITHUB_DELIVERY_RETENTION_MS
+        ) {
+          pruned += 1;
+          continue;
+        }
+        if (record.state === "processing") {
+          recovered += 1;
+          kept.push({
+            ...record,
+            state: "queued",
+            attempts: record.attempts + 1,
+            updatedAt: nowIso,
+          });
+          continue;
+        }
+        kept.push(record);
+      }
+      if (recovered > 0 || pruned > 0) {
+        await writeJsonAtomic(this.githubDeliveriesPath(), {
+          version: 1,
+          records: kept,
+        });
+      }
+      return { recovered, pruned };
+    });
+  }
+
+  async putGitHubBinding(input: {
+    workspaceId: string;
+    githubRepositoryId: number;
+    apiRepositoryId: string;
+  }): Promise<GitHubBinding> {
+    if (!this.initialized) await this.init();
+    return withStoreLock(this.dir, async () => {
+      const bindings = await this.loadGitHubBindings();
+      const rest = bindings.filter(
+        (b) =>
+          !(
+            b.workspaceId === input.workspaceId &&
+            b.githubRepositoryId === input.githubRepositoryId
+          ),
+      );
+      if (rest.length >= MAX_GITHUB_DELIVERIES) {
+        throw new ServerStoreError(
+          "STORE_TOO_LARGE",
+          "GitHub binding directory is full.",
+        );
+      }
+      const binding: GitHubBinding = {
+        githubRepositoryId: input.githubRepositoryId,
+        apiRepositoryId: input.apiRepositoryId,
+        workspaceId: input.workspaceId,
+        createdAt: new Date().toISOString(),
+      };
+      await writeJsonAtomic(this.githubBindingsPath(), {
+        version: 1,
+        bindings: [...rest, binding],
+      });
+      return binding;
+    });
+  }
+
+  async listGitHubBindings(workspaceId: string): Promise<GitHubBinding[]> {
+    if (!this.initialized) await this.init();
+    const bindings = await this.loadGitHubBindings();
+    return bindings.filter((b) => b.workspaceId === workspaceId);
+  }
+
+  async getGitHubBinding(
+    workspaceId: string,
+    githubRepositoryId: number,
+  ): Promise<GitHubBinding | null> {
+    if (!this.initialized) await this.init();
+    const bindings = await this.loadGitHubBindings();
+    return (
+      bindings.find(
+        (b) =>
+          b.workspaceId === workspaceId &&
+          b.githubRepositoryId === githubRepositoryId,
+      ) ?? null
+    );
+  }
+
+  async deleteGitHubBinding(
+    workspaceId: string,
+    githubRepositoryId: number,
+  ): Promise<boolean> {
+    if (!this.initialized) await this.init();
+    return withStoreLock(this.dir, async () => {
+      const bindings = await this.loadGitHubBindings();
+      const rest = bindings.filter(
+        (b) =>
+          !(
+            b.workspaceId === workspaceId &&
+            b.githubRepositoryId === githubRepositoryId
+          ),
+      );
+      if (rest.length === bindings.length) return false;
+      await writeJsonAtomic(this.githubBindingsPath(), {
+        version: 1,
+        bindings: rest,
+      });
+      return true;
+    });
   }
 
   /**

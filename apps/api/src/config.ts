@@ -7,6 +7,11 @@ import {
   type ConsentIdentity,
   type ResolvedProviderSettings,
 } from "@changeimpact/ai";
+import {
+  GitHubIntegrationError,
+  resolveGitHubDeploymentConfig,
+  type GitHubDeploymentConfig,
+} from "@changeimpact/github";
 import { resolveServerDataDir } from "@changeimpact/server-store";
 
 export class ApiConfigError extends Error {
@@ -43,6 +48,12 @@ export interface ApiConfig {
   maxConcurrentAnalyses: number;
   corsOrigins: readonly string[];
   ai: ApiAiConfig;
+  /**
+   * GitHub webhook deployment (ADR-034 R-I): present only when
+   * CHANGEIMPACT_GITHUB_WEBHOOK_SECRET is set (explicit opt-in).
+   * The webhook route is not registered otherwise.
+   */
+  github: GitHubDeploymentConfig | undefined;
   /** Fixed-window rate limits per minute (ADR-033 R-L). */
   rateLimits: {
     unauthenticatedPerMinute: number;
@@ -155,6 +166,15 @@ export function loadApiConfig(
     }
   }
   const ai = resolveServerAi(env, dataDir);
+  let github: GitHubDeploymentConfig | undefined;
+  try {
+    github = resolveGitHubDeploymentConfig(env);
+  } catch (error) {
+    if (error instanceof GitHubIntegrationError) {
+      throw new ApiConfigError(error.message);
+    }
+    throw error;
+  }
   return {
     dataDir,
     host: env["CHANGEIMPACT_SERVER_HOST"] ?? "127.0.0.1",
@@ -162,6 +182,7 @@ export function loadApiConfig(
     maxConcurrentAnalyses,
     corsOrigins: parseOrigins(env["CHANGEIMPACT_CORS_ORIGINS"]),
     ai,
+    github,
     rateLimits: {
       unauthenticatedPerMinute: 60,
       perTokenPerMinute: 300,

@@ -1,0 +1,197 @@
+import { GitHubIntegrationError } from "./errors.js";
+
+/**
+ * Bounded GitHub REST client (ADR-034 R-G): fixed API host + pinned API
+ * version, timeouts, response caps, rate-limit awareness, and retries
+ * only for operations the caller marks idempotent.
+ */
+export const GITHUB_API_BASE = "https://api.github.com";
+export const GITHUB_API_VERSION = "2022-11-28";
+
+export interface GitHubRateLimit {
+  limit: number | null;
+  remaining: number | null;
+  resetEpochSeconds: number | null;
+}
+
+export interface GitHubClientOptions {
+  tokenProvider: () => Promise<string>;
+  fetchFn?: typeof fetch;
+  sleepFn?: (ms: number) => Promise<void>;
+  timeoutMs?: number;
+  maxResponseBytes?: number;
+}
+
+export interface GitHubRequestOptions {
+  body?: unknown;
+  /** Retry only when the caller established the operation is idempotent. */
+  idempotent?: boolean;
+  maxRetries?: number;
+}
+
+const DEFAULT_TIMEOUT_MS = 15_000;
+const DEFAULT_MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
+const MAX_RETRY_WAIT_MS = 30_000;
+
+function parseRetryAfterMs(headers: Headers, nowMs: number): number | null {
+  const retryAfter = headers.get("retry-after");
+  if (retryAfter !== null && /^\d+$/u.test(retryAfter.trim())) {
+    return Number(retryAfter.trim()) * 1000;
+  }
+  const reset = headers.get("x-ratelimit-reset");
+  if (reset !== null && /^\d+$/u.test(reset.trim())) {
+    return Math.max(0, Number(reset.trim()) * 1000 - nowMs);
+  }
+  return null;
+}
+
+export function readRateLimit(headers: Headers): GitHubRateLimit {
+  const intOrNull = (value: string | null): number | null =>
+    value !== null && /^\d+$/u.test(value.trim()) ? Number(value.trim()) : null;
+  return {
+    limit: intOrNull(headers.get("x-ratelimit-limit")),
+    remaining: intOrNull(headers.get("x-ratelimit-remaining")),
+    resetEpochSeconds: intOrNull(headers.get("x-ratelimit-reset")),
+  };
+}
+
+async function readCapped(response: Response, maxBytes: number): Promise<string> {
+  const reader = response.body?.getReader();
+  if (reader === undefined || reader === null) {
+    const text = await response.text();
+    if (Buffer.byteLength(text, "utf8") > maxBytes) {
+      throw new GitHubIntegrationError(
+        "github_api_error",
+        "GitHub API response exceeded the size limit.",
+      );
+    }
+    return text;
+  }
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => undefined);
+      throw new GitHubIntegrationError(
+        "github_api_error",
+        "GitHub API response exceeded the size limit.",
+      );
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+export class GitHubRestClient {
+  readonly #tokenProvider: () => Promise<string>;
+  readonly #fetchFn: typeof fetch;
+  readonly #sleepFn: (ms: number) => Promise<void>;
+  readonly #timeoutMs: number;
+  readonly #maxResponseBytes: number;
+  rateLimit: GitHubRateLimit | null = null;
+
+  constructor(options: GitHubClientOptions) {
+    this.#tokenProvider = options.tokenProvider;
+    this.#fetchFn = options.fetchFn ?? fetch;
+    this.#sleepFn =
+      options.sleepFn ??
+      ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+    this.#timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    this.#maxResponseBytes = options.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES;
+  }
+
+  async request<T = unknown>(
+    method: string,
+    path: string,
+    options: GitHubRequestOptions = {},
+  ): Promise<T> {
+    if (!path.startsWith("/") || path.includes("://")) {
+      throw new GitHubIntegrationError(
+        "github_config_invalid",
+        "GitHub API path is invalid.",
+      );
+    }
+    const maxRetries = options.idempotent === true ? (options.maxRetries ?? 2) : 0;
+    let attempt = 0;
+    for (;;) {
+      attempt += 1;
+      const token = await this.#tokenProvider();
+      let response: Response;
+      try {
+        response = await this.#fetchFn(`${GITHUB_API_BASE}${path}`, {
+          method,
+          headers: {
+            authorization: `Bearer ${token}`,
+            accept: "application/vnd.github+json",
+            "x-github-api-version": GITHUB_API_VERSION,
+            "user-agent": "changeimpact-github",
+            ...(options.body !== undefined
+              ? { "content-type": "application/json" }
+              : {}),
+          },
+          ...(options.body !== undefined
+            ? { body: JSON.stringify(options.body) }
+            : {}),
+          signal: AbortSignal.timeout(this.#timeoutMs),
+        });
+      } catch (error) {
+        const timedOut =
+          error instanceof Error &&
+          (error.name === "TimeoutError" || error.name === "AbortError");
+        if (attempt <= maxRetries) {
+          await this.#sleepFn(250 * attempt);
+          continue;
+        }
+        throw new GitHubIntegrationError(
+          timedOut ? "github_timeout" : "github_network",
+          timedOut
+            ? "GitHub API request timed out."
+            : "GitHub API request failed.",
+        );
+      }
+      this.rateLimit = readRateLimit(response.headers);
+      const retryAfterMs = parseRetryAfterMs(response.headers, Date.now());
+      const rateLimited =
+        response.status === 429 ||
+        (response.status === 403 &&
+          (retryAfterMs !== null || this.rateLimit.remaining === 0));
+      if (rateLimited) {
+        if (attempt <= maxRetries) {
+          const wait = Math.min(retryAfterMs ?? 1000, MAX_RETRY_WAIT_MS);
+          await this.#sleepFn(wait);
+          continue;
+        }
+        throw new GitHubIntegrationError(
+          "github_rate_limited",
+          "GitHub API rate limit reached.",
+          { status: response.status, retryAfterMs },
+        );
+      }
+      if (!response.ok) {
+        throw new GitHubIntegrationError(
+          response.status === 404
+            ? "github_not_found"
+            : response.status === 401 || response.status === 403
+              ? "github_forbidden"
+              : "github_api_error",
+          "GitHub API request failed.",
+          { status: response.status, retryAfterMs },
+        );
+      }
+      const text = await readCapped(response, this.#maxResponseBytes);
+      if (text.length === 0) return undefined as T;
+      try {
+        return JSON.parse(text) as T;
+      } catch {
+        throw new GitHubIntegrationError(
+          "github_api_error",
+          "GitHub API returned an invalid response.",
+          { status: response.status },
+        );
+      }
+    }
+  }
+}

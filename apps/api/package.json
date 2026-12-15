@@ -19,6 +19,7 @@
   },
   "dependencies": {
     "@changeimpact/ai": "workspace:*",
+    "@changeimpact/github": "workspace:*",
     "@changeimpact/core": "workspace:*",
     "@changeimpact/engine": "workspace:*",
     "@changeimpact/git-intel": "workspace:*",
