@@ -5,6 +5,15 @@ import { GitHubIntegrationError } from "./errors.js";
  * version, timeouts, response caps, rate-limit awareness, and retries
  * only for operations the caller marks idempotent.
  */
+export interface CheckAnnotationInput {
+  path: string;
+  start_line: number;
+  end_line: number;
+  annotation_level: "failure" | "warning" | "notice";
+  title: string;
+  message: string;
+}
+
 export const GITHUB_API_BASE = "https://api.github.com";
 export const GITHUB_API_VERSION = "2022-11-28";
 
@@ -313,6 +322,7 @@ export class GitHubRestClient {
       conclusion?: "success" | "failure" | "neutral" | "cancelled" | undefined;
       outputTitle?: string | undefined;
       outputSummary?: string | undefined;
+      annotations?: CheckAnnotationInput[] | undefined;
     },
   ): Promise<{ id: number }> {
     const data = await this.request<unknown>(
@@ -332,6 +342,9 @@ export class GitHubRestClient {
                 output: {
                   title: input.outputTitle,
                   summary: input.outputSummary ?? "",
+                  ...(input.annotations !== undefined
+                    ? { annotations: input.annotations }
+                    : {}),
                 },
               }
             : {}),
@@ -348,6 +361,91 @@ export class GitHubRestClient {
     return { id };
   }
 
+  async listIssueComments(
+    repositoryId: number,
+    pullNumber: number,
+  ): Promise<Array<{ id: number; body: string }>> {
+    const out: Array<{ id: number; body: string }> = [];
+    for (let page = 1; page <= 3; page += 1) {
+      const data = await this.request<unknown>(
+        "GET",
+        `/repositories/${repositoryId}/issues/${pullNumber}/comments?per_page=100&page=${page}`,
+        { idempotent: true },
+      );
+      if (!Array.isArray(data)) {
+        throw new GitHubIntegrationError(
+          "github_api_error",
+          "GitHub API returned an invalid comments response.",
+        );
+      }
+      for (const comment of data as Array<Record<string, unknown>>) {
+        if (typeof comment["id"] === "number" && typeof comment["body"] === "string") {
+          out.push({ id: comment["id"], body: comment["body"] });
+        }
+      }
+      if (data.length < 100) break;
+    }
+    return out;
+  }
+
+  async getIssueComment(
+    repositoryId: number,
+    commentId: number,
+  ): Promise<{ id: number; body: string } | null> {
+    try {
+      const data = await this.request<unknown>(
+        "GET",
+        `/repositories/${repositoryId}/issues/comments/${commentId}`,
+        { idempotent: true },
+      );
+      const record = data as { id?: unknown; body?: unknown } | null;
+      if (typeof record?.id !== "number" || typeof record.body !== "string") {
+        throw new GitHubIntegrationError(
+          "github_api_error",
+          "GitHub API returned an invalid comment response.",
+        );
+      }
+      return { id: record.id, body: record.body };
+    } catch (error) {
+      if (error instanceof GitHubIntegrationError && error.code === "github_not_found") {
+        return null;
+      }
+      throw error;
+    }
+  }
+
+  async createIssueComment(
+    repositoryId: number,
+    pullNumber: number,
+    body: string,
+  ): Promise<{ id: number }> {
+    const data = await this.request<unknown>(
+      "POST",
+      `/repositories/${repositoryId}/issues/${pullNumber}/comments`,
+      { body: { body } },
+    );
+    const id = (data as { id?: unknown } | null)?.id;
+    if (typeof id !== "number") {
+      throw new GitHubIntegrationError(
+        "github_api_error",
+        "GitHub API returned an invalid comment response.",
+      );
+    }
+    return { id };
+  }
+
+  async updateIssueComment(
+    repositoryId: number,
+    commentId: number,
+    body: string,
+  ): Promise<void> {
+    await this.request(
+      "PATCH",
+      `/repositories/${repositoryId}/issues/comments/${commentId}`,
+      { idempotent: true, body: { body } },
+    );
+  }
+
   async updateCheckRun(
     repositoryId: number,
     checkId: number,
@@ -356,7 +454,7 @@ export class GitHubRestClient {
       conclusion?: "success" | "failure" | "neutral" | "cancelled" | undefined;
       outputTitle?: string | undefined;
       outputSummary?: string | undefined;
-      annotations?: Array<Record<string, unknown>> | undefined;
+      annotations?: CheckAnnotationInput[] | undefined;
     },
   ): Promise<void> {
     await this.request(

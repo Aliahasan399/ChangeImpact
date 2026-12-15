@@ -1,0 +1,271 @@
+import type {
+  ChangeReport,
+  ImpactReportV11,
+} from "@changeimpact/report";
+
+/**
+ * PR comment rendering + annotation mapping (ADR-034 R-M).
+ * Repository-controlled strings are untrusted: everything interpolated
+ * is single-lined and escaped so filenames cannot break fences,
+ * inject headings/HTML, or impersonate ChangeImpact sections.
+ */
+
+export const MAX_COMMENT_CHARS = 65_000;
+export const MAX_ANNOTATIONS_PER_REQUEST = 50;
+
+export function prCommentMarker(
+  githubRepositoryId: number,
+  pullNumber: number,
+): string {
+  return `<!-- changeimpact:pr:${githubRepositoryId}:${pullNumber} -->`;
+}
+
+export function escapeCommentText(value: string): string {
+  const singleLine = value
+    .replace(/[\p{Cc}\p{Cf}]/gu, " ")
+    .replace(/\s+/gu, " ")
+    .trim();
+  const escaped = singleLine
+    .replace(/`/gu, "'")
+    .replace(/</gu, "&lt;")
+    .replace(/>/gu, "&gt;")
+    .replace(/\|/gu, "\\|");
+  return escaped.startsWith("#") ? `\\${escaped}` : escaped;
+}
+
+export interface RenderPrCommentInput {
+  impact: ImpactReportV11;
+  change: ChangeReport;
+  conclusion: "success" | "failure" | "neutral";
+  reason: string | null;
+  failOn: string;
+  githubRepositoryId: number;
+  pullNumber: number;
+  maxFindings: number;
+  publicBaseUrl?: string | undefined;
+  runId?: string | undefined;
+  unannotatedCount?: number | undefined;
+}
+
+function bandCounts(report: ImpactReportV11): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const assessment of report.riskAssessments) {
+    counts.set(assessment.band, (counts.get(assessment.band) ?? 0) + 1);
+  }
+  return counts;
+}
+
+export function renderPrComment(input: RenderPrCommentInput): string {
+  const { impact, change } = input;
+  const marker = prCommentMarker(input.githubRepositoryId, input.pullNumber);
+  const assessments = new Map(
+    impact.riskAssessments.map((a) => [a.findingId, a] as const),
+  );
+  const firstRecommendation = new Map<string, string>();
+  for (const rec of impact.recommendations) {
+    if (!firstRecommendation.has(rec.findingId)) {
+      firstRecommendation.set(rec.findingId, rec.testPath);
+    }
+  }
+  const symbolChangeCount =
+    (change as { symbolChanges?: unknown[] }).symbolChanges?.length ?? 0;
+
+  let maxFindings = Math.max(0, Math.min(input.maxFindings, 50));
+  for (;;) {
+    const lines: string[] = [
+      marker,
+      `## ChangeImpact analysis — ${input.conclusion}`,
+      "",
+      `Base \`${impact.scan.baseOid?.slice(0, 12) ?? "(none)"}\` → Head \`${impact.scan.headOid?.slice(0, 12) ?? "(none)"}\` (${impact.scan.comparison})`,
+      `Changed files: ${change.files.length} · Symbol changes: ${symbolChangeCount} · Findings: ${impact.findings.length} · Evidence: ${impact.evidence.length}`,
+    ];
+    const bands = [...bandCounts(impact).entries()]
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([band, count]) => `${band}=${count}`)
+      .join(" ");
+    lines.push(`Risk assessments: ${impact.riskAssessments.length}${bands.length > 0 ? ` (${bands})` : ""} · Model ${impact.scan.riskModelVersion}`);
+    lines.push(
+      `Coverage: ${impact.coverage.status} · Recommended tests: ${impact.recommendations.length} · Test gaps: ${impact.testGaps.length}`,
+    );
+    if (impact.scan.partial) {
+      lines.push("⚠️ Partial analysis: some results were truncated or unavailable (see gaps).");
+    }
+    lines.push("", "**Top findings**");
+    const shown = impact.findings.slice(0, maxFindings);
+    if (shown.length === 0) {
+      lines.push("- No findings in the bounded top list.");
+    }
+    for (const finding of shown) {
+      const assessment = assessments.get(finding.id);
+      const risk =
+        assessment !== undefined
+          ? `risk ${assessment.band} (${assessment.score})`
+          : "risk unassessed";
+      lines.push(
+        `- \`${escapeCommentText(finding.targetPath)}\` (${escapeCommentText(finding.classification)}, depth ${finding.depth}, ${escapeCommentText(finding.certainty)} ${Math.round(finding.confidence * 100)}%) — ${risk}`,
+      );
+      const testPath = firstRecommendation.get(finding.id);
+      if (testPath !== undefined) {
+        lines.push(`  Test: \`${escapeCommentText(testPath)}\``);
+      }
+    }
+    if (impact.findings.length > shown.length) {
+      lines.push(`- … and ${impact.findings.length - shown.length} more findings not shown.`);
+    }
+    if (impact.testGaps.length > 0 && maxFindings > 0) {
+      lines.push("", "**Test gaps**");
+      for (const gap of impact.testGaps.slice(0, 5)) {
+        lines.push(
+          `- ${escapeCommentText(gap.coverageState)}: ${escapeCommentText(gap.reason)} (\`${escapeCommentText(gap.targetPath)}\`)`,
+        );
+      }
+      if (impact.testGaps.length > 5) {
+        lines.push(`- … and ${impact.testGaps.length - 5} more test gaps.`);
+      }
+    }
+    if (impact.gaps.length > 0) {
+      lines.push("", "**Analysis gaps**");
+      const byKey = new Map<string, number>();
+      for (const gap of impact.gaps) {
+        byKey.set(gap.code, (byKey.get(gap.code) ?? 0) + gap.count);
+      }
+      const top = [...byKey.entries()]
+        .sort(([ac, an], [bc, bn]) => bn - an || (ac < bc ? -1 : ac > bc ? 1 : 0))
+        .slice(0, 5);
+      for (const [code, count] of top) {
+        lines.push(`- ${escapeCommentText(code)} ×${count}`);
+      }
+    }
+    if ((input.unannotatedCount ?? 0) > 0) {
+      lines.push(
+        `Annotations: ${input.unannotatedCount} finding(s) have no proven diff-line location and are listed above only.`,
+      );
+    }
+    lines.push(
+      "",
+      `Gate: **${input.conclusion}** (--fail-on ${escapeCommentText(input.failOn)}${input.reason !== null ? `, ${escapeCommentText(input.reason)}` : ""})`,
+    );
+    if (input.publicBaseUrl !== undefined && input.runId !== undefined) {
+      lines.push(
+        `Report: [ChangeImpact dashboard](${input.publicBaseUrl}/runs/${input.runId})`,
+      );
+    }
+    const body = lines.join("\n");
+    if (body.length <= MAX_COMMENT_CHARS || maxFindings === 0) {
+      return body.length <= MAX_COMMENT_CHARS
+        ? body
+        : `${marker}\n## ChangeImpact analysis — ${input.conclusion}\n\nComment truncated to fit GitHub limits; see the Check Run summary.`;
+    }
+    maxFindings = Math.max(0, Math.floor(maxFindings / 2));
+  }
+}
+
+export interface CheckAnnotation {
+  path: string;
+  start_line: number;
+  end_line: number;
+  annotation_level: "failure" | "warning" | "notice";
+  title: string;
+  message: string;
+}
+
+export interface AnnotationMapping {
+  annotations: CheckAnnotation[];
+  unannotatedCount: number;
+}
+
+/**
+ * Evidence-backed annotations only: a finding annotates when its first
+ * evidence row has a span inside a changed-file diff hunk (new side).
+ * Everything else stays in the comment summary — never fabricated.
+ */
+export function buildAnnotations(
+  impact: ImpactReportV11,
+  change: ChangeReport,
+): AnnotationMapping {
+  const rangesByPath = new Map<string, Array<{ start: number; end: number }>>();
+  for (const file of change.files) {
+    const display = file.newPath?.display;
+    if (display === undefined) continue;
+    const ranges: Array<{ start: number; end: number }> = [];
+    for (const hunk of file.hunks) {
+      if (hunk.newLines > 0) {
+        ranges.push({
+          start: hunk.newStart,
+          end: hunk.newStart + hunk.newLines - 1,
+        });
+      }
+    }
+    if (ranges.length > 0) rangesByPath.set(display, ranges);
+  }
+  const evidenceById = new Map(impact.evidence.map((row) => [row.id, row] as const));
+  const assessments = new Map(
+    impact.riskAssessments.map((a) => [a.findingId, a] as const),
+  );
+  const firstRecommendation = new Map<string, string>();
+  for (const rec of impact.recommendations) {
+    if (!firstRecommendation.has(rec.findingId)) {
+      firstRecommendation.set(rec.findingId, rec.basis);
+    }
+  }
+  const sorted = [...impact.findings].sort((a, b) => {
+    const scoreA = assessments.get(a.id)?.score ?? -1;
+    const scoreB = assessments.get(b.id)?.score ?? -1;
+    if (scoreB !== scoreA) return scoreB - scoreA;
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+  });
+  const annotations: CheckAnnotation[] = [];
+  for (const finding of sorted) {
+    const firstEvidenceId = finding.evidenceRefs[0];
+    const evidence =
+      firstEvidenceId !== undefined ? evidenceById.get(firstEvidenceId) : undefined;
+    const spanStart = evidence?.spanStart;
+    const ranges =
+      evidence !== undefined ? rangesByPath.get(evidence.filePath) : undefined;
+    if (
+      evidence === undefined ||
+      spanStart === undefined ||
+      ranges === undefined
+    ) {
+      continue;
+    }
+    const range = ranges.find((r) => spanStart >= r.start && spanStart <= r.end);
+    if (range === undefined) continue;
+    const endLine = Math.min(evidence.spanEnd ?? spanStart, range.end);
+    const assessment = assessments.get(finding.id);
+    const band = assessment?.band ?? "low";
+    const level =
+      band === "critical" || band === "high"
+        ? ("failure" as const)
+        : band === "medium"
+          ? ("warning" as const)
+          : ("notice" as const);
+    const basis = firstRecommendation.get(finding.id);
+    const message = (
+      basis !== undefined
+        ? basis
+        : `${finding.classification} finding (${finding.certainty}) at depth ${finding.depth}`
+    )
+      .replace(/[\p{Cc}\p{Cf}]/gu, " ")
+      .slice(0, 500);
+    annotations.push({
+      path: evidence.filePath,
+      start_line: spanStart,
+      end_line: Math.max(spanStart, endLine),
+      annotation_level: level,
+      title: `ChangeImpact: ${band} risk${assessment !== undefined ? ` (${assessment.score})` : ""}`.slice(0, 100),
+      message,
+    });
+  }
+  return { annotations, unannotatedCount: impact.findings.length - annotations.length };
+}
+
+export function annotationBatches(
+  annotations: readonly CheckAnnotation[],
+): CheckAnnotation[][] {
+  const batches: CheckAnnotation[][] = [];
+  for (let i = 0; i < annotations.length; i += MAX_ANNOTATIONS_PER_REQUEST) {
+    batches.push(annotations.slice(i, i + MAX_ANNOTATIONS_PER_REQUEST));
+  }
+  return batches;
+}

@@ -520,7 +520,7 @@ const GITHUB_DELIVERY_TRANSITIONS: Readonly<
   processing: ["completed", "failed", "waiting-for-mirror", "superseded", "queued"],
   "waiting-for-mirror": ["queued", "failed", "completed"],
   held: ["queued", "failed"],
-  completed: [],
+  completed: ["superseded"],
   failed: ["queued"],
   superseded: [],
 };
@@ -560,6 +560,7 @@ export const GitHubDeliveryRecordSchema = z.strictObject({
   checkRunId: z.number().int().positive().nullable().optional(),
   commentId: z.number().int().positive().nullable().optional(),
   publishedAt: z.string().min(1).nullable().optional(),
+  publishAttempts: z.number().int().nonnegative().optional(),
   receivedAt: z.string().min(1),
   updatedAt: z.string().min(1),
 });
@@ -1395,6 +1396,7 @@ export class FileServerStore {
         checkRunId: null,
         commentId: null,
         publishedAt: null,
+        publishAttempts: 0,
         receivedAt: now,
         updatedAt: now,
       };
@@ -1426,6 +1428,26 @@ export class FileServerStore {
       .slice(0, Math.max(1, Math.min(limit, 1000)));
   }
 
+  /** Completed deliveries whose publication has not finished (P7-4 sweep). */
+  async listUnpublishedGitHubDeliveries(
+    limit = 20,
+  ): Promise<GitHubDeliveryRecord[]> {
+    if (!this.initialized) await this.init();
+    const records = await this.loadGitHubDeliveries();
+    return records
+      .filter(
+        (r) =>
+          r.state === "completed" &&
+          r.outcome !== null &&
+          r.outcome !== undefined &&
+          (r.publishedAt === null || r.publishedAt === undefined),
+      )
+      .sort((a, b) =>
+        a.receivedAt < b.receivedAt ? -1 : a.receivedAt > b.receivedAt ? 1 : 0,
+      )
+      .slice(0, Math.max(1, Math.min(limit, 1000)));
+  }
+
   async updateGitHubDelivery(
     deliveryId: string,
     patch: {
@@ -1446,6 +1468,7 @@ export class FileServerStore {
       checkRunId?: number | null | undefined;
       commentId?: number | null | undefined;
       publishedAt?: string | null | undefined;
+      publishAttempts?: number | undefined;
       headSha?: string | undefined;
       baseSha?: string | undefined;
       draft?: boolean | undefined;
@@ -1490,6 +1513,9 @@ export class FileServerStore {
           : {}),
         ...(patch.publishedAt !== undefined
           ? { publishedAt: patch.publishedAt }
+          : {}),
+        ...(patch.publishAttempts !== undefined
+          ? { publishAttempts: patch.publishAttempts }
           : {}),
         ...(patch.headSha !== undefined ? { headSha: patch.headSha } : {}),
         ...(patch.baseSha !== undefined ? { baseSha: patch.baseSha } : {}),
