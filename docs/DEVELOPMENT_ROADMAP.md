@@ -488,7 +488,7 @@ Ship a reliable, observable, secure v1 with server mode and documentation.
 - Implement retention/cleanup jobs.
 - Add load tests for API and worker.
 - Add backup/restore docs and migration rollback.
-- Add telemetry **off by default** with explicit opt-in.
+- Telemetry **off by default**: v1 ships log/metric export surfaces only, no external telemetry sink (ADR-035 A14).
 - Publish signed packages with provenance.
 
 ### Dependencies
@@ -503,7 +503,7 @@ Ship a reliable, observable, secure v1 with server mode and documentation.
 - Release includes SBOM and provenance attestations.
 
 ### Required tests
-- Migration up/down tests on a disposable Postgres.
+- Migration up tests on a disposable Postgres + tested restore-to-previous-version drill (ADR-035 A14: Prisma has no automatic down migrations; backup restore is the authoritative rollback).
 - Queue retry/cancel/dead-letter tests.
 - Load test for reads and run creation.
 - Disaster recovery: restore backup and verify a report.
