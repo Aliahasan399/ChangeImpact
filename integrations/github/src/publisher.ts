@@ -80,7 +80,12 @@ export interface PublicationPorts {
     headSha: string,
     checkName: string,
   ): Promise<
-    Array<{ id: number; externalId: string | null; status?: string | null | undefined }>
+    Array<{
+      id: number;
+      externalId: string | null;
+      status?: string | null | undefined;
+      annotationsCount?: number | null | undefined;
+    }>
   >;
   createCheckRun(
     token: string,
@@ -360,20 +365,32 @@ export async function publishDelivery(
   const nextBatch = (): CheckAnnotation[] => batches[startBatch] ?? [];
 
   let checkId = record.checkRunId ?? null;
-  if (checkId === null) {
+  if (checkId === null || annotations.length > 0) {
+    // Ground-truth resume: the check's own annotations_count (when the
+    // API reports it) overrides local progress — across crashes and
+    // across semantically identical deliveries sharing one check.
     const listed = await ports.listCheckRuns(
       token,
       record.repositoryId,
       record.headSha,
       CHECK_NAME,
     );
-    const found = listed.find((c) => c.externalId === externalId);
-    checkId = found?.id ?? null;
-    if (found !== undefined && found.status === "completed") {
-      // A semantically identical delivery already completed this check
-      // (with its annotations): never re-append batches to it.
-      sentCount = annotations.length;
-      startBatch = batches.length;
+    const found =
+      listed.find((c) => c.externalId === externalId) ??
+      (checkId !== null ? listed.find((c) => c.id === checkId) : undefined);
+    if (found !== undefined) {
+      checkId ??= found.id;
+      const serverCount = found.annotationsCount ?? null;
+      if (serverCount !== null && serverCount > sentCount) {
+        sentCount = Math.min(serverCount, annotations.length);
+        startBatch =
+          sentCount === 0
+            ? 0
+            : Math.min(
+                batches.length,
+                Math.ceil(sentCount / MAX_ANNOTATIONS_PER_REQUEST),
+              );
+      }
     }
   }
   if (checkId !== null) {

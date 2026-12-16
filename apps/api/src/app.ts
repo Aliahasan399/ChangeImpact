@@ -2117,6 +2117,7 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
             ws,
             classification.repositoryId,
             classification.pullNumber,
+            classification.headSha,
           );
           audit({
             event: "github.pull.closed",

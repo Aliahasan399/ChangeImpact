@@ -1100,7 +1100,10 @@ export class FileServerStore {
         return { record, created: false };
       }
       if (entries.length >= 10_000) {
-        throw configError("Run store is full.");
+        throw new ServerStoreError(
+          "STORE_TOO_LARGE",
+          "Run store is full.",
+        );
       }
       const record: RunRecord = {
         id: randomUUID(),
@@ -1496,6 +1499,7 @@ export class FileServerStore {
     workspaceId: string,
     repositoryId: number,
     pullNumber: number,
+    headSha?: string,
   ): Promise<number> {
     if (!this.initialized) await this.init();
     return withStoreLock(this.dir, async () => {
@@ -1507,6 +1511,7 @@ export class FileServerStore {
           r.workspaceId === workspaceId &&
           r.repositoryId === repositoryId &&
           r.pullNumber === pullNumber &&
+          (headSha === undefined || r.headSha.toLowerCase() === headSha.toLowerCase()) &&
           (r.state === "held" || r.state === "queued")
         ) {
           count += 1;

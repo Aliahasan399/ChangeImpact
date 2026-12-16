@@ -80,6 +80,7 @@ describe("classifyWebhookDelivery", () => {
       kind: "closed",
       repositoryId: 111,
       pullNumber: 12,
+      headSha: SHA_B,
     });
     expect(classifyWebhookDelivery("pull_request", prPayload("converted_to_draft")).kind).toBe("ignored");
     expect(classifyWebhookDelivery("push", { action: "x" }).kind).toBe("ignored");

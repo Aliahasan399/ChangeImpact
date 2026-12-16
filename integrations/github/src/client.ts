@@ -314,10 +314,22 @@ export class GitHubRestClient {
     repositoryId: number,
     headSha: string,
     checkName: string,
-  ): Promise<Array<{ id: number; externalId: string | null; status: string | null }>> {
+  ): Promise<
+    Array<{
+      id: number;
+      externalId: string | null;
+      status: string | null;
+      annotationsCount: number | null;
+    }>
+  > {
     assertPositiveId(repositoryId, "repository ID");
     assertSha(headSha);
-    const out: Array<{ id: number; externalId: string | null; status: string | null }> = [];
+    const out: Array<{
+      id: number;
+      externalId: string | null;
+      status: string | null;
+      annotationsCount: number | null;
+    }> = [];
     for (let page = 1; page <= 3; page += 1) {
       const data = await this.request<unknown>(
         "GET",
@@ -341,6 +353,10 @@ export class GitHubRestClient {
                 : null,
             status:
               typeof run["status"] === "string" ? run["status"] : null,
+            annotationsCount:
+              typeof run["annotations_count"] === "number"
+                ? run["annotations_count"]
+                : null,
           });
         }
       }

@@ -84,6 +84,7 @@ export type WebhookClassification =
       kind: "closed";
       repositoryId: number;
       pullNumber: number;
+      headSha: string;
     }
   | { kind: "ignored" };
 
@@ -134,6 +135,7 @@ export function classifyWebhookDelivery(
       kind: "closed",
       repositoryId: data.repository.id,
       pullNumber: data.pull_request.number,
+      headSha: data.pull_request.head.sha,
     };
   }
   const actionable = (PULL_REQUEST_ACTIONS as readonly string[]).includes(

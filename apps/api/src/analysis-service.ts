@@ -169,13 +169,31 @@ export class AnalysisService {
     // Poll the record until terminal; consecutive store errors beyond
     // the bound surface instead of hanging forever.
     let consecutiveErrors = 0;
+    let consecutiveNulls = 0;
     try {
       for (;;) {
         let current: RunRecord | null;
         try {
           current = await this.store.getRun(input.workspaceId, record.id);
           consecutiveErrors = 0;
+          if (current === null) {
+            consecutiveNulls += 1;
+            if (consecutiveNulls > 20) {
+              throw new ChangeImpactError(
+                "E_ANALYSIS",
+                "Run record disappeared while waiting for completion.",
+              );
+            }
+          } else {
+            consecutiveNulls = 0;
+          }
         } catch (error) {
+          if (
+            error instanceof ChangeImpactError &&
+            error.code === "E_ANALYSIS"
+          ) {
+            throw error;
+          }
           consecutiveErrors += 1;
           if (consecutiveErrors > 20) throw error;
           current = null;

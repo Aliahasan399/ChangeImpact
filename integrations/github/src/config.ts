@@ -7,11 +7,15 @@ const MIN_WEBHOOK_SECRET_LENGTH = 16;
 
 /** Loopback + RFC1918 + link-local + unspecified host detection. */
 export function isPrivateOrLoopbackHost(hostname: string): boolean {
-  const host = hostname
+  let host = hostname
     .toLowerCase()
     .replace(/^\[/u, "")
     .replace(/\]$/u, "")
     .replace(/\.$/u, "");
+  // IPv4-mapped IPv6 loopback (::ffff:127.0.0.1) recurses as IPv4 below.
+  if (host.startsWith("::ffff:")) {
+    host = host.slice("::ffff:".length);
+  }
   if (
     host === "localhost" ||
     host.endsWith(".localhost") ||
