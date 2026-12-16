@@ -58,6 +58,11 @@ export type GitHubDelivery = Prisma.GitHubDeliveryModel
  */
 export type GitHubBinding = Prisma.GitHubBindingModel
 /**
+ * Model PublicationClaim
+ * 
+ */
+export type PublicationClaim = Prisma.PublicationClaimModel
+/**
  * Model OutboxEvent
  * 
  */

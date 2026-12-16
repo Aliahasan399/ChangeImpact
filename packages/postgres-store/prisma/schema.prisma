@@ -167,6 +167,20 @@ model GitHubBinding {
   @@map("github_bindings")
 }
 
+// Cross-process per-PR publication exclusivity (ADR-035 A2): replaces
+// the in-process KeyedMutex when GitHub publication runs in workers.
+model PublicationClaim {
+  workspaceId     String
+  repositoryId    Int
+  pullNumber      Int
+  claimedBy       String
+  leaseExpiresAt  DateTime
+  fenceToken      Int       @default(0)
+  updatedAt       DateTime  @updatedAt
+  @@id([workspaceId, repositoryId, pullNumber])
+  @@map("publication_claims")
+}
+
 // Transactional outbox (ADR-035 R-D/A5): rows are written in the same
 // transaction as the aggregate change; the P8-3 relay publishes them
 // to BullMQ and stamps publishedAt. Payloads carry ids only.
@@ -181,7 +195,9 @@ model OutboxEvent {
   attempts      Int       @default(0)
   createdAt     DateTime  @default(now())
 
-  @@unique([aggregateType, aggregateId, jobKind])
+  // Non-unique: requeues/manual retries must insert fresh unpublished
+  // rows for the same aggregate (the relay jobId is scoped per row).
+  @@index([aggregateType, aggregateId, jobKind])
   @@index([publishedAt, createdAt])
   @@map("outbox_events")
 }

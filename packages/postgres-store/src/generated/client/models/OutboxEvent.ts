@@ -260,7 +260,6 @@ export type OutboxEventOrderByWithRelationInput = {
 
 export type OutboxEventWhereUniqueInput = Prisma.AtLeast<{
   id?: string
-  aggregateType_aggregateId_jobKind?: Prisma.OutboxEventAggregateTypeAggregateIdJobKindCompoundUniqueInput
   AND?: Prisma.OutboxEventWhereInput | Prisma.OutboxEventWhereInput[]
   OR?: Prisma.OutboxEventWhereInput[]
   NOT?: Prisma.OutboxEventWhereInput | Prisma.OutboxEventWhereInput[]
@@ -272,7 +271,7 @@ export type OutboxEventWhereUniqueInput = Prisma.AtLeast<{
   publishedAt?: Prisma.DateTimeNullableFilter<"OutboxEvent"> | Date | string | null
   attempts?: Prisma.IntFilter<"OutboxEvent"> | number
   createdAt?: Prisma.DateTimeFilter<"OutboxEvent"> | Date | string
-}, "id" | "aggregateType_aggregateId_jobKind">
+}, "id">
 
 export type OutboxEventOrderByWithAggregationInput = {
   id?: Prisma.SortOrder
@@ -388,12 +387,6 @@ export type OutboxEventUncheckedUpdateManyInput = {
   publishedAt?: Prisma.NullableDateTimeFieldUpdateOperationsInput | Date | string | null
   attempts?: Prisma.IntFieldUpdateOperationsInput | number
   createdAt?: Prisma.DateTimeFieldUpdateOperationsInput | Date | string
-}
-
-export type OutboxEventAggregateTypeAggregateIdJobKindCompoundUniqueInput = {
-  aggregateType: string
-  aggregateId: string
-  jobKind: string
 }
 
 export type OutboxEventCountOrderByAggregateInput = {

@@ -405,6 +405,7 @@ export const ModelName = {
   ArtifactRecord: 'ArtifactRecord',
   GitHubDelivery: 'GitHubDelivery',
   GitHubBinding: 'GitHubBinding',
+  PublicationClaim: 'PublicationClaim',
   OutboxEvent: 'OutboxEvent'
 } as const
 
@@ -421,7 +422,7 @@ export type TypeMap<ExtArgs extends runtime.Types.Extensions.InternalArgs = runt
     omit: GlobalOmitOptions
   }
   meta: {
-    modelProps: "serverMeta" | "tokenRecord" | "repositoryRecord" | "analysisRun" | "runEvent" | "artifactRecord" | "gitHubDelivery" | "gitHubBinding" | "outboxEvent"
+    modelProps: "serverMeta" | "tokenRecord" | "repositoryRecord" | "analysisRun" | "runEvent" | "artifactRecord" | "gitHubDelivery" | "gitHubBinding" | "publicationClaim" | "outboxEvent"
     txIsolationLevel: TransactionIsolationLevel
   }
   model: {
@@ -1017,6 +1018,80 @@ export type TypeMap<ExtArgs extends runtime.Types.Extensions.InternalArgs = runt
         }
       }
     }
+    PublicationClaim: {
+      payload: Prisma.$PublicationClaimPayload<ExtArgs>
+      fields: Prisma.PublicationClaimFieldRefs
+      operations: {
+        findUnique: {
+          args: Prisma.PublicationClaimFindUniqueArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$PublicationClaimPayload> | null
+        }
+        findUniqueOrThrow: {
+          args: Prisma.PublicationClaimFindUniqueOrThrowArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$PublicationClaimPayload>
+        }
+        findFirst: {
+          args: Prisma.PublicationClaimFindFirstArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$PublicationClaimPayload> | null
+        }
+        findFirstOrThrow: {
+          args: Prisma.PublicationClaimFindFirstOrThrowArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$PublicationClaimPayload>
+        }
+        findMany: {
+          args: Prisma.PublicationClaimFindManyArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$PublicationClaimPayload>[]
+        }
+        create: {
+          args: Prisma.PublicationClaimCreateArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$PublicationClaimPayload>
+        }
+        createMany: {
+          args: Prisma.PublicationClaimCreateManyArgs<ExtArgs>
+          result: BatchPayload
+        }
+        createManyAndReturn: {
+          args: Prisma.PublicationClaimCreateManyAndReturnArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$PublicationClaimPayload>[]
+        }
+        delete: {
+          args: Prisma.PublicationClaimDeleteArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$PublicationClaimPayload>
+        }
+        update: {
+          args: Prisma.PublicationClaimUpdateArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$PublicationClaimPayload>
+        }
+        deleteMany: {
+          args: Prisma.PublicationClaimDeleteManyArgs<ExtArgs>
+          result: BatchPayload
+        }
+        updateMany: {
+          args: Prisma.PublicationClaimUpdateManyArgs<ExtArgs>
+          result: BatchPayload
+        }
+        updateManyAndReturn: {
+          args: Prisma.PublicationClaimUpdateManyAndReturnArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$PublicationClaimPayload>[]
+        }
+        upsert: {
+          args: Prisma.PublicationClaimUpsertArgs<ExtArgs>
+          result: runtime.Types.Utils.PayloadToResult<Prisma.$PublicationClaimPayload>
+        }
+        aggregate: {
+          args: Prisma.PublicationClaimAggregateArgs<ExtArgs>
+          result: runtime.Types.Utils.Optional<Prisma.AggregatePublicationClaim>
+        }
+        groupBy: {
+          args: Prisma.PublicationClaimGroupByArgs<ExtArgs>
+          result: runtime.Types.Utils.Optional<Prisma.PublicationClaimGroupByOutputType>[]
+        }
+        count: {
+          args: Prisma.PublicationClaimCountArgs<ExtArgs>
+          result: runtime.Types.Utils.Optional<Prisma.PublicationClaimCountAggregateOutputType> | number
+        }
+      }
+    }
     OutboxEvent: {
       payload: Prisma.$OutboxEventPayload<ExtArgs>
       fields: Prisma.OutboxEventFieldRefs
@@ -1273,6 +1348,19 @@ export const GitHubBindingScalarFieldEnum = {
 } as const
 
 export type GitHubBindingScalarFieldEnum = (typeof GitHubBindingScalarFieldEnum)[keyof typeof GitHubBindingScalarFieldEnum]
+
+
+export const PublicationClaimScalarFieldEnum = {
+  workspaceId: 'workspaceId',
+  repositoryId: 'repositoryId',
+  pullNumber: 'pullNumber',
+  claimedBy: 'claimedBy',
+  leaseExpiresAt: 'leaseExpiresAt',
+  fenceToken: 'fenceToken',
+  updatedAt: 'updatedAt'
+} as const
+
+export type PublicationClaimScalarFieldEnum = (typeof PublicationClaimScalarFieldEnum)[keyof typeof PublicationClaimScalarFieldEnum]
 
 
 export const OutboxEventScalarFieldEnum = {
@@ -1593,6 +1681,7 @@ export type GlobalOmitConfig = {
   artifactRecord?: Prisma.ArtifactRecordOmit
   gitHubDelivery?: Prisma.GitHubDeliveryOmit
   gitHubBinding?: Prisma.GitHubBindingOmit
+  publicationClaim?: Prisma.PublicationClaimOmit
   outboxEvent?: Prisma.OutboxEventOmit
 }
 

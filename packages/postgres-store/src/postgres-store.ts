@@ -151,6 +151,18 @@ interface DbBindingRow {
   createdAt: Date;
 }
 
+interface DbOutboxRow {
+  id: string;
+  workspaceId: string;
+  aggregateType: string;
+  aggregateId: string;
+  jobKind: string;
+  payload: unknown;
+  publishedAt: Date | null;
+  attempts: number;
+  createdAt: Date;
+}
+
 interface DbEventRow {
   id: bigint;
   runId: string;
@@ -609,7 +621,9 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
     });
     if (existing !== null) return replay();
     try {
-      const row = await this.prisma.analysisRun.create({
+      const row = await this.prisma.$transaction(async (txRaw) => {
+        const tx = txRaw as unknown as PrismaClient;
+        const createdRow = await tx.analysisRun.create({
         data: {
           id: randomUUID(),
           workspaceId: input.workspaceId,
@@ -634,6 +648,20 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
             : {}),
         },
         include: { events: true },
+        });
+        await tx.outboxEvent.create({
+          data: {
+            workspaceId: input.workspaceId,
+            aggregateType: "analysis-run",
+            aggregateId: createdRow.id,
+            jobKind: "analysis",
+            payload: {
+              runId: createdRow.id,
+              workspaceId: input.workspaceId,
+            },
+          },
+        });
+        return createdRow;
       });
       return { record: this.toRunRecord(row), created: true };
     } catch (error) {
@@ -971,6 +999,17 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
         });
         await this.trimEvents(tx, runId);
       }
+      if (!exhausted) {
+        await tx.outboxEvent.create({
+          data: {
+            workspaceId,
+            aggregateType: "analysis-run",
+            aggregateId: runId,
+            jobKind: "analysis",
+            payload: { runId, workspaceId },
+          },
+        });
+      }
       const updated = await tx.analysisRun.findUnique({
         where: { id: runId },
         include: { events: { orderBy: { seq: "asc" } } },
@@ -1200,6 +1239,30 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
     }> =>
       this.prisma.$transaction(async (txRaw) => {
       const tx = txRaw as unknown as PrismaClient;
+      const ensureDeliveryOutbox = async (): Promise<void> => {
+        const existing = await tx.outboxEvent.findFirst({
+          where: {
+            aggregateType: "github-delivery",
+            aggregateId: input.deliveryId,
+            jobKind: "github",
+            publishedAt: null,
+          },
+        });
+        if (existing === null) {
+          await tx.outboxEvent.create({
+            data: {
+              workspaceId: input.workspaceId,
+              aggregateType: "github-delivery",
+              aggregateId: input.deliveryId,
+              jobKind: "github",
+              payload: {
+                deliveryId: input.deliveryId,
+                workspaceId: input.workspaceId,
+              },
+            },
+          });
+        }
+      };
       const now = new Date();
       // In-band retention prune (mirrors the file adapter; the P8-5
       // cleanup job becomes the PG retention authority).
@@ -1256,6 +1319,7 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
               updatedAt: now,
             },
           });
+          await ensureDeliveryOutbox();
           return {
             record: this.toDeliveryRecord(updated),
             deduplicated: true,
@@ -1345,6 +1409,7 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
           updatedAt: dateOrNull(parsed.updatedAt) ?? now,
         },
       });
+        await ensureDeliveryOutbox();
         return {
           record: this.toDeliveryRecord(row),
           deduplicated: false,
@@ -1589,6 +1654,7 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
       const current = await tx.gitHubDelivery.findUnique({
         where: { deliveryId },
         select: {
+          workspaceId: true,
           state: true,
           attempts: true,
           fenceToken: true,
@@ -1622,6 +1688,20 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
         },
       });
       if (result.count === 0) return null;
+      if (!exhausted) {
+        await tx.outboxEvent.create({
+          data: {
+            workspaceId: current.workspaceId,
+            aggregateType: "github-delivery",
+            aggregateId: deliveryId,
+            jobKind: "github",
+            payload: {
+              deliveryId,
+              workspaceId: current.workspaceId,
+            },
+          },
+        });
+      }
       const updated = await tx.gitHubDelivery.findUnique({
         where: { deliveryId },
       });
@@ -1690,6 +1770,121 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
     if (!this.initialized) await this.init();
     const result = await this.prisma.gitHubBinding.deleteMany({
       where: { workspaceId, githubRepositoryId },
+    });
+    return result.count > 0;
+  }
+
+  // --- Outbox relay support + publication claims (ADR-035 R-D/A2) ---
+
+  async fetchUnpublishedOutbox(
+    limit: number,
+  ): Promise<OutboxEventRecord[]> {
+    if (!this.initialized) await this.init();
+    const rows: DbOutboxRow[] = await this.prisma.outboxEvent.findMany({
+      where: { publishedAt: null },
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      take: Math.max(1, Math.min(limit, 500)),
+    });
+    return rows.map((row) => ({
+      id: row.id,
+      workspaceId: row.workspaceId,
+      aggregateType: row.aggregateType,
+      aggregateId: row.aggregateId,
+      jobKind: row.jobKind,
+      payload: row.payload,
+      publishedAt: iso(row.publishedAt),
+      attempts: row.attempts,
+      createdAt: row.createdAt.toISOString(),
+    }));
+  }
+
+  /** Conditional publish stamp; only the first marker wins. */
+  async markOutboxPublished(id: string): Promise<boolean> {
+    if (!this.initialized) await this.init();
+    const result = await this.prisma.outboxEvent.updateMany({
+      where: { id, publishedAt: null },
+      data: { publishedAt: new Date() },
+    });
+    return result.count > 0;
+  }
+
+  /**
+   * Cross-process per-PR publication claim (A2): grants the fence
+   * only when no live claim by another owner exists; an expired
+   * lease may be stolen (fence increments, invalidating the loser).
+   */
+  async claimPublication(input: {
+    workspaceId: string;
+    repositoryId: number;
+    pullNumber: number;
+    claimedBy: string;
+    leaseExpiresAt: string;
+  }): Promise<number | null> {
+    if (!this.initialized) await this.init();
+    const lease = dateOrNull(input.leaseExpiresAt);
+    if (lease === null) return null;
+    return this.prisma.$transaction(async (txRaw) => {
+      const tx = txRaw as unknown as PrismaClient;
+      const key = {
+        workspaceId: input.workspaceId,
+        repositoryId: input.repositoryId,
+        pullNumber: input.pullNumber,
+      };
+      const current = await tx.publicationClaim.findUnique({
+        where: { workspaceId_repositoryId_pullNumber: key },
+      });
+      const now = new Date();
+      if (current === null) {
+        try {
+          const created = await tx.publicationClaim.create({
+            data: { ...key, claimedBy: input.claimedBy, leaseExpiresAt: lease, fenceToken: 1 },
+          });
+          return created.fenceToken;
+        } catch (error) {
+          if (!isUniqueViolation(error)) throw error;
+          return null;
+        }
+      }
+      if (
+        current.leaseExpiresAt > now &&
+        current.claimedBy !== input.claimedBy
+      ) {
+        return null;
+      }
+      const result = await tx.publicationClaim.updateMany({
+        where: { ...key, fenceToken: current.fenceToken },
+        data: {
+          claimedBy: input.claimedBy,
+          leaseExpiresAt: lease,
+          fenceToken: { increment: 1 },
+        },
+      });
+      if (result.count === 0) return null;
+      const updated = await tx.publicationClaim.findUnique({
+        where: { workspaceId_repositoryId_pullNumber: key },
+      });
+      return updated?.fenceToken ?? null;
+    });
+  }
+
+  /** Fenced release: expires the lease only for the owning fence. */
+  async releasePublication(input: {
+    workspaceId: string;
+    repositoryId: number;
+    pullNumber: number;
+    claimedBy: string;
+    fenceToken: number;
+  }): Promise<boolean> {
+    if (!this.initialized) await this.init();
+    const result = await this.prisma.publicationClaim.updateMany({
+      where: {
+        workspaceId: input.workspaceId,
+        repositoryId: input.repositoryId,
+        pullNumber: input.pullNumber,
+        claimedBy: input.claimedBy,
+        fenceToken: input.fenceToken,
+      },
+      data: { leaseExpiresAt: new Date(0) },
     });
     return result.count > 0;
   }
@@ -2700,42 +2895,46 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
         });
       }
       for (const runId of runSeedIds) {
-        await tx.outboxEvent.upsert({
+        const existingSeed = await tx.outboxEvent.findFirst({
           where: {
-            aggregateType_aggregateId_jobKind: {
-              aggregateType: "analysis-run",
-              aggregateId: runId,
-              jobKind: "analysis",
-            },
-          },
-          create: {
-            workspaceId: sourceWorkspaceId,
             aggregateType: "analysis-run",
             aggregateId: runId,
             jobKind: "analysis",
-            payload: { runId, workspaceId: sourceWorkspaceId },
+            publishedAt: null,
           },
-          update: {},
         });
+        if (existingSeed === null) {
+          await tx.outboxEvent.create({
+            data: {
+              workspaceId: sourceWorkspaceId,
+              aggregateType: "analysis-run",
+              aggregateId: runId,
+              jobKind: "analysis",
+              payload: { runId, workspaceId: sourceWorkspaceId },
+            },
+          });
+        }
       }
       for (const deliveryId of deliverySeedIds) {
-        await tx.outboxEvent.upsert({
+        const existingSeed = await tx.outboxEvent.findFirst({
           where: {
-            aggregateType_aggregateId_jobKind: {
-              aggregateType: "github-delivery",
-              aggregateId: deliveryId,
-              jobKind: "github",
-            },
-          },
-          create: {
-            workspaceId: sourceWorkspaceId,
             aggregateType: "github-delivery",
             aggregateId: deliveryId,
             jobKind: "github",
-            payload: { deliveryId, workspaceId: sourceWorkspaceId },
+            publishedAt: null,
           },
-          update: {},
         });
+        if (existingSeed === null) {
+          await tx.outboxEvent.create({
+            data: {
+              workspaceId: sourceWorkspaceId,
+              aggregateType: "github-delivery",
+              aggregateId: deliveryId,
+              jobKind: "github",
+              payload: { deliveryId, workspaceId: sourceWorkspaceId },
+            },
+          });
+        }
       }
         },
         { timeout: 120_000, maxWait: 5_000 },
@@ -2791,6 +2990,18 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
     }
     return manifest(true, verified, targetCountsAfter);
   }
+}
+
+export interface OutboxEventRecord {
+  id: string;
+  workspaceId: string;
+  aggregateType: string;
+  aggregateId: string;
+  jobKind: string;
+  payload: unknown;
+  publishedAt: string | null;
+  attempts: number;
+  createdAt: string;
 }
 
 export interface MigrationConflict {
