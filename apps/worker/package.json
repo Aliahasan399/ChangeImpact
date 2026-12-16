@@ -1,6 +1,6 @@
 {
   "name": "@changeimpact/worker",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
   "main": "./dist/index.js",
@@ -11,7 +11,9 @@
       "import": "./dist/index.js"
     }
   },
-  "files": ["dist"],
+  "files": [
+    "dist"
+  ],
   "scripts": {
     "build": "tsc -b",
     "typecheck": "tsc -b --pretty false",
@@ -25,5 +27,6 @@
     "@changeimpact/server-store": "workspace:*",
     "bullmq": "6.7.15",
     "ioredis": "5.11.1"
-  }
+  },
+  "license": "MIT"
 }

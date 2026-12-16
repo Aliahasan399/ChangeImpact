@@ -1,7 +1,6 @@
 {
   "name": "@changeimpact/postgres-store",
-  "version": "0.1.0",
-  "private": true,
+  "version": "1.0.0",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -11,7 +10,11 @@
       "import": "./dist/index.js"
     }
   },
-  "files": ["dist"],
+  "files": [
+    "dist",
+    "!dist/**/*.map",
+    "!dist/.tsbuildinfo"
+  ],
   "scripts": {
     "build": "prisma generate && tsc -b",
     "typecheck": "tsc -b --pretty false",
@@ -31,5 +34,28 @@
   "devDependencies": {
     "@types/pg": "8.23.1",
     "prisma": "7.10.1"
+  },
+  "license": "MIT",
+  "description": "PostgreSQL persistence, outbox relay, and file-store importer for ChangeImpact.",
+  "keywords": [
+    "change-impact",
+    "postgresql",
+    "prisma",
+    "bullmq"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Aliahasan399/ChangeImpact.git",
+    "directory": "packages/postgres-store"
+  },
+  "homepage": "https://github.com/Aliahasan399/ChangeImpact#readme",
+  "bugs": {
+    "url": "https://github.com/Aliahasan399/ChangeImpact/issues"
   }
 }

@@ -91,7 +91,7 @@ export {
   type RunChangeAnalysisResult,
 } from "@changeimpact/engine";
 
-export const CLI_VERSION = "0.1.0";
+export const CLI_VERSION = "1.0.0";
 
 export interface ScanCommandOptions {
   format?: string;

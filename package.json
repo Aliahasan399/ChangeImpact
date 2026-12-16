@@ -1,6 +1,6 @@
 {
   "name": "changeimpact",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@11.9.0",
@@ -18,7 +18,10 @@
     "test:integration": "vitest run test/integration",
     "test:coverage": "vitest run --coverage",
     "scan": "node apps/cli/dist/index.js scan",
-    "bench:impact": "node scripts/bench/impact-bench.mjs"
+    "bench:impact": "node scripts/bench/impact-bench.mjs",
+    "pack:cli": "node scripts/release/pack-cli.mjs",
+    "verify:cli-packages": "node scripts/release/verify-cli-packages.mjs",
+    "smoke:clean-install": "node scripts/release/smoke-install-cli.mjs"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
@@ -30,5 +33,6 @@
     "typescript": "6.0.3",
     "typescript-eslint": "8.74.0",
     "vitest": "5.1.2"
-  }
+  },
+  "license": "MIT"
 }

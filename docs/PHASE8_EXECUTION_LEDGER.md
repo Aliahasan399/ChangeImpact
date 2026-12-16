@@ -9,18 +9,18 @@ never assume a command succeeded or failed.
 | --- | --- |
 | Phase | 8 — Production hardening, PostgreSQL, workers, supply chain, v1 |
 | Starting commit | `e43793e` (verified = origin/main at P8-0 start) |
-| Current milestone | P8-6 Docker/Compose self-hosting |
-| Current branch | `feat/phase8-p8-6-containers` |
-| Base commit | `25df59d` (P8-5 merge; exact-head CI 12/12; post-merge CI poll running) |
-| Last verified task | P8-6 review-fix pass + re-verified smoke: Dockerfile worker healthcheck uses WORKER_PORT; compose github env shared by api+worker-github, worker-github on internal+edge, mirror mount host==container with create_host_path:false, CHANGEIMPACT_PUBLIC_BASE_URL, AI/env/worker knobs passed through, versioned image tags, read_only+tmpfs+cap_drop+no-new-privileges; worker scheduler-queue split (scanner/retention on `scheduler`; github queue consumed only when configured); ADR A19; docs/.env.example/.dockerignore/.gitattributes updated. Hardened smoke: all 5 services healthy, api /ready 200, worker /readyz ready, web /login 200, redis bull:scheduler repeat jobs present |
-| Uncommitted changes | P8-6 review-fix files (this commit) |
-| Tests last run | P8-5 final: forced tsc/lint clean; unit 16/16; serial PG 31/31; e7cf377 CI 12/12; P8-5 post-merge CI 6/6; P8-6 worker+postgres-store tsc/lint clean after scheduler-queue split; api image from build5 (functionally identical; export was interrupted by repeated server restarts), worker image rebuilt with split |
-| Last passing commit | `25df59d` (P8-5 merge) |
-| Reviewer status | P8-6 reviews CHANGES REQUIRED → fix pass → confirmation pending |
-| PR status | #56 open |
-| CI status | 911cae1 CI 12/12 green; fix-pass CI pending |
-| Next exact action | Push fix pass → confirmation + CI → merge → P8-7 |
-| Known blockers | No npm ownership/trusted-publisher config (publication step may remain operator prerequisite); local Node 26 vs CI Node 24 (CI authoritative) |
+| Current milestone | P8-7 CLI npm packaging + single-binary evaluation |
+| Current branch | `feat/phase8-p8-7-cli-packaging` |
+| Base commit | `1d4cdc2` (P8-6 follow-up merge; exact-head CI 12/12; post-merge CI 6/6) |
+| Last verified task | P8-7 implementation: root MIT LICENSE; all packages/root 1.0.0; ten-package CLI closure un-privatized + metadata; CLI README; pack/verify/clean-room scripts; CI clean-install matrix; docs/PACKAGING + report + ADR A20; single-binary SEA prototype rejected (parity failure, Prisma dynamic import failure). Local: build 15/15, pack+verify+clean-room smoke green |
+| Uncommitted changes | P8-7 files (this commit) |
+| Tests last run | P8-6: exact-head CI 12/12; post-merge CI 6/6; smoke 5 healthy. P8-7 local: build 15/15; typecheck 30/30; lint clean; closure contract tests 4/4; CLI suites 80 passed + 1 skipped (10 files); pack 10 tarballs + verify green; clean-room npm install smoke green (version 1.0.0, deterministic scan 2 files, analyze 1 finding, dynamic postgres import ok, no private packages) |
+| Last passing commit | `1d4cdc2` (P8-6 follow-up merge; CI 12/12 + post-merge 6/6) |
+| Reviewer status | P8-7 review pending |
+| PR status | Not yet opened |
+| CI status | P8-7 commit pending; clean-install job adds 3 OS legs |
+| Next exact action | Commit/push P8-7 → open PR + independent review + exact-head CI → merge → P8-8 |
+| Known blockers | npm `@changeimpact` scope ownership/trusted-publisher config unavailable (no publication attempted); local Node 26 vs CI Node 24 (CI authoritative) |
 
 ## Milestone log
 
@@ -118,4 +118,19 @@ never assume a command succeeded or failed.
   bootstrap OK). Deviation: node:24.22-bookworm-slim instead of
   node:24-alpine (local Docker exec-format failure on the Alpine
   node image; pinned minor tag retained).
+- P8-6 closed: PR #56 merged `00e4750`; exact-head CI 12/12 on `f21fade`;
+  confirmation APPROVE; second confirmation raised 3 residuals → follow-up
+  PR #57 merged `1d4cdc2` (worker tuning env shared with `worker-github`,
+  core/GitHub-profile backup/restore commands, queue/egress docs; exact-head
+  CI 12/12). Post-merge CI 6/6 on `1d4cdc2`; 6/6 on `00e4750` after rerunning
+  one flaky Windows process-tree leg. Hardened smoke: 5 services healthy,
+  api `/health`/`/ready`/`/metrics` 200, web `/login` 200, worker `/readyz`
+  ready, BullMQ `scheduler` repeat jobs present.
+- P8-7 packaging (branch `feat/phase8-p8-7-cli-packaging`, base `1d4cdc2`):
+  MIT LICENSE; all packages + root 1.0.0; ten-package CLI closure
+  un-privatized (server packages private); pack/verify/clean-room smoke
+  scripts + CI clean-install matrix (Ubuntu/Windows/macOS); CLI README;
+  single-binary SEA prototype evaluated and rejected (loses type edges and
+  breaks Prisma dynamic path) → npm primary; docs/PACKAGING.md + Phase 8
+  report + ADR A20.
 - (entries appended per milestone with PR/merge/CI evidence)
