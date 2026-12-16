@@ -421,7 +421,7 @@ Make reports explorable without reading JSON: runs, findings, evidence, graph.
 
 ## Phase 7 — CLI and GitHub integration
 
-**Status: in progress — final milestone P7-5 (ADR-034).** CLI production polish (safe config discovery, `init`, `--changed-only`, `--include/--exclude`, `--no-network`), GitHub App package with JWT/installation tokens, signed webhook + durable inbox, registered-local-mirror snapshot analysis, one idempotent PR comment + Check Run, Fixture Repo F, and a version-pinned GitHub Actions CI-gate example. No Phase 8 infrastructure. See [PHASE7_IMPLEMENTATION_REPORT.md](PHASE7_IMPLEMENTATION_REPORT.md).
+**Status: complete (P7-0…P7-5, PRs #43–#48, final merge `66b62fd`).** CLI production polish (safe config discovery, `init`, `--changed-only`, `--include/--exclude`, `--no-network`), GitHub App package with JWT/installation tokens, signed webhook + durable inbox, registered-local-mirror snapshot analysis, one idempotent PR comment + Check Run, Fixture Repo F, and a version-pinned GitHub Actions CI-gate example. No Phase 8 infrastructure. See [PHASE7_IMPLEMENTATION_REPORT.md](PHASE7_IMPLEMENTATION_REPORT.md).
 
 ### Objectives
 Make ChangeImpact a CI gate and a PR reviewer.
