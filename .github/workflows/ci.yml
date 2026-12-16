@@ -240,4 +240,4 @@ jobs:
         run: pnpm --filter @changeimpact/postgres-store exec prisma migrate deploy
 
       - name: PostgreSQL adapter + CLI bootstrap tests
-        run: pnpm exec vitest run packages/postgres-store/test/postgres-store.test.ts packages/postgres-store/test/migrate-storage.test.ts packages/postgres-store/test/outbox-relay.test.ts apps/cli/test/server-token-postgres.test.ts apps/api/test/postgres-app.test.ts apps/worker/test/postgres-worker.test.ts
+        run: pnpm exec vitest run --no-file-parallelism packages/postgres-store/test/postgres-store.test.ts packages/postgres-store/test/migrate-storage.test.ts packages/postgres-store/test/outbox-relay.test.ts apps/cli/test/server-token-postgres.test.ts apps/api/test/postgres-app.test.ts apps/worker/test/postgres-worker.test.ts apps/worker/test/github-worker.test.ts

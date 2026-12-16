@@ -997,7 +997,7 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
             code: "dead-letter",
           },
         });
-        await this.trimEvents(tx, runId);
+        await this.trimEvents(tx, runId, allocated.nextEventSeq - 1);
       }
       if (!exhausted) {
         await tx.outboxEvent.create({
@@ -1018,10 +1018,36 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
     });
   }
 
+  /**
+   * Retention trim without per-append O(n) scans (P8-3 review):
+   * the count cap is exact via one indexed delete per append; the
+   * byte cap (approximate by design, as in the file store) is
+   * enforced by a precise scan every 25th append — internal events
+   * are ~130 bytes, so transient overshoot is a few KB at most,
+   * while per-append scans made transactions time out under load
+   * (skipping sequence allocations via tx retries).
+   */
   private async trimEvents(
     tx: PrismaClient,
     runId: string,
+    currentSeq: number,
   ): Promise<void> {
+    // Count-accurate trim (M1 review): delete everything older than
+    // the 500th-newest event. Seq-window deletes break when
+    // allocation retries skip numbers under load; this cannot.
+    const thresholdRows = await tx.$queryRaw<Array<{ seq: number }>>`
+      SELECT "seq" FROM run_events
+      WHERE "runId" = ${runId}
+      ORDER BY "seq" DESC
+      OFFSET ${MAX_RETAINED_EVENTS - 1}
+      LIMIT 1`;
+    const thresholdSeq = thresholdRows[0]?.seq;
+    if (thresholdSeq !== undefined) {
+      await tx.runEvent.deleteMany({
+        where: { runId, seq: { lt: thresholdSeq } },
+      });
+    }
+    if (currentSeq % 25 !== 0) return;
     const retained: DbEventRow[] = await tx.runEvent.findMany({
       where: { runId },
       orderBy: { seq: "asc" },
@@ -1086,7 +1112,7 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
           code: event.code ?? null,
         },
       });
-      await this.trimEvents(tx, runId);
+      await this.trimEvents(tx, runId, seq);
       return toSseEvent(stored);
     });
   }
@@ -1409,7 +1435,10 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
           updatedAt: dateOrNull(parsed.updatedAt) ?? now,
         },
       });
-        await ensureDeliveryOutbox();
+        // Held (draft) deliveries are never claimed as-is; their
+        // wakeup comes from the lifecycle delivery that supersedes
+        // or follows them, so no outbox row is written for drafts.
+        if (!input.draft) await ensureDeliveryOutbox();
         return {
           record: this.toDeliveryRecord(row),
           deduplicated: false,
@@ -1593,11 +1622,10 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
         where: { deliveryId },
         select: { state: true, fenceToken: true },
       });
-      if (
-        current === null ||
-        (current.state !== "queued" &&
-          current.state !== "waiting-for-mirror")
-      ) {
+      // Queued-only eligibility (M2 review): waiting-for-mirror
+      // transitions to queued via the scanner first, so duplicate
+      // jobs cannot burn attempts against the mirror-wait schedule.
+      if (current === null || current.state !== "queued") {
         return null;
       }
       const result = await tx.gitHubDelivery.updateMany({
@@ -1925,6 +1953,63 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
       select: { deliveryId: true },
     });
     return rows.map((row) => row.deliveryId);
+  }
+
+  /** Queued runs older than the cutoff (scanner backstop input). */
+  async listStaleQueuedRuns(
+    olderThanIso: string,
+    limit: number,
+  ): Promise<Array<{ workspaceId: string; runId: string }>> {
+    if (!this.initialized) await this.init();
+    const rows = await this.prisma.analysisRun.findMany({
+      where: {
+        status: "queued",
+        createdAt: { lt: new Date(olderThanIso) },
+      },
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      take: Math.max(1, Math.min(limit, 500)),
+      select: { workspaceId: true, id: true },
+    });
+    return rows.map((row) => ({
+      workspaceId: row.workspaceId,
+      runId: row.id,
+    }));
+  }
+
+  /** Fenced publication-lease renewal (no fence change). */
+  async renewPublicationClaim(input: {
+    workspaceId: string;
+    repositoryId: number;
+    pullNumber: number;
+    claimedBy: string;
+    fenceToken: number;
+    leaseExpiresAt: string;
+  }): Promise<boolean> {
+    if (!this.initialized) await this.init();
+    const lease = dateOrNull(input.leaseExpiresAt);
+    if (lease === null) return false;
+    const result = await this.prisma.publicationClaim.updateMany({
+      where: {
+        workspaceId: input.workspaceId,
+        repositoryId: input.repositoryId,
+        pullNumber: input.pullNumber,
+        claimedBy: input.claimedBy,
+        fenceToken: input.fenceToken,
+      },
+      data: { leaseExpiresAt: lease },
+    });
+    return result.count > 0;
+  }
+
+  /** Increment an outbox row's relay attempt counter after failure. */
+  async incrementOutboxAttempts(id: string): Promise<void> {
+    if (!this.initialized) await this.init();
+    await this.prisma.outboxEvent
+      .updateMany({
+        where: { id },
+        data: { attempts: { increment: 1 } },
+      })
+      .catch(() => undefined);
   }
 
   // --- Recovery (ADR-035 A3: Postgres boot recovery is a no-op) ---

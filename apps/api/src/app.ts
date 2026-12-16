@@ -1087,6 +1087,15 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
             });
       let pollTimer: NodeJS.Timeout | undefined;
       let pollCounted = false;
+      // Count the stream immediately after hijack (still synchronous
+      // here) so concurrent connects cannot overshoot the cap.
+      if (config.storage === "postgres") {
+        pollSubscribers.set(
+          record.id,
+          (pollSubscribers.get(record.id) ?? 0) + 1,
+        );
+        pollCounted = true;
+      }
       const heartbeat = setInterval(() => write(": hb\n\n"), 15_000);
       heartbeat.unref();
       const cleanup = (): void => {
@@ -1150,11 +1159,6 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
         if (closed) return;
       }
       if (config.storage === "postgres") {
-        pollSubscribers.set(
-          record.id,
-          (pollSubscribers.get(record.id) ?? 0) + 1,
-        );
-        pollCounted = true;
         const poll = async (): Promise<void> => {
           if (closed) return;
           try {

@@ -465,6 +465,8 @@ export class AnalysisService {
       ...(scanConfig !== undefined ? { scanConfig } : {}),
       onStage,
     });
+    // Lease check after the final stage, before any writes (M3).
+    onStageExtra?.();
     const reports = buildAnalysisReports(result);
     await this.store.saveReports(
       fresh.id,

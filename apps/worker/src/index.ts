@@ -83,6 +83,10 @@ export async function main(): Promise<number> {
     );
     return 2;
   }
+  // Deviation from ADR-035 A1's boot validation, recorded: analysis
+  // and github run in separate BullMQ pools/connections, so a github
+  // job awaiting analysis terminal state cannot starve analysis
+  // slots — the analysis > github rule is unnecessary here.
   const workerHost = process.env["WORKER_HOST"] ?? "127.0.0.1";
   const workerId = `worker-${process.pid}-${randomUUID().slice(0, 8)}`;
   const audit = (event: Record<string, unknown>): void => {
@@ -130,6 +134,9 @@ export async function main(): Promise<number> {
   const githubQueue = new Queue(GITHUB_QUEUE, {
     connection: queueConnection,
   });
+  const analysisQueue = new Queue(ANALYSIS_QUEUE, {
+    connection: queueConnection,
+  });
 
   const analysisWorker = new Worker(
     ANALYSIS_QUEUE,
@@ -147,7 +154,11 @@ export async function main(): Promise<number> {
         workerId,
       );
     },
-    { connection: analysisConnection, concurrency: analysisConcurrency },
+    {
+      connection: analysisConnection,
+      concurrency: analysisConcurrency,
+      lockDuration: 120_000,
+    },
   );
   const githubWorker = new Worker(
     GITHUB_QUEUE,
@@ -163,6 +174,28 @@ export async function main(): Promise<number> {
         }
         for (const deliveryId of await store.listExpiredDeliveries(20)) {
           await store.requeueExpiredDelivery(deliveryId, nowIso);
+        }
+        // Queued-run backstop (M4 review): runs whose outbox job was
+        // lost before execution are re-enqueued from DB truth;
+        // claimRun CAS makes duplicates harmless.
+        const staleQueued = await store.listStaleQueuedRuns(
+          new Date(Date.now() - 60_000).toISOString(),
+          20,
+        );
+        for (const stale of staleQueued) {
+          await analysisQueue.add(
+            "analysis",
+            {
+              kind: "analysis",
+              runId: stale.runId,
+              workspaceId: stale.workspaceId,
+            },
+            {
+              jobId: `${stale.runId}-${randomUUID()}`,
+              removeOnComplete: { count: 100 },
+              removeOnFail: { count: 1000 },
+            },
+          );
         }
         if (githubDispatcher !== undefined) {
           await githubDispatcher.scanOnce({
@@ -195,7 +228,7 @@ export async function main(): Promise<number> {
       const data = job.data as { deliveryId?: string };
       if (typeof data.deliveryId !== "string") return;
       if (githubDispatcher === undefined) return;
-      if (job.name === "github-publish") {
+      if ((job.data as { kind?: string }).kind === "publish") {
         const record = await store.getGitHubDelivery(data.deliveryId);
         if (record !== null) {
           await githubDispatcher.publishById(record, workerId);
@@ -207,7 +240,11 @@ export async function main(): Promise<number> {
         workerId,
       );
     },
-    { connection: githubConnection, concurrency: githubConcurrency },
+    {
+      connection: githubConnection,
+      concurrency: githubConcurrency,
+      lockDuration: 120_000,
+    },
   );
   for (const worker of [analysisWorker, githubWorker]) {
     worker.on("failed", (job, error) => {
@@ -260,6 +297,7 @@ export async function main(): Promise<number> {
     await analysisWorker.close().catch(() => undefined);
     await githubWorker.close().catch(() => undefined);
     await githubQueue.close().catch(() => undefined);
+    await analysisQueue.close().catch(() => undefined);
     await new Promise<void>((resolve) => {
       server.close(() => resolve());
     }).catch(() => undefined);
@@ -271,14 +309,22 @@ export async function main(): Promise<number> {
 
   try {
     relay.start();
-    if (githubDispatcher !== undefined) {
-      // BullMQ v6 job schedulers replace the v5 repeat option.
-      await githubQueue.upsertJobScheduler(
-        "scanner",
-        { every: 60_000 },
-        { name: "scanner", data: {} },
-      );
-    }
+    // Registered unconditionally (H2 review): the scanner handler
+    // also owns the expired-lease sweep, which analysis-only workers
+    // still need; only the GitHub scanOnce call is config-gated.
+    // BullMQ v6 job schedulers replace the v5 repeat option.
+    await githubQueue.upsertJobScheduler(
+      "scanner",
+      { every: 60_000 },
+      {
+        name: "scanner",
+        data: {},
+        opts: {
+          removeOnComplete: { count: 100 },
+          removeOnFail: { count: 1000 },
+        },
+      },
+    );
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
       server.listen(workerPort, workerHost, () => resolve());

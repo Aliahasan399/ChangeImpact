@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { resolveScanConfig } from "@changeimpact/core";
 import {
   GitHubRestClient,
@@ -498,6 +499,17 @@ export class GitHubDispatcher {
   ): Promise<boolean> {
     const record = await this.store.getGitHubDelivery(deliveryId);
     if (record === null) return false;
+    // Due-state gate (M2 review): only freshly queued, due deliveries
+    // are claimed here; waiting-for-mirror transitions are the
+    // scanner's job, and nextRetryAt backs off duplicate jobs.
+    if (record.state !== "queued") return false;
+    if (
+      record.nextRetryAt !== undefined &&
+      record.nextRetryAt !== null &&
+      Date.parse(record.nextRetryAt) > Date.now()
+    ) {
+      return false;
+    }
     const claimed = await this.store.claimDelivery(
       deliveryId,
       claimedBy,
@@ -527,6 +539,21 @@ export class GitHubDispatcher {
         this.effectiveConfig,
         this.portsFor(claimed),
       );
+      this.audit({
+        event: "github.delivery.processed",
+        deliveryId,
+        outcome: outcome.kind,
+      });
+      if (leaseLost) {
+        // Stale-fence writes must not clobber the new owner (M3):
+        // skip the retry requeue and the publication entirely.
+        this.audit({
+          event: "github.delivery.lease_lost",
+          deliveryId,
+          claimedBy,
+        });
+        return true;
+      }
       if (
         outcome.kind === "failed" &&
         RETRYABLE_CODES.has(outcome.errorCode) &&
@@ -540,18 +567,6 @@ export class GitHubDispatcher {
           state: "queued",
           outcome: null,
           nextRetryAt: new Date(Date.now() + delay).toISOString(),
-        });
-      }
-      this.audit({
-        event: "github.delivery.processed",
-        deliveryId,
-        outcome: outcome.kind,
-      });
-      if (leaseLost) {
-        this.audit({
-          event: "github.delivery.lease_lost",
-          deliveryId,
-          claimedBy,
         });
       }
       if (
@@ -612,24 +627,42 @@ export class GitHubDispatcher {
       );
       return true;
     }
+    // Per-invocation owner (H1 review): a per-process owner would let
+    // two concurrent publishes in this process both acquire (the
+    // same-owner live lease falls through to a fence increment).
+    const owner = `publish-${claimedBy}-${randomUUID()}`;
     const fence = await pgStore.claimPublication({
       workspaceId: record.workspaceId,
       repositoryId: record.repositoryId,
       pullNumber: record.pullNumber,
-      claimedBy,
+      claimedBy: owner,
       leaseExpiresAt: new Date(Date.now() + 120_000).toISOString(),
     });
     if (fence === null) return false;
+    const renew = setInterval(() => {
+      void pgStore
+        .renewPublicationClaim({
+          workspaceId: record.workspaceId,
+          repositoryId: record.repositoryId,
+          pullNumber: record.pullNumber,
+          claimedBy: owner,
+          fenceToken: fence,
+          leaseExpiresAt: new Date(Date.now() + 120_000).toISOString(),
+        })
+        .catch(() => undefined);
+    }, 30_000);
+    renew.unref?.();
     try {
       await this.publishLocked(record);
       return true;
     } finally {
+      clearInterval(renew);
       await pgStore
         .releasePublication({
           workspaceId: record.workspaceId,
           repositoryId: record.repositoryId,
           pullNumber: record.pullNumber,
-          claimedBy,
+          claimedBy: owner,
           fenceToken: fence,
         })
         .catch(() => undefined);

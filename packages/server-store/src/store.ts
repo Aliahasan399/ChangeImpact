@@ -2171,7 +2171,7 @@ export class FileServerStore implements ServerStore, TokenAdminStore {
       const index = records.findIndex((r) => r.deliveryId === deliveryId);
       if (index < 0) return null;
       const current = records[index] as GitHubDeliveryRecord;
-      if (current.state !== "queued" && current.state !== "waiting-for-mirror") {
+      if (current.state !== "queued") {
         return null;
       }
       const next: GitHubDeliveryRecord = {
