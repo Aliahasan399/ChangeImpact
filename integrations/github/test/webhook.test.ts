@@ -76,7 +76,11 @@ describe("classifyWebhookDelivery", () => {
   });
 
   it("ignores non-actionable actions and non-PR events", () => {
-    expect(classifyWebhookDelivery("pull_request", prPayload("closed")).kind).toBe("ignored");
+    expect(classifyWebhookDelivery("pull_request", prPayload("closed"))).toEqual({
+      kind: "closed",
+      repositoryId: 111,
+      pullNumber: 12,
+    });
     expect(classifyWebhookDelivery("pull_request", prPayload("converted_to_draft")).kind).toBe("ignored");
     expect(classifyWebhookDelivery("push", { action: "x" }).kind).toBe("ignored");
   });

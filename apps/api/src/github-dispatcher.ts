@@ -69,7 +69,7 @@ export function buildEffectiveConfig(
   return {
     failOn: github.failOn,
     prCommentMaxFindings: github.prCommentMaxFindings,
-    scanConfig: resolveScanConfig({}),
+    scanConfig: resolveScanConfig(github.scanConfigInput ?? {}),
     policyVersion: GITHUB_POLICY_VERSION,
   };
 }
@@ -266,6 +266,11 @@ export class GitHubDispatcher {
       const client = new GitHubRestClient({
         tokenProvider: () =>
           this.tokenManager.getToken(
+            record.installationId ?? 0,
+            record.repositoryId,
+          ),
+        onUnauthorized: () =>
+          this.tokenManager.invalidate(
             record.installationId ?? 0,
             record.repositoryId,
           ),
@@ -483,6 +488,8 @@ export class GitHubDispatcher {
       return new GitHubRestClient({
         tokenProvider: () =>
           this.tokenManager.getToken(installationId, record.repositoryId),
+        onUnauthorized: () =>
+          this.tokenManager.invalidate(installationId, record.repositoryId),
         ...(this.options.fetchFn !== undefined
           ? { fetchFn: this.options.fetchFn }
           : {}),

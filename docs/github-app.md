@@ -49,6 +49,8 @@ CHANGEIMPACT_GITHUB_APP_PRIVATE_KEY_PATH=/path/outside/repo/key.pem
 CHANGEIMPACT_GITHUB_FAIL_ON=high                     # low|medium|high|critical (default high)
 CHANGEIMPACT_GITHUB_PR_COMMENT_MAX_FINDINGS=10       # 1..50
 CHANGEIMPACT_PUBLIC_BASE_URL=https://dashboard.example.com  # HTTPS non-loopback, for report links
+# optional scan-cap overrides (validated, defaults otherwise):
+# CHANGEIMPACT_GITHUB_SCAN_MAX_FILES=20000  (also _DIRECTORIES/_ENTRIES/_FILE_BYTES/_TOTAL_BYTES/_DEPTH/_GAPS)
 ```
 
 The API bind remains loopback by default. For real deliveries, front

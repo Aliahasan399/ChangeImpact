@@ -197,6 +197,30 @@ describe("webhook verification and inbox", () => {
     await app.close();
   });
 
+  it("supersedes a held draft record when the PR is closed", async () => {
+    const app = await makeApp(true);
+    const draftBody = prBody({
+      pull_request: {
+        number: 12,
+        draft: true,
+        head: { sha: SHA_B, repo: { id: 555, full_name: "fork/repo" } },
+        base: { sha: SHA_A, repo: { id: 111, full_name: "owner/repo" } },
+      },
+    });
+    const opened = await app.inject(webhookRequest(draftBody));
+    expect(opened.statusCode).toBe(202);
+    expect((await store.getGitHubDelivery(DELIVERY))?.state).toBe("held");
+    const closed = await app.inject(
+      webhookRequest(prBody({ action: "closed" }), {
+        delivery: "223e4567-e89b-42d3-a456-426614174000",
+      }),
+    );
+    expect(closed.statusCode).toBe(202);
+    expect(closed.json()).toMatchObject({ ignored: true, closed: true });
+    expect((await store.getGitHubDelivery(DELIVERY))?.state).toBe("superseded");
+    await app.close();
+  });
+
   it("acknowledges and ignores non-actionable events without recording", async () => {
     const app = await makeApp(true);
     const push = await app.inject(
@@ -206,7 +230,7 @@ describe("webhook verification and inbox", () => {
     expect(push.json()).toEqual({ ignored: true });
     const closed = await app.inject(webhookRequest(prBody({ action: "closed" })));
     expect(closed.statusCode).toBe(202);
-    expect(closed.json()).toEqual({ ignored: true });
+    expect(closed.json()).toMatchObject({ ignored: true, closed: true });
     expect(await store.getGitHubDelivery(DELIVERY)).toBeNull();
     await app.close();
   });

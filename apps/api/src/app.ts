@@ -488,6 +488,7 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
     options.analysisService ??
     new AnalysisService(store, config.maxConcurrentAnalyses, audit);
   const limiter = new FixedWindowRateLimiter();
+  const webhookLimiter = new FixedWindowRateLimiter();
   const app = Fastify({ bodyLimit: 1024 * 1024, logger: false });
   const githubDispatcher =
     config.github !== undefined
@@ -518,6 +519,19 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
       "content-security-policy",
       "default-src 'none'; frame-ancestors 'none'",
     );
+    // Webhook bucket runs before body parsing for EVERY method on the
+    // exact path (review A/LOW-4): non-POST floods must not bypass it.
+    const rawPath = request.url.split("?")[0] ?? request.url;
+    if (rawPath === "/v1/github/webhook") {
+      const retryAfter = webhookLimiter.check(
+        `github-webhook:${request.ip}`,
+        300,
+      );
+      if (retryAfter !== null) {
+        rateLimited(reply, retryAfter);
+        return;
+      }
+    }
     const origin = request.headers.origin;
     const allowed =
       origin !== undefined && config.corsOrigins.includes(origin);
@@ -2024,7 +2038,6 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
 
   if (config.github !== undefined) {
     const webhookSecret = config.github.app.webhookSecret;
-    const webhookLimiter = new FixedWindowRateLimiter();
 
     app.register(async (instance) => {
       // Route-scoped raw parser: exact bytes for HMAC, verified before
@@ -2038,14 +2051,7 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
       );
 
       instance.post("/v1/github/webhook", async (request, reply) => {
-        const retry = webhookLimiter.check(
-          `github-webhook:${request.ip}`,
-          300,
-        );
-        if (retry !== null) {
-          rateLimited(reply, retry);
-          return;
-        }
+        // Rate bucket already charged in onRequest (before parsing).
         const mediaType = (request.headers["content-type"] ?? "")
           .split(";")[0]
           ?.trim()
@@ -2105,6 +2111,24 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
         if (classification.kind === "ignored") {
           return reply.status(202).send({ ignored: true });
         }
+        if (classification.kind === "closed") {
+          const ws = await store.workspaceId();
+          const superseded = await store.supersedeOpenDeliveriesForPull(
+            ws,
+            classification.repositoryId,
+            classification.pullNumber,
+          );
+          audit({
+            event: "github.pull.closed",
+            deliveryId,
+            repositoryId: classification.repositoryId,
+            pullNumber: classification.pullNumber,
+            superseded,
+          });
+          return reply
+            .status(202)
+            .send({ ignored: true, closed: true, superseded });
+        }
         const event = classification.event;
         const workspaceId = await store.workspaceId();
         try {
@@ -2124,7 +2148,7 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
             // restart/env change reuse this exact gate decision.
             effectiveConfig: buildEffectiveConfig(
               config.github as NonNullable<typeof config.github>,
-            ) as unknown as Record<string, unknown>,
+            ),
           });
           audit({
             event: recorded.deduplicated

@@ -7,6 +7,7 @@ import {
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { ScanConfigSchema, type ScanConfig } from "@changeimpact/core";
 import { TOKEN_SCOPES, type TokenScope } from "@changeimpact/core/api";
 import { z } from "zod";
 
@@ -516,12 +517,12 @@ export type GitHubDeliveryState = (typeof GITHUB_DELIVERY_STATES)[number];
 const GITHUB_DELIVERY_TRANSITIONS: Readonly<
   Record<GitHubDeliveryState, readonly GitHubDeliveryState[]>
 > = {
-  queued: ["processing", "waiting-for-mirror", "held", "failed"],
+  queued: ["processing", "waiting-for-mirror", "held", "failed", "superseded"],
   processing: ["completed", "failed", "waiting-for-mirror", "superseded", "queued"],
   "waiting-for-mirror": ["queued", "failed", "completed"],
-  held: ["queued", "failed"],
+  held: ["queued", "failed", "superseded"],
   completed: ["superseded"],
-  failed: ["queued"],
+  failed: ["queued", "superseded"],
   superseded: [],
 };
 
@@ -548,7 +549,16 @@ export const GitHubDeliveryRecordSchema = z.strictObject({
   lastErrorCode: z.string().min(1).max(128).nullable(),
   runId: z.string().uuid().nullable(),
   semanticKey: z.string().regex(/^[a-f0-9]{64}$/u).nullable(),
-  effectiveConfig: z.record(z.string(), z.unknown()).nullable(),
+  // Strict operator-config shape (no secret-shaped keys can persist):
+  // mirrors EffectiveGitHubConfig in @changeimpact/github.
+  effectiveConfig: z
+    .strictObject({
+      failOn: z.enum(["low", "medium", "high", "critical"]),
+      prCommentMaxFindings: z.number().int().min(1).max(50),
+      scanConfig: ScanConfigSchema,
+      policyVersion: z.literal("github-policy/1"),
+    })
+    .nullable(),
   outcome: z
     .strictObject({
       kind: z.enum(["completed", "unsupported", "failed"]),
@@ -566,6 +576,12 @@ export const GitHubDeliveryRecordSchema = z.strictObject({
   updatedAt: z.string().min(1),
 });
 export type GitHubDeliveryRecord = z.infer<typeof GitHubDeliveryRecordSchema>;
+export interface GitHubEffectiveConfigRecord {
+  failOn: "low" | "medium" | "high" | "critical";
+  prCommentMaxFindings: number;
+  scanConfig: ScanConfig;
+  policyVersion: "github-policy/1";
+}
 export type GitHubDeliveryOutcome = NonNullable<
   GitHubDeliveryRecord["outcome"]
 >;
@@ -583,7 +599,7 @@ export interface NewGitHubDelivery {
   baseRepositoryId: number;
   headRepositoryId: number | null;
   /** Resolved operator config persisted at acceptance (ADR-034 A2/A7). */
-  effectiveConfig?: Record<string, unknown> | null | undefined;
+  effectiveConfig?: GitHubEffectiveConfigRecord | null | undefined;
 }
 
 const GitHubDeliveriesFileSchema = z.strictObject({
@@ -640,6 +656,15 @@ export interface CreatedToken {
   record: TokenRecord;
   /** Shown once at creation; never persisted. */
   rawToken: string;
+}
+
+/** Validate-on-write: never persist a record our own readers would reject. */
+function parseStoreWrite<T>(schema: z.ZodType<T>, value: unknown): T {
+  const result = schema.safeParse(value);
+  if (!result.success) {
+    throw new ServerStoreError("STORE_CONFIG", "Invalid GitHub store record.");
+  }
+  return result.data;
 }
 
 function sha256Hex(value: string): string {
@@ -1319,8 +1344,14 @@ export class FileServerStore {
       // grow past its cap through long-lived terminal residue.
       const nowMs = Date.now();
       const pruned = loaded.filter((r) => {
+        // Held records also age out under retention (closed-draft
+        // lifecycle events supersede them at acceptance; this bounds
+        // any residual leak).
         const terminal =
-          r.state === "completed" || r.state === "failed" || r.state === "superseded";
+          r.state === "completed" ||
+          r.state === "failed" ||
+          r.state === "superseded" ||
+          r.state === "held";
         if (!terminal) return true;
         const updatedMs = Date.parse(r.updatedAt);
         return !(
@@ -1342,10 +1373,22 @@ export class FileServerStore {
           : r,
       );
       const existing = records.find(
-        (r) => r.deliveryId === input.deliveryId,
+        (r) =>
+          r.deliveryId === input.deliveryId &&
+          r.workspaceId === input.workspaceId,
       );
       if (existing !== undefined) {
-        if (existing.state === "failed" && existing.attempts < MAX_GITHUB_ATTEMPTS) {
+        const terminalCodes = new Set([
+          "config-conflict",
+          "store-full",
+          "STORE_TOO_LARGE",
+          "STORE_CONFLICT",
+        ]);
+        if (
+          existing.state === "failed" &&
+          existing.attempts < MAX_GITHUB_ATTEMPTS &&
+          !terminalCodes.has(existing.lastErrorCode ?? "")
+        ) {
           // ADR-034 A7: redelivery of a retryable failed record requeues
           // it; publication progress resets so the new run publishes fresh.
           const requeuedRecord: GitHubDeliveryRecord = {
@@ -1409,7 +1452,10 @@ export class FileServerStore {
       };
       await writeJsonAtomic(this.githubDeliveriesPath(), {
         version: 1,
-        records: [...records, record],
+        records: [
+          ...records,
+          parseStoreWrite(GitHubDeliveryRecordSchema, record),
+        ],
       });
       return { record, deduplicated: false, requeued: false };
     });
@@ -1417,10 +1463,17 @@ export class FileServerStore {
 
   async getGitHubDelivery(
     deliveryId: string,
+    workspaceId?: string,
   ): Promise<GitHubDeliveryRecord | null> {
     if (!this.initialized) await this.init();
     const records = await this.loadGitHubDeliveries();
-    return records.find((r) => r.deliveryId === deliveryId) ?? null;
+    return (
+      records.find(
+        (r) =>
+          r.deliveryId === deliveryId &&
+          (workspaceId === undefined || r.workspaceId === workspaceId),
+      ) ?? null
+    );
   }
 
   async listGitHubDeliveries(
@@ -1433,6 +1486,42 @@ export class FileServerStore {
       .filter((r) => states === undefined || states.includes(r.state))
       .sort((a, b) => (a.receivedAt < b.receivedAt ? -1 : a.receivedAt > b.receivedAt ? 1 : 0))
       .slice(0, Math.max(1, Math.min(limit, 1000)));
+  }
+
+  /**
+   * Lifecycle supersede (closed PR): held drafts and still-queued
+   * deliveries for the PR become superseded without analysis.
+   */
+  async supersedeOpenDeliveriesForPull(
+    workspaceId: string,
+    repositoryId: number,
+    pullNumber: number,
+  ): Promise<number> {
+    if (!this.initialized) await this.init();
+    return withStoreLock(this.dir, async () => {
+      const records = await this.loadGitHubDeliveries();
+      const nowIso = new Date().toISOString();
+      let count = 0;
+      const next = records.map((r) => {
+        if (
+          r.workspaceId === workspaceId &&
+          r.repositoryId === repositoryId &&
+          r.pullNumber === pullNumber &&
+          (r.state === "held" || r.state === "queued")
+        ) {
+          count += 1;
+          return { ...r, state: "superseded" as const, updatedAt: nowIso };
+        }
+        return r;
+      });
+      if (count > 0) {
+        await writeJsonAtomic(this.githubDeliveriesPath(), {
+          version: 1,
+          records: next,
+        });
+      }
+      return count;
+    });
   }
 
   /** Deliveries whose publication has not finished (P7-4 sweep). */
@@ -1464,7 +1553,7 @@ export class FileServerStore {
       lastErrorCode?: string | null | undefined;
       runId?: string | null | undefined;
       semanticKey?: string | null | undefined;
-      effectiveConfig?: Record<string, unknown> | null | undefined;
+      effectiveConfig?: GitHubEffectiveConfigRecord | null | undefined;
       outcome?:
         | {
             kind: "completed" | "unsupported" | "failed";
@@ -1535,7 +1624,7 @@ export class FileServerStore {
         updatedAt: new Date().toISOString(),
       };
       const nextRecords = [...records];
-      nextRecords[index] = next;
+      nextRecords[index] = parseStoreWrite(GitHubDeliveryRecordSchema, next);
       await writeJsonAtomic(this.githubDeliveriesPath(), {
         version: 1,
         records: nextRecords,
@@ -1564,7 +1653,8 @@ export class FileServerStore {
         if (
           (record.state === "completed" ||
             record.state === "failed" ||
-            record.state === "superseded") &&
+            record.state === "superseded" ||
+            record.state === "held") &&
           Number.isFinite(updatedMs) &&
           now - updatedMs > GITHUB_DELIVERY_RETENTION_MS
         ) {
@@ -1633,7 +1723,7 @@ export class FileServerStore {
       };
       await writeJsonAtomic(this.githubBindingsPath(), {
         version: 1,
-        bindings: [...rest, binding],
+        bindings: [...rest, parseStoreWrite(GitHubBindingSchema, binding)],
       });
       return binding;
     });

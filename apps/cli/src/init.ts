@@ -40,6 +40,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Check out ChangeImpact (pinned)
         uses: actions/checkout@v4
@@ -47,6 +48,7 @@ jobs:
           repository: Aliahasan399/ChangeImpact
           ref: ${ref}
           path: .changeimpact-tool
+          persist-credentials: false
 
       - name: Install pnpm
         uses: pnpm/action-setup@v4
@@ -91,9 +93,46 @@ export interface InitResult {
 
 async function exists(filePath: string): Promise<boolean> {
   return fs
-    .stat(filePath)
+    .lstat(filePath)
     .then((stat) => stat.isFile())
     .catch(() => false);
+}
+
+/**
+ * Symlink confinement (review A/MEDIUM-2): every existing path component
+ * below the target directory must be a real directory/file — a symlink
+ * or junction would let writes escape the project.
+ */
+async function assertNoSymlinkComponents(
+  dir: string,
+  relativeParts: readonly string[],
+): Promise<void> {
+  let current = dir;
+  for (const part of relativeParts) {
+    current = path.join(current, part);
+    const stat = await fs.lstat(current).catch(() => undefined);
+    if (stat !== undefined && stat.isSymbolicLink()) {
+      throw new ChangeImpactError(
+        "E_USAGE",
+        `Refusing to follow symlinked path component: ${part}`,
+      );
+    }
+  }
+}
+
+async function writeInitFile(
+  filePath: string,
+  content: string,
+  force: boolean,
+): Promise<void> {
+  const stat = await fs.lstat(filePath).catch(() => undefined);
+  if (stat !== undefined) {
+    // Regular file (symlinks rejected earlier) or --force overwrite:
+    // unlink first so the create below is exclusive and never follows.
+    await fs.unlink(filePath);
+  }
+  void force;
+  await fs.writeFile(filePath, content, { encoding: "utf8", flag: "wx" });
 }
 
 export async function executeInit(
@@ -119,6 +158,17 @@ export async function executeInit(
   const tsConfig = path.join(dir, "changeimpact.config.ts");
   const workflowDir = path.join(dir, ".github", "workflows");
   const workflowPath = path.join(workflowDir, "changeimpact.yml");
+  await assertNoSymlinkComponents(dir, ["changeimpact.config.json"]);
+  await assertNoSymlinkComponents(dir, ["changeimpact.config.ts"]);
+  if (options.githubActions === true) {
+    await assertNoSymlinkComponents(dir, [".github"]);
+    await assertNoSymlinkComponents(dir, [".github", "workflows"]);
+    await assertNoSymlinkComponents(dir, [
+      ".github",
+      "workflows",
+      "changeimpact.yml",
+    ]);
+  }
   const anyExisting = (await exists(jsonConfig)) || (await exists(tsConfig));
   if (anyExisting && options.force !== true) {
     throw new ChangeImpactError(
@@ -149,7 +199,7 @@ export const config = {
   noNetwork: false,
 };
 `;
-    await fs.writeFile(tsConfig, content, "utf8");
+    await writeInitFile(tsConfig, content, options.force === true);
     created.push("changeimpact.config.ts");
     // Discovery prefers JSON: remove a stale JSON starter under --force
     // so the new TS config is the effective one.
@@ -158,22 +208,22 @@ export const config = {
       print("Removed changeimpact.config.json\n");
     }
   } else {
-    await fs.writeFile(
+    await writeInitFile(
       jsonConfig,
       `${JSON.stringify(STARTER_CONFIG, null, 2)}\n`,
-      "utf8",
+      options.force === true,
     );
     created.push("changeimpact.config.json");
   }
 
   if (options.githubActions === true) {
     await fs.mkdir(workflowDir, { recursive: true });
-    await fs.writeFile(
+    await writeInitFile(
       workflowPath,
       renderGithubActionsWorkflow(
         options.githubActionsRef ?? DEFAULT_WORKFLOW_REF,
       ),
-      "utf8",
+      options.force === true,
     );
     created.push(".github/workflows/changeimpact.yml");
   }

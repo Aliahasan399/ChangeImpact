@@ -29,6 +29,26 @@ export interface GitHubClientOptions {
   sleepFn?: (ms: number) => Promise<void>;
   timeoutMs?: number;
   maxResponseBytes?: number;
+  /** Called on 401 so callers can invalidate cached credentials. */
+  onUnauthorized?: (() => void) | undefined;
+}
+
+function assertPositiveId(value: number, label: string): void {
+  if (!Number.isSafeInteger(value) || value <= 0) {
+    throw new GitHubIntegrationError(
+      "github_config_invalid",
+      `GitHub API ${label} is invalid.`,
+    );
+  }
+}
+
+function assertSha(value: string): void {
+  if (!/^[0-9a-f]{40}$/iu.test(value)) {
+    throw new GitHubIntegrationError(
+      "github_config_invalid",
+      "GitHub API commit SHA is invalid.",
+    );
+  }
 }
 
 export interface GitHubRequestOptions {
@@ -112,10 +132,12 @@ export class GitHubRestClient {
   readonly #sleepFn: (ms: number) => Promise<void>;
   readonly #timeoutMs: number;
   readonly #maxResponseBytes: number;
+  readonly #onUnauthorized: (() => void) | undefined;
   rateLimit: GitHubRateLimit | null = null;
 
   constructor(options: GitHubClientOptions) {
     this.#tokenProvider = options.tokenProvider;
+    this.#onUnauthorized = options.onUnauthorized;
     this.#fetchFn = options.fetchFn ?? fetch;
     this.#sleepFn =
       options.sleepFn ??
@@ -139,7 +161,7 @@ export class GitHubRestClient {
         "GitHub API path is invalid.",
       );
     }
-    for (const segment of path.split("/")) {
+    for (const segment of (path.split("?")[0] ?? path).split("/")) {
       let decoded: string;
       try {
         decoded = decodeURIComponent(segment);
@@ -149,7 +171,15 @@ export class GitHubRestClient {
           "GitHub API path is invalid.",
         );
       }
-      if (decoded === "." || decoded === ".." || decoded.includes("\\")) {
+      if (
+        decoded === "." ||
+        decoded === ".." ||
+        decoded.includes("\\") ||
+        decoded.includes("/") ||
+        decoded.includes("?") ||
+        decoded.includes("#") ||
+        /[\p{Cc}\p{Cf}]/u.test(decoded)
+      ) {
         throw new GitHubIntegrationError(
           "github_config_invalid",
           "GitHub API path is invalid.",
@@ -221,6 +251,7 @@ export class GitHubRestClient {
         );
       }
       if (!response.ok) {
+        if (response.status === 401) this.#onUnauthorized?.();
         throw new GitHubIntegrationError(
           response.status === 404
             ? "github_not_found"
@@ -252,6 +283,8 @@ export class GitHubRestClient {
     repositoryId: number,
     pullNumber: number,
   ): Promise<{ headSha: string; baseSha: string }> {
+    assertPositiveId(repositoryId, "repository ID");
+    assertPositiveId(pullNumber, "pull request number");
     const data = await this.request<unknown>(
       "GET",
       `/repositories/${repositoryId}/pulls/${pullNumber}`,
@@ -281,8 +314,10 @@ export class GitHubRestClient {
     repositoryId: number,
     headSha: string,
     checkName: string,
-  ): Promise<Array<{ id: number; externalId: string | null }>> {
-    const out: Array<{ id: number; externalId: string | null }> = [];
+  ): Promise<Array<{ id: number; externalId: string | null; status: string | null }>> {
+    assertPositiveId(repositoryId, "repository ID");
+    assertSha(headSha);
+    const out: Array<{ id: number; externalId: string | null; status: string | null }> = [];
     for (let page = 1; page <= 3; page += 1) {
       const data = await this.request<unknown>(
         "GET",
@@ -304,6 +339,8 @@ export class GitHubRestClient {
               typeof run["external_id"] === "string"
                 ? run["external_id"]
                 : null,
+            status:
+              typeof run["status"] === "string" ? run["status"] : null,
           });
         }
       }
@@ -325,6 +362,8 @@ export class GitHubRestClient {
       annotations?: CheckAnnotationInput[] | undefined;
     },
   ): Promise<{ id: number }> {
+    assertPositiveId(repositoryId, "repository ID");
+    assertSha(input.headSha);
     const data = await this.request<unknown>(
       "POST",
       `/repositories/${repositoryId}/check-runs`,
@@ -365,6 +404,8 @@ export class GitHubRestClient {
     repositoryId: number,
     pullNumber: number,
   ): Promise<Array<{ id: number; body: string; authorLogin: string | null }>> {
+    assertPositiveId(repositoryId, "repository ID");
+    assertPositiveId(pullNumber, "pull request number");
     const out: Array<{ id: number; body: string; authorLogin: string | null }> = [];
     // Bounded search (30 pages x 100): persisted-id path is primary;
     // list search is the crash-recovery fallback (ADR-034 A11/F6).
@@ -399,6 +440,8 @@ export class GitHubRestClient {
     repositoryId: number,
     commentId: number,
   ): Promise<{ id: number; body: string; authorLogin: string | null } | null> {
+    assertPositiveId(repositoryId, "repository ID");
+    assertPositiveId(commentId, "comment ID");
     try {
       const data = await this.request<unknown>(
         "GET",
@@ -435,6 +478,8 @@ export class GitHubRestClient {
     pullNumber: number,
     body: string,
   ): Promise<{ id: number }> {
+    assertPositiveId(repositoryId, "repository ID");
+    assertPositiveId(pullNumber, "pull request number");
     const data = await this.request<unknown>(
       "POST",
       `/repositories/${repositoryId}/issues/${pullNumber}/comments`,
@@ -455,6 +500,8 @@ export class GitHubRestClient {
     commentId: number,
     body: string,
   ): Promise<void> {
+    assertPositiveId(repositoryId, "repository ID");
+    assertPositiveId(commentId, "comment ID");
     await this.request(
       "PATCH",
       `/repositories/${repositoryId}/issues/comments/${commentId}`,
@@ -473,6 +520,8 @@ export class GitHubRestClient {
       annotations?: CheckAnnotationInput[] | undefined;
     },
   ): Promise<void> {
+    assertPositiveId(repositoryId, "repository ID");
+    assertPositiveId(checkId, "check run ID");
     await this.request(
       "PATCH",
       `/repositories/${repositoryId}/check-runs/${checkId}`,

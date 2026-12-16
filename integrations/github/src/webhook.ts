@@ -80,6 +80,11 @@ export interface NormalizedPullRequestEvent {
 
 export type WebhookClassification =
   | { kind: "pull_request"; event: NormalizedPullRequestEvent }
+  | {
+      kind: "closed";
+      repositoryId: number;
+      pullNumber: number;
+    }
   | { kind: "ignored" };
 
 export class WebhookPayloadError extends Error {
@@ -122,6 +127,15 @@ export function classifyWebhookDelivery(
     );
   }
   const data = parsed.data;
+  if (data.action === "closed") {
+    // Lifecycle event (ADR-034 review): supersedes held/queued records
+    // for the PR at acceptance so closed drafts never leak inbox slots.
+    return {
+      kind: "closed",
+      repositoryId: data.repository.id,
+      pullNumber: data.pull_request.number,
+    };
+  }
   const actionable = (PULL_REQUEST_ACTIONS as readonly string[]).includes(
     data.action,
   );

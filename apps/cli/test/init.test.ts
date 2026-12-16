@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -113,6 +113,21 @@ describe("changeimpact init", () => {
       path.join(dir, "changeimpact.config.ts"),
     );
     expect(config.failOn).toBe("high");
+  });
+
+  it("refuses to follow symlinked components out of the target directory", async () => {
+    const dir = tempDir();
+    const outside = tempDir();
+    try {
+      symlinkSync(outside, path.join(dir, ".github"), "junction");
+    } catch {
+      return; // platform without symlink permission: confinement untestable here
+    }
+    await expect(
+      executeInit(dir, { githubActions: true, print: () => undefined }),
+    ).rejects.toMatchObject({ code: "E_USAGE" });
+    expect(existsSync(path.join(outside, "workflows", "changeimpact.yml"))).toBe(false);
+    expect(existsSync(path.join(dir, "changeimpact.config.json"))).toBe(false);
   });
 
   it("runs end-to-end through the built CLI binary", { timeout: 120_000 }, async () => {

@@ -113,8 +113,16 @@ function changeReport(): ChangeReport {
       {
         id: "fc1",
         kind: "modified",
-        newPath: { display: "src/a.ts", decoded: "src/a.ts" },
-        oldPath: { display: "src/a.ts", decoded: "src/a.ts" },
+        newPath: {
+          display: "src/a.ts",
+          rawBase64: Buffer.from("src/a.ts", "utf8").toString("base64"),
+          rawDigest: "d".repeat(64),
+        },
+        oldPath: {
+          display: "src/a.ts",
+          rawBase64: Buffer.from("src/a.ts", "utf8").toString("base64"),
+          rawDigest: "d".repeat(64),
+        },
         modeChanged: false,
         binary: false,
         hunks: [{ id: "h1", oldStart: 1, oldLines: 3, newStart: 1, newLines: 6 }],

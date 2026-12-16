@@ -11,8 +11,11 @@ an offline `--no-network` guard, a pinned GitHub Actions example, and
 a GitHub App integration (`integrations/github` + API webhook
 endpoint) that verifies signed deliveries, durably inboxes them,
 analyzes pinned base/head commits from a registered local mirror with
-the shared engine, and publishes exactly one updated PR comment and
-one Check Run (with evidence-backed annotations) per PR head.
+the shared engine, and publishes one updated PR comment and one
+Check Run (with evidence-backed annotations) per PR head — the
+intended convergence property, enforced by marker/`external_id`
+upserts, persisted ids, and per-PR serialization (residual
+duplicate-window caveats are listed in §N).
 
 No live GitHub App was registered and no real credentials exist in
 this repository; live installation and HTTPS delivery remain operator
@@ -173,8 +176,9 @@ CRITICAL/HIGH at phase gate; LOW residuals in §N).
 Webhook acceptance (verify+parse+durable persist) median 35.8 ms /
 p95 54.3 ms in-process (n=30, local). Analysis time is engine-bound
 (Phase 3/4 numbers in `docs/PERFORMANCE.md`); publication is a handful
-of bounded API calls per PR (token cached, 2 PR reads, ≤3-page comment
-search only on recovery, check upserts with ≤50-annotation batches).
+of bounded API calls per PR (token cached, 2 PR reads, comment
+list-search bounded at 30 pages on first publish/recovery only,
+check upserts with ≤50-annotation batches).
 All queues/caps are hard bounds (inbox 10k records/16 MiB file cap,
 30-day prune, maxConcurrent analyses, publish attempts ≤5 with
 backoff, waiting window ~22.5 h).
@@ -223,7 +227,8 @@ post-merge CI for `1df03aa` and the P7-5 merge.
 
 ## P. Final assessment
 
-**APPROVED AND MERGED — PHASE 7 COMPLETE** (pending the §O fill-in
-follow-up that records the P7-5 merge commit and final post-merge CI;
-all implementation, security, testing, review, and CI gates for
-P7-0…P7-4 are closed, and P7-5 gates are recorded in §M at merge).
+**IMPLEMENTED — AWAITING CI OR MERGE** for P7-5 at the time this
+report landed; the immediate follow-up docs commit after the P7-5
+merge (§O fill-in) flips this assessment with the recorded evidence.
+All implementation, security, testing, and review gates for
+P7-0…P7-4 are closed (§M).
