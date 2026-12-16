@@ -9,17 +9,17 @@ never assume a command succeeded or failed.
 | --- | --- |
 | Phase | 8 — Production hardening, PostgreSQL, workers, supply chain, v1 |
 | Starting commit | `e43793e` (verified = origin/main at P8-0 start) |
-| Current milestone | P8-5 observability, metrics, audit, retention |
-| Current branch | `feat/phase8-p8-5-observability` |
-| Base commit | `cbe2400` (P8-4 merge; exact-head CI 12/12, post-merge CI 6/6) |
-| Last verified task | P8-5 implemented: @changeimpact/observability (pino 10.4.0 with root+nested redaction, prom-client 15.1.3 registry, route-template/metrics helpers), API pino audit + dual-sink AuditEvent writes + `/metrics` (optional bearer) + HTTP hooks, worker pino audit + `/metrics` + job counters + daily retention scheduler, AuditEvent table + migration, PG `recordAuditEvent`/`listAuditEvents`/`runRetention` (batched, dry-run) |
-| Uncommitted changes | P8-5 implementation (this commit) |
-| Tests last run | observability unit + API metrics 8/8; PG audit/retention + API dual-sink pending clean rerun |
-| Last passing commit | `cbe2400` (P8-4 merge) |
-| Reviewer status | P8-5 pending |
-| PR status | P8-5 pending |
-| CI status | pending |
-| Next exact action | PG tests green → commit/push → independent review → fix → PR → CI → merge → P8-6 (Docker/Compose) |
+| Current milestone | P8-6 Docker/Compose self-hosting |
+| Current branch | `feat/phase8-p8-6-containers` |
+| Base commit | `25df59d` (P8-5 merge; exact-head CI 12/12; post-merge CI poll running) |
+| Last verified task | P8-6 implemented + smoke-verified: Dockerfile multi-stage (builder → runtime non-root node; targets api/worker/web/migrate; base node:24.22-bookworm-slim pinned — alpine node image failed to exec locally, deviation noted), ./data owned by node, compose core + github profile, .env.example, docs/SELF_HOSTING.md. Local smoke: 4 images built; `docker compose up` core stack → all healthy; migrate apply all 4 migrations exit 0; api /health 200 /ready 200 /metrics 200; web /login 200; worker /readyz ready; in-container CLI token bootstrap printed once |
+| Uncommitted changes | P8-6 files (this commit) |
+| Tests last run | P8-5 final: forced tsc/lint clean; unit 16/16; serial PG 31/31; e7cf377 CI 12/12; P8-5 post-merge CI 6/6 |
+| Last passing commit | `25df59d` (P8-5 merge) |
+| Reviewer status | P8-6 pending |
+| PR status | P8-6 pending |
+| CI status | compose smoke verified locally; CI runs existing gates only (no Docker build job) |
+| Next exact action | Commit/push → PR → independent review → fix → CI → merge → P8-7 |
 | Known blockers | No npm ownership/trusted-publisher config (publication step may remain operator prerequisite); local Node 26 vs CI Node 24 (CI authoritative) |
 
 ## Milestone log
@@ -107,4 +107,15 @@ never assume a command succeeded or failed.
   optional CHANGEIMPACT_METRICS_TOKEN; worker daily retention job
   (CHANGEIMPACT_RETENTION_DRY_RUN=1 for dry-run); telemetry remains
   off (no external sink).
+- P8-5 closed: PR #55 merged `25df59d`; exact-head CI 12/12. Review:
+  CHANGES REQUIRED (F1–F12: worker/CLI audit dual-sink gaps, shallow
+  redaction, correlation ids, readiness pinning, retention TOCTOU +
+  in-band prune) → fix pass `e7cf377` → confirmation APPROVE.
+- P8-6 containers (branch `feat/phase8-p8-6-containers`, base
+  `25df59d`): Dockerfile targets api/worker/web/migrate; compose core
+  + `github` profile; docs/SELF_HOSTING.md; local smoke green (4
+  images built, healthy stack, /ready + worker /readyz ready, token
+  bootstrap OK). Deviation: node:24.22-bookworm-slim instead of
+  node:24-alpine (local Docker exec-format failure on the Alpine
+  node image; pinned minor tag retained).
 - (entries appended per milestone with PR/merge/CI evidence)
