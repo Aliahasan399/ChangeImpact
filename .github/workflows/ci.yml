@@ -241,3 +241,48 @@ jobs:
 
       - name: PostgreSQL adapter + CLI bootstrap tests
         run: pnpm exec vitest run --no-file-parallelism packages/postgres-store/test/postgres-store.test.ts packages/postgres-store/test/migrate-storage.test.ts packages/postgres-store/test/outbox-relay.test.ts apps/cli/test/server-token-postgres.test.ts apps/api/test/postgres-app.test.ts apps/worker/test/postgres-worker.test.ts apps/worker/test/github-worker.test.ts
+
+  clean-install:
+    name: clean-install / ${{ matrix.os }} / Node 24
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    env:
+      TURBO_TELEMETRY_DISABLED: "1"
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - windows-latest
+          # Intel macOS runner: hosted arm64 macOS capacity was unavailable
+          # for this repository on 2026-12-16 (jobs never acquired a runner).
+          - macos-15-intel
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.9.0
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: Build
+        run: pnpm build
+
+      - name: Pack publishable CLI closure
+        run: node scripts/release/pack-cli.mjs release-artifacts/cli
+
+      - name: Verify packed manifests, licenses, and contents
+        run: node scripts/release/verify-cli-packages.mjs release-artifacts/cli
+
+      - name: Clean-room npm install and packaged CLI smoke
+        run: node scripts/release/smoke-install-cli.mjs release-artifacts/cli

@@ -20,7 +20,7 @@ import { compilerPath } from "./paths.js";
 import { loadProjectOptions } from "./project.js";
 import { extractSymbols } from "./symbols.js";
 
-export const ANALYZER_TS_VERSION = "0.1.0";
+export const ANALYZER_TS_VERSION = "1.0.0";
 
 export interface AnalyzerOptions {
   maxSymbols?: number;

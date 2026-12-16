@@ -5,6 +5,7 @@ test-results/
 playwright-report/
 .turbo/
 coverage/
+release-artifacts/
 *.tsbuildinfo
 .DS_Store
 .changeimpact/

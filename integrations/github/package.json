@@ -1,6 +1,6 @@
 {
   "name": "@changeimpact/github",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
   "main": "./dist/index.js",
@@ -11,7 +11,9 @@
       "import": "./dist/index.js"
     }
   },
-  "files": ["dist"],
+  "files": [
+    "dist"
+  ],
   "scripts": {
     "build": "tsc -b",
     "typecheck": "tsc -b --pretty false"
@@ -20,5 +22,6 @@
     "@changeimpact/core": "workspace:*",
     "@changeimpact/report": "workspace:*",
     "zod": "4.6.7"
-  }
+  },
+  "license": "MIT"
 }

@@ -223,7 +223,7 @@
   ],
   "gaps": [],
   "scan": {
-    "analyzerVersion": "0.1.0",
+    "analyzerVersion": "1.0.0",
     "edgeCount": 13,
     "externalImports": 1,
     "fileCount": 4,
@@ -234,7 +234,7 @@
       "tsx": 0,
       "typescript": 4
     },
-    "scannerVersion": "0.1.0",
+    "scannerVersion": "1.0.0",
     "symbolCount": 13,
     "testFiles": 1,
     "unresolvedImports": 0
@@ -479,6 +479,6 @@
   "tool": {
     "name": "changeimpact",
     "phase": "repository-intelligence",
-    "version": "0.1.0"
+    "version": "1.0.0"
   }
 }

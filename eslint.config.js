@@ -10,6 +10,7 @@ export default tseslint.config(
       "**/.next/**",
       "**/src/generated/**",
       "fixtures/**",
+      "release-artifacts/**",
     ],
   },
   eslint.configs.recommended,

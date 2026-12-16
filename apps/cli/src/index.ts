@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { promises as fs } from "node:fs";
+import { promises as fs, realpathSync } from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline/promises";
 import { pathToFileURL } from "node:url";
@@ -91,7 +91,7 @@ export {
   type RunChangeAnalysisResult,
 } from "@changeimpact/engine";
 
-export const CLI_VERSION = "0.1.0";
+export const CLI_VERSION = "1.0.0";
 
 export interface ScanCommandOptions {
   format?: string;
@@ -1902,10 +1902,19 @@ export async function main(
 }
 
 const invokedPath = process.argv[1];
-if (
-  invokedPath !== undefined &&
-  import.meta.url === pathToFileURL(path.resolve(invokedPath)).href
-) {
+
+function isDirectInvocation(invoked: string): boolean {
+  // npm links bin entries through a symlink on POSIX (node_modules/.bin/
+  // changeimpact). Resolve the real path so the guard still matches
+  // import.meta.url when the CLI is started through that link.
+  try {
+    return import.meta.url === pathToFileURL(realpathSync(invoked)).href;
+  } catch {
+    return import.meta.url === pathToFileURL(path.resolve(invoked)).href;
+  }
+}
+
+if (invokedPath !== undefined && isDirectInvocation(invokedPath)) {
   main()
     .then((code) => {
       process.exitCode = code;

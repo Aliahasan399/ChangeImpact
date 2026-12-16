@@ -147,7 +147,7 @@ describe("buildChangeReport", () => {
     expect(parseChangeReport(report)).toEqual(report);
     expect(report.tool).toEqual({
       name: "changeimpact",
-      version: "0.1.0",
+      version: "1.0.0",
       phase: "git-intelligence",
     });
     expect(report.scan).toMatchObject({

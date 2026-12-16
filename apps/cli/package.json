@@ -1,14 +1,17 @@
 {
   "name": "@changeimpact/cli",
-  "version": "0.1.0",
-  "private": true,
+  "version": "1.0.0",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "bin": {
     "changeimpact": "./dist/index.js"
   },
-  "files": ["dist"],
+  "files": [
+    "dist",
+    "!dist/**/*.map",
+    "!dist/.tsbuildinfo"
+  ],
   "scripts": {
     "build": "tsc -b",
     "typecheck": "tsc -b --pretty false"
@@ -26,5 +29,29 @@
     "commander": "15.1.0",
     "typescript": "6.0.3",
     "zod": "4.6.7"
+  },
+  "license": "MIT",
+  "description": "ChangeImpact CLI: deterministic change impact analysis for TypeScript and JavaScript repositories.",
+  "keywords": [
+    "change-impact",
+    "cli",
+    "impact-analysis",
+    "typescript",
+    "risk"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Aliahasan399/ChangeImpact.git",
+    "directory": "apps/cli"
+  },
+  "homepage": "https://github.com/Aliahasan399/ChangeImpact#readme",
+  "bugs": {
+    "url": "https://github.com/Aliahasan399/ChangeImpact/issues"
   }
 }
