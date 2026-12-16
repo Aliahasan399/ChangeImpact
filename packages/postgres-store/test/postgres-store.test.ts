@@ -398,17 +398,20 @@ describePg("PostgresServerStore (disposable PostgreSQL)", () => {
 
   it("deduplicates, claims, and requeues GitHub deliveries", async () => {
     const deliveryId = randomUUID();
+    // Per-run unique repository id so residue from earlier local runs
+    // against a reused database cannot skew the supersede count.
+    const repoId = 9000 + Math.floor(Math.random() * 1_000_000);
     const input = {
       deliveryId,
       workspaceId,
       installationId: 42,
-      repositoryId: 9001,
+      repositoryId: repoId,
       pullNumber: 7,
       action: "opened",
       draft: false,
       baseSha: "a".repeat(40),
       headSha: "b".repeat(40),
-      baseRepositoryId: 9001,
+      baseRepositoryId: repoId,
       headRepositoryId: null,
     };
     const recorded = await store.recordGitHubDelivery(input);
@@ -495,10 +498,55 @@ describePg("PostgresServerStore (disposable PostgreSQL)", () => {
     expect(unpublished.some((r) => r.deliveryId === pubId)).toBe(true);
     expect(unpublished.some((r) => r.deliveryId === silentId)).toBe(false);
 
+    // Regression (confirmation LOW): >limit explicitly-nulled-outcome
+    // completions received BEFORE an eligible completion must not
+    // starve it out of a small-limit listing. Clear unpublished
+    // residue first so the assertion is deterministic on reused DBs.
+    const cleanupPool = new pg.Pool({
+      connectionString: DATABASE_URL as string,
+    });
+    try {
+      await cleanupPool.query(
+        `DELETE FROM github_deliveries
+         WHERE state IN ('completed','failed') AND "publishedAt" IS NULL`,
+      );
+    } finally {
+      await cleanupPool.end();
+    }
+    for (let i = 0; i < 3; i += 1) {
+      const nulledId = randomUUID();
+      await store.recordGitHubDelivery({
+        ...input,
+        deliveryId: nulledId,
+        repositoryId: 9102,
+        pullNumber: 10 + i,
+      });
+      await store.claimDelivery(nulledId, "worker-pg", lease);
+      await store.updateGitHubDelivery(nulledId, {
+        state: "completed",
+        outcome: { kind: "completed", reason: null, conclusion: "success" },
+      });
+      await store.updateGitHubDelivery(nulledId, { outcome: null });
+    }
+    const lateId = randomUUID();
+    await store.recordGitHubDelivery({
+      ...input,
+      deliveryId: lateId,
+      repositoryId: 9102,
+      pullNumber: 99,
+    });
+    await store.claimDelivery(lateId, "worker-pg", lease);
+    await store.updateGitHubDelivery(lateId, {
+      state: "completed",
+      outcome: { kind: "completed", reason: null, conclusion: "success" },
+    });
+    const small = await store.listUnpublishedGitHubDeliveries(2);
+    expect(small.some((r) => r.deliveryId === lateId)).toBe(true);
+
     expect(await store.getGitHubDelivery(deliveryId, randomUUID())).toBeNull();
     const superseded = await store.supersedeOpenDeliveriesForPull(
       workspaceId,
-      9001,
+      repoId,
       7,
     );
     expect(superseded).toBe(1);

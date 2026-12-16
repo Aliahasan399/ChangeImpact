@@ -1408,19 +1408,22 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
   ): Promise<GitHubDeliveryRecord[]> {
     if (!this.initialized) await this.init();
     const take = Math.max(1, Math.min(limit, 1000));
-    // Outcome-not-null is pushed into SQL (MEDIUM-4 review): our
-    // writers store SQL NULL (DbNull) for absent outcomes, so
-    // `not: Prisma.DbNull` excludes them before the LIMIT — null-
-    // outcome rows can no longer starve eligible publications. The
-    // in-memory filter below stays as a belt-and-braces guard for
-    // JSON-null rows.
+    // Outcome-not-null is pushed into SQL (MEDIUM-4 review): exclude
+    // BOTH null representations — SQL NULL (DbNull, absent outcome)
+    // and JSON 'null' (JsonNull, outcome explicitly nulled by patch
+    // or redelivery-requeue) — before the LIMIT, so null-outcome rows
+    // can never starve eligible publications. The in-memory filter
+    // below stays as a belt-and-braces guard.
     const rows: DbDeliveryRow[] =
       await this.prisma.gitHubDelivery.findMany({
         where: {
           state: { in: ["completed", "failed"] },
           publishedAt: null,
           publishAttempts: { lt: MAX_GITHUB_ATTEMPTS },
-          outcome: { not: Prisma.DbNull },
+          AND: [
+            { outcome: { not: Prisma.DbNull } },
+            { outcome: { not: Prisma.JsonNull } },
+          ],
         },
         orderBy: [{ receivedAt: "asc" }, { deliveryId: "asc" }],
         take,
