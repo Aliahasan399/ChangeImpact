@@ -10,6 +10,22 @@ import type {
  * inject headings/HTML, or impersonate ChangeImpact sections.
  */
 
+/** Render-time revalidation: never emit a link we cannot prove safe. */
+function isSafeDashboardLink(baseUrl: string, runId: string): boolean {
+  if (!/^[0-9a-f-]{36}$/iu.test(runId)) return false;
+  try {
+    const url = new URL(baseUrl);
+    return (
+      url.protocol === "https:" &&
+      url.username.length === 0 &&
+      url.password.length === 0 &&
+      url.origin === baseUrl.replace(/\/+$/u, "")
+    );
+  } catch {
+    return false;
+  }
+}
+
 export const MAX_COMMENT_CHARS = 65_000;
 export const MAX_ANNOTATIONS_PER_REQUEST = 50;
 
@@ -26,10 +42,15 @@ export function escapeCommentText(value: string): string {
     .replace(/\s+/gu, " ")
     .trim();
   const escaped = singleLine
+    .replace(/\\/gu, "\\\\")
     .replace(/`/gu, "'")
     .replace(/</gu, "&lt;")
     .replace(/>/gu, "&gt;")
-    .replace(/\|/gu, "\\|");
+    .replace(/\|/gu, "\\|")
+    .replace(/\[/gu, "\\[")
+    .replace(/\]/gu, "\\]")
+    .replace(/\(/gu, "\\(")
+    .replace(/\)/gu, "\\)");
   return escaped.startsWith("#") ? `\\${escaped}` : escaped;
 }
 
@@ -145,9 +166,13 @@ export function renderPrComment(input: RenderPrCommentInput): string {
       "",
       `Gate: **${input.conclusion}** (--fail-on ${escapeCommentText(input.failOn)}${input.reason !== null ? `, ${escapeCommentText(input.reason)}` : ""})`,
     );
-    if (input.publicBaseUrl !== undefined && input.runId !== undefined) {
+    if (
+      input.publicBaseUrl !== undefined &&
+      input.runId !== undefined &&
+      isSafeDashboardLink(input.publicBaseUrl, input.runId)
+    ) {
       lines.push(
-        `Report: [ChangeImpact dashboard](${input.publicBaseUrl}/runs/${input.runId})`,
+        `Report: [ChangeImpact dashboard](${input.publicBaseUrl}/runs/${encodeURIComponent(input.runId)})`,
       );
     }
     const body = lines.join("\n");
@@ -169,6 +194,17 @@ export interface CheckAnnotation {
   message: string;
 }
 
+/** A decoded path GitHub will accept verbatim as an annotation target. */
+function isSafeAnnotationPath(decoded: string): boolean {
+  return (
+    decoded.length > 0 &&
+    !decoded.startsWith("/") &&
+    !decoded.includes("\\") &&
+    !/[\p{Cc}\p{Cf}]/u.test(decoded) &&
+    !decoded.split("/").some((s) => s === "" || s === "." || s === "..")
+  );
+}
+
 export interface AnnotationMapping {
   annotations: CheckAnnotation[];
   unannotatedCount: number;
@@ -183,10 +219,21 @@ export function buildAnnotations(
   impact: ImpactReportV11,
   change: ChangeReport,
 ): AnnotationMapping {
+  // Key ranges by the DECODED path GitHub expects; evidence rows carry
+  // the display (escaped) form, mapped here. Paths whose decoded form
+  // is not a safe relative POSIX path are never annotated.
   const rangesByPath = new Map<string, Array<{ start: number; end: number }>>();
+  const decodedByDisplay = new Map<string, string>();
   for (const file of change.files) {
     const display = file.newPath?.display;
-    if (display === undefined) continue;
+    const rawBase64 = file.newPath?.rawBase64;
+    if (display === undefined || rawBase64 === undefined) continue;
+    const bytes = Buffer.from(rawBase64, "base64");
+    const decoded = bytes.toString("utf8");
+    // Only exact UTF-8 round-trips are annotatable API paths.
+    if (!Buffer.from(decoded, "utf8").equals(bytes)) continue;
+    if (!isSafeAnnotationPath(decoded)) continue;
+    decodedByDisplay.set(display, decoded);
     const ranges: Array<{ start: number; end: number }> = [];
     for (const hunk of file.hunks) {
       if (hunk.newLines > 0) {
@@ -196,7 +243,7 @@ export function buildAnnotations(
         });
       }
     }
-    if (ranges.length > 0) rangesByPath.set(display, ranges);
+    if (ranges.length > 0) rangesByPath.set(decoded, ranges);
   }
   const evidenceById = new Map(impact.evidence.map((row) => [row.id, row] as const));
   const assessments = new Map(
@@ -220,8 +267,12 @@ export function buildAnnotations(
     const evidence =
       firstEvidenceId !== undefined ? evidenceById.get(firstEvidenceId) : undefined;
     const spanStart = evidence?.spanStart;
+    const decodedPath =
+      evidence !== undefined
+        ? decodedByDisplay.get(evidence.filePath)
+        : undefined;
     const ranges =
-      evidence !== undefined ? rangesByPath.get(evidence.filePath) : undefined;
+      decodedPath !== undefined ? rangesByPath.get(decodedPath) : undefined;
     if (
       evidence === undefined ||
       spanStart === undefined ||
@@ -252,7 +303,7 @@ export function buildAnnotations(
       .replace(/[\p{Cc}\p{Cf}]/gu, " ")
       .slice(0, 500);
     annotations.push({
-      path: evidence.filePath,
+      path: decodedPath as string,
       start_line: spanStart,
       end_line: Math.max(spanStart, endLine),
       annotation_level: level,

@@ -315,18 +315,67 @@ function extractStaticTsConfigInner(sourceText: string): unknown {
 }
 
 async function readConfigBytes(filePath: string): Promise<string> {
-  const stat = await fs.stat(filePath).catch(() => undefined);
-  if (stat === undefined || !stat.isFile()) {
+  // Handle-based capped read: the byte cap applies to bytes actually
+  // read, never to a stat taken before the read (TOCTOU-safe).
+  let handle: Awaited<ReturnType<typeof fs.open>> | undefined;
+  try {
+    handle = await fs.open(filePath, "r");
+    const stat = await handle.stat();
+    if (!stat.isFile()) {
+      throw configInvalid(
+        `Configuration file is not accessible: ${path.basename(filePath)}`,
+      );
+    }
+    const chunks: Buffer[] = [];
+    let total = 0;
+    const buffer = Buffer.alloc(8192);
+    for (;;) {
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
+      if (bytesRead === 0) break;
+      total += bytesRead;
+      if (total > CLI_CONFIG_MAX_BYTES) {
+        throw configUnsupported(
+          `Configuration file ${path.basename(filePath)} exceeds the maximum supported size.`,
+        );
+      }
+      chunks.push(Buffer.from(buffer.subarray(0, bytesRead)));
+    }
+    return Buffer.concat(chunks).toString("utf8");
+  } catch (error) {
+    if (
+      error instanceof ChangeImpactError &&
+      (error.code === "E_CONFIG_INVALID" ||
+        error.code === "E_CONFIG_UNSUPPORTED")
+    ) {
+      throw error;
+    }
     throw configInvalid(
       `Configuration file is not accessible: ${path.basename(filePath)}`,
     );
+  } finally {
+    await handle?.close().catch(() => undefined);
   }
-  if (stat.size > CLI_CONFIG_MAX_BYTES) {
-    throw configUnsupported(
-      `Configuration file ${path.basename(filePath)} exceeds the maximum supported size.`,
+}
+
+/**
+ * Discovered config must resolve inside the repository root (symlink
+ * confinement; explicit --config paths are the operator's own choice).
+ */
+async function assertDiscoveredInsideRoot(
+  root: string,
+  candidate: string,
+): Promise<void> {
+  const [realRoot, realCandidate] = await Promise.all([
+    fs.realpath(root).catch(() => undefined),
+    fs.realpath(candidate).catch(() => undefined),
+  ]);
+  if (realRoot === undefined || realCandidate === undefined) return;
+  const rel = path.relative(realRoot, realCandidate);
+  if (rel.startsWith("..") || path.isAbsolute(rel)) {
+    throw configInvalid(
+      `Discovered configuration escapes the repository root: ${path.basename(candidate)}`,
     );
   }
-  return fs.readFile(filePath, "utf8");
 }
 
 export async function loadCliConfigFile(filePath: string): Promise<CliConfig> {
@@ -375,9 +424,15 @@ export async function discoverCliConfig(
     root = path.resolve(targetPath);
   }
   const jsonPath = path.join(root, "changeimpact.config.json");
-  if (await fileExists(jsonPath)) return loadCliConfigFile(jsonPath);
+  if (await fileExists(jsonPath)) {
+    await assertDiscoveredInsideRoot(root, jsonPath);
+    return loadCliConfigFile(jsonPath);
+  }
   const tsPath = path.join(root, "changeimpact.config.ts");
-  if (await fileExists(tsPath)) return loadCliConfigFile(tsPath);
+  if (await fileExists(tsPath)) {
+    await assertDiscoveredInsideRoot(root, tsPath);
+    return loadCliConfigFile(tsPath);
+  }
   return undefined;
 }
 

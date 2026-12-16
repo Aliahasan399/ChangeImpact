@@ -1,5 +1,9 @@
 import { createHash } from "node:crypto";
-import { isChangeImpactError, type ScanConfigInput } from "@changeimpact/core";
+import {
+  ChangeImpactError,
+  isChangeImpactError,
+  type ScanConfigInput,
+} from "@changeimpact/core";
 import {
   ANALYSIS_STAGES,
   buildAnalysisReports,
@@ -92,6 +96,16 @@ export class AnalysisService {
    * with the terminal record.
    */
   async submit(input: SubmitAnalysisInput): Promise<RunRecord> {
+    if (
+      input.retryInterrupted === true &&
+      (!/^[0-9a-f]{40}$/iu.test(input.base) ||
+        !/^[0-9a-f]{40}$/iu.test(input.head))
+    ) {
+      throw new ChangeImpactError(
+        "E_USAGE",
+        "retryInterrupted requires explicit 40-hex base and head commits.",
+      );
+    }
     const claimInput = {
       workspaceId: input.workspaceId,
       apiRepositoryId: input.apiRepositoryId,
@@ -150,23 +164,56 @@ export class AnalysisService {
     if (created) {
       this.enqueue(record, input.canonicalPath, input.scanConfig);
     }
-    let existing: RunRecord | null;
+    // Polling backstop: notifyCompletion normally resolves the waiter,
+    // but a transient store failure there must never strand the caller.
+    // Poll the record until terminal; consecutive store errors beyond
+    // the bound surface instead of hanging forever.
+    let consecutiveErrors = 0;
+    let consecutiveNulls = 0;
     try {
-      existing = await this.store.getRun(input.workspaceId, record.id);
-    } catch (error) {
+      for (;;) {
+        let current: RunRecord | null;
+        try {
+          current = await this.store.getRun(input.workspaceId, record.id);
+          consecutiveErrors = 0;
+          if (current === null) {
+            consecutiveNulls += 1;
+            if (consecutiveNulls > 20) {
+              throw new ChangeImpactError(
+                "E_ANALYSIS",
+                "Run record disappeared while waiting for completion.",
+              );
+            }
+          } else {
+            consecutiveNulls = 0;
+          }
+        } catch (error) {
+          if (
+            error instanceof ChangeImpactError &&
+            error.code === "E_ANALYSIS"
+          ) {
+            throw error;
+          }
+          consecutiveErrors += 1;
+          if (consecutiveErrors > 20) throw error;
+          current = null;
+        }
+        if (
+          current !== null &&
+          (current.status === "completed" ||
+            current.status === "failed" ||
+            current.status === "cancelled")
+        ) {
+          return current;
+        }
+        await Promise.race([
+          waiterPromise.catch(() => undefined),
+          new Promise((resolve) => setTimeout(resolve, 500)),
+        ]);
+      }
+    } finally {
       deregister();
-      throw error;
     }
-    if (
-      existing !== null &&
-      (existing.status === "completed" ||
-        existing.status === "failed" ||
-        existing.status === "cancelled")
-    ) {
-      deregister();
-      return existing;
-    }
-    return waiterPromise;
   }
 
   private async notifyCompletion(record: RunRecord): Promise<void> {

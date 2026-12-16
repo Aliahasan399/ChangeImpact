@@ -13,6 +13,7 @@ export {
   type CreatedToken,
   type GitHubBinding,
   type GitHubDeliveryOutcome,
+  type GitHubEffectiveConfigRecord,
   type GitHubDeliveryRecord,
   type GitHubDeliveryState,
   type NewGitHubDelivery,

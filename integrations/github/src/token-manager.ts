@@ -41,7 +41,12 @@ export class InstallationTokenManager {
   readonly #timeoutMs: number;
   readonly #cache = new Map<string, CachedToken>();
   readonly #inflight = new Map<string, Promise<string>>();
+  readonly #keyGenerations = new Map<string, number>();
   #generation = 0;
+
+  #keyGeneration(key: string): number {
+    return (this.#keyGenerations.get(key) ?? 0) + this.#generation * 1_000_000;
+  }
 
   constructor(options: InstallationTokenManagerOptions) {
     this.#appId = options.appId;
@@ -66,7 +71,7 @@ export class InstallationTokenManager {
       installationId,
       repositoryId,
       key,
-      this.#generation,
+      this.#keyGeneration(key),
     );
     this.#inflight.set(key, pending);
     try {
@@ -77,7 +82,11 @@ export class InstallationTokenManager {
   }
 
   invalidate(installationId: number, repositoryId: number): void {
-    this.#cache.delete(`${installationId}:${repositoryId}`);
+    const key = `${installationId}:${repositoryId}`;
+    this.#cache.delete(key);
+    this.#inflight.delete(key);
+    // Mints started before invalidation must not re-cache afterwards.
+    this.#keyGenerations.set(key, (this.#keyGenerations.get(key) ?? 0) + 1);
   }
 
   clear(): void {
@@ -187,7 +196,7 @@ export class InstallationTokenManager {
         "GitHub installation token response is invalid.",
       );
     }
-    if (generation === this.#generation) {
+    if (generation === this.#keyGeneration(key)) {
       this.#cache.set(key, { token: record.token, expiresAtMs });
     }
     return record.token;

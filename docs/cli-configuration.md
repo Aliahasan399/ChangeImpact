@@ -100,10 +100,13 @@ unassessed finding) — absent risk is never treated as low risk.
 ## No-network
 
 `--no-network` (or config/env equivalent) installs an in-process guard
-blocking `fetch` and `http`/`https` clients (typed `E_NO_NETWORK`);
-`explain --allow-ai` is additionally refused before any provider work.
-Local Git operations are unaffected. Direct `net`/`tls`/`dns` socket
-use bypassing fetch/http(s) is outside the guard's claim.
+blocking the global `fetch` and `http`/`https` property lookups made
+after installation (typed `E_NO_NETWORK`); `explain --allow-ai` is
+additionally refused before any provider work. Library `execute*`
+calls do not install the guard (binary `main()` only), references to
+`fetch` captured before installation still work, and direct
+`net`/`tls`/`dns` socket use bypassing fetch/http(s) is outside the
+guard's claim. Local Git operations are unaffected.
 
 ## GitHub Actions example
 

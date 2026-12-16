@@ -9,6 +9,7 @@ import {
   MAX_ANNOTATIONS_PER_REQUEST,
   type CheckAnnotation,
 } from "./comment.js";
+import { coercePersistedEffectiveConfig } from "./semantic.js";
 import {
   stableStringify,
   type ChangeReport,
@@ -78,7 +79,14 @@ export interface PublicationPorts {
     repositoryId: number,
     headSha: string,
     checkName: string,
-  ): Promise<Array<{ id: number; externalId: string | null }>>;
+  ): Promise<
+    Array<{
+      id: number;
+      externalId: string | null;
+      status?: string | null | undefined;
+      annotationsCount?: number | null | undefined;
+    }>
+  >;
   createCheckRun(
     token: string,
     repositoryId: number,
@@ -147,6 +155,14 @@ export async function publishDelivery(
     return { kind: "pending" };
   }
   const nowIso = options.nowIso ?? (() => new Date().toISOString());
+  // Rendering follows the persisted-at-acceptance gate decision (A2),
+  // not whatever the dispatcher happens to be configured with now.
+  const persisted = coercePersistedEffectiveConfig(record.effectiveConfig);
+  const effectiveOptions = {
+    failOn: persisted?.failOn ?? options.failOn,
+    prCommentMaxFindings:
+      persisted?.prCommentMaxFindings ?? options.prCommentMaxFindings,
+  };
   if (record.installationId === null) {
     // Nothing can be published without an installation; record the
     // terminal state so the sweep stops instead of retrying forever.
@@ -214,10 +230,10 @@ export async function publishDelivery(
         change: reports.change,
         conclusion,
         reason: record.outcome.reason,
-        failOn: options.failOn,
+        failOn: effectiveOptions.failOn,
         githubRepositoryId: record.repositoryId,
         pullNumber: record.pullNumber,
-        maxFindings: options.prCommentMaxFindings,
+        maxFindings: effectiveOptions.prCommentMaxFindings,
         ...(options.publicBaseUrl !== undefined
           ? { publicBaseUrl: options.publicBaseUrl }
           : {}),
@@ -243,7 +259,11 @@ export async function publishDelivery(
         record.repositoryId,
         commentId,
       );
-      if (existing !== null && existing.body.includes(marker)) {
+      if (
+        existing !== null &&
+        existing.body.includes(marker) &&
+        (existing.authorLogin === null || isBotComment(existing))
+      ) {
         try {
           await ports.updateIssueComment(
             token,
@@ -279,13 +299,32 @@ export async function publishDelivery(
         (c) => c.body.includes(marker) && isBotComment(c),
       );
       if (found !== undefined) {
-        commentId = found.id;
-        await ports.updateIssueComment(
-          token,
-          record.repositoryId,
-          commentId,
-          body,
-        );
+        try {
+          await ports.updateIssueComment(
+            token,
+            record.repositoryId,
+            found.id,
+            body,
+          );
+          commentId = found.id;
+        } catch (error) {
+          // Another bot's marker or a deletion race: fall through to
+          // create our own comment rather than stranding publication.
+          if (
+            !(error instanceof GitHubIntegrationError) ||
+            (error.code !== "github_forbidden" &&
+              error.code !== "github_not_found")
+          ) {
+            throw error;
+          }
+          const created = await ports.createIssueComment(
+            token,
+            record.repositoryId,
+            record.pullNumber,
+            body,
+          );
+          commentId = created.id;
+        }
       } else {
         const created = await ports.createIssueComment(
           token,
@@ -302,7 +341,7 @@ export async function publishDelivery(
   // Check completion with annotation batches (≤50 per request).
   const summaryLines = [
     `ChangeImpact ${conclusion}${record.outcome.reason !== null ? `: ${record.outcome.reason}` : ""}`,
-    `Head ${record.headSha.slice(0, 12)} · Gate --fail-on ${options.failOn}`,
+    `Head ${record.headSha.slice(0, 12)} · Gate --fail-on ${effectiveOptions.failOn}`,
   ];
   if (reports !== null) {
     summaryLines.push(
@@ -313,23 +352,46 @@ export async function publishDelivery(
   const batches = annotationBatches(annotations);
   // Resume-safe annotation progress: annotationsSent counts annotations
   // already accepted by GitHub; batches are never re-sent (append-only).
-  let sentCount = record.annotationsSent ?? 0;
-  let startBatch = Math.min(
-    batches.length,
-    Math.floor(sentCount / MAX_ANNOTATIONS_PER_REQUEST),
-  );
+  // Batch boundaries are cumulative-ceil: a completed final partial
+  // batch (sentCount == total) correctly resumes past the end.
+  let sentCount = Math.min(record.annotationsSent ?? 0, annotations.length);
+  let startBatch =
+    sentCount === 0
+      ? 0
+      : Math.min(
+          batches.length,
+          Math.ceil(sentCount / MAX_ANNOTATIONS_PER_REQUEST),
+        );
   const nextBatch = (): CheckAnnotation[] => batches[startBatch] ?? [];
 
   let checkId = record.checkRunId ?? null;
-  if (checkId === null) {
+  if (checkId === null || annotations.length > 0) {
+    // Ground-truth resume: the check's own annotations_count (when the
+    // API reports it) overrides local progress — across crashes and
+    // across semantically identical deliveries sharing one check.
     const listed = await ports.listCheckRuns(
       token,
       record.repositoryId,
       record.headSha,
       CHECK_NAME,
     );
-    const found = listed.find((c) => c.externalId === externalId);
-    checkId = found?.id ?? null;
+    const found =
+      listed.find((c) => c.externalId === externalId) ??
+      (checkId !== null ? listed.find((c) => c.id === checkId) : undefined);
+    if (found !== undefined) {
+      checkId ??= found.id;
+      const serverCount = found.annotationsCount ?? null;
+      if (serverCount !== null && serverCount > sentCount) {
+        sentCount = Math.min(serverCount, annotations.length);
+        startBatch =
+          sentCount === 0
+            ? 0
+            : Math.min(
+                batches.length,
+                Math.ceil(sentCount / MAX_ANNOTATIONS_PER_REQUEST),
+              );
+      }
+    }
   }
   if (checkId !== null) {
     const batch = nextBatch();

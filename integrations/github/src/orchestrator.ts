@@ -58,7 +58,7 @@ export interface DeliveryPatch {
     | "superseded"
     | undefined;
   semanticKey?: string | null | undefined;
-  effectiveConfig?: Record<string, unknown> | null | undefined;
+  effectiveConfig?: EffectiveGitHubConfig | null | undefined;
   outcome?:
     | {
         kind: "completed" | "unsupported" | "failed";
@@ -140,31 +140,32 @@ export async function processDelivery(
   effectiveConfig: EffectiveGitHubConfig,
   ports: GitHubWorkPorts,
 ): Promise<ProcessOutcome> {
-  // Held drafts (A6): synchronize updates the held facts; anything else
-  // draft stays held; ready_for_review falls through to processing.
+  // Held drafts never reach the orchestrator: acceptance parks them
+  // (A6), newer deliveries supersede them, and ready_for_review arrives
+  // as its own queued record. A held record passed here defensively
+  // returns held without touching GitHub.
   if (record.state === "held") {
-    if (record.action === "synchronize" && record.draft) {
-      await ports.updateDelivery(record.deliveryId, {
-        headSha: record.headSha,
-        baseSha: record.baseSha,
-        draft: true,
-      });
-      return { kind: "held" };
-    }
-    if (record.action !== "ready_for_review" && record.draft) {
-      return { kind: "held" };
-    }
+    return { kind: "held" };
   }
 
   const fail = async (
     errorCode: string,
     runId?: string,
   ): Promise<ProcessOutcome> => {
+    // Store-full/config-conflict are operator-capacity outcomes, not
+    // analysis failures: neutral check with an explicit reason (A5/A12).
+    const terminalNeutral = new Set([
+      "STORE_TOO_LARGE",
+      "STORE_CONFLICT",
+      "config-conflict",
+      "store-full",
+    ]);
+    const conclusion = terminalNeutral.has(errorCode) ? "neutral" : "failure";
     await ports.updateDelivery(record.deliveryId, {
       state: "failed",
       ...(runId !== undefined ? { runId } : {}),
       lastErrorCode: errorCode,
-      outcome: { kind: "failed", reason: errorCode, conclusion: "failure" },
+      outcome: { kind: "failed", reason: errorCode, conclusion },
     });
     return { kind: "failed", errorCode };
   };
@@ -208,7 +209,7 @@ export async function processDelivery(
   });
   await ports.updateDelivery(record.deliveryId, {
     semanticKey,
-    effectiveConfig: { ...effective } as unknown as Record<string, unknown>,
+    effectiveConfig: effective,
     draft: false,
   });
 

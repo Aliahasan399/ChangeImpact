@@ -69,7 +69,7 @@ export function buildEffectiveConfig(
   return {
     failOn: github.failOn,
     prCommentMaxFindings: github.prCommentMaxFindings,
-    scanConfig: resolveScanConfig({}),
+    scanConfig: resolveScanConfig(github.scanConfigInput ?? {}),
     policyVersion: GITHUB_POLICY_VERSION,
   };
 }
@@ -269,6 +269,11 @@ export class GitHubDispatcher {
             record.installationId ?? 0,
             record.repositoryId,
           ),
+        onUnauthorized: () =>
+          this.tokenManager.invalidate(
+            record.installationId ?? 0,
+            record.repositoryId,
+          ),
         ...(this.options.fetchFn !== undefined
           ? { fetchFn: this.options.fetchFn }
           : {}),
@@ -445,7 +450,10 @@ export class GitHubDispatcher {
         outcome.kind === "unsupported" ||
         outcome.kind === "failed"
       ) {
-        const fresh = await this.store.getGitHubDelivery(record.deliveryId);
+        const fresh = await this.store.getGitHubDelivery(
+          record.deliveryId,
+          record.workspaceId,
+        );
         if (fresh !== null) {
           // Release the claim slot first: publish() re-acquires it.
           this.inflight.delete(record.deliveryId);
@@ -460,7 +468,7 @@ export class GitHubDispatcher {
       });
       // Only mark failed when this process still owns the claim.
       const current = await this.store
-        .getGitHubDelivery(record.deliveryId)
+        .getGitHubDelivery(record.deliveryId, record.workspaceId)
         .catch(() => null);
       if (current?.state === "processing") {
         await this.store
@@ -483,6 +491,8 @@ export class GitHubDispatcher {
       return new GitHubRestClient({
         tokenProvider: () =>
           this.tokenManager.getToken(installationId, record.repositoryId),
+        onUnauthorized: () =>
+          this.tokenManager.invalidate(installationId, record.repositoryId),
         ...(this.options.fetchFn !== undefined
           ? { fetchFn: this.options.fetchFn }
           : {}),

@@ -1,0 +1,26 @@
+{
+  "action": "opened",
+  "number": 12,
+  "pull_request": {
+    "number": 12,
+    "draft": false,
+    "head": {
+      "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "repo": null
+    },
+    "base": {
+      "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "repo": {
+        "id": 111,
+        "full_name": "owner/repo"
+      }
+    }
+  },
+  "repository": {
+    "id": 111,
+    "full_name": "owner/repo"
+  },
+  "installation": {
+    "id": 77
+  }
+}
