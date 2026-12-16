@@ -96,7 +96,7 @@ export async function main(): Promise<number> {
   const workerHost = process.env["WORKER_HOST"] ?? "127.0.0.1";
   const workerId = `worker-${process.pid}-${randomUUID().slice(0, 8)}`;
   const logger = createLogger({ name: "worker", bindings: { workerId } });
-  const audit = createAuditEmitter(logger);
+  const baseAudit = createAuditEmitter(logger);
   const metrics = createMetrics("worker");
 
   const store = new PostgresServerStore({
@@ -114,6 +114,44 @@ export async function main(): Promise<number> {
     return 2;
   }
 
+  // Dual-sink audit (A12): the worker's security-relevant events
+  // (publish give-ups) also land in AuditEvent alongside Pino stdout.
+  const audit = (event: Record<string, unknown>): void => {
+    baseAudit(event);
+    const name = typeof event["event"] === "string" ? event["event"] : "";
+    // Low-cardinality run outcome counter (A11).
+    if (name === "analysis.completed") {
+      metrics.analysisRuns.inc({ outcome: "completed" });
+    } else if (name === "analysis.failed") {
+      metrics.analysisRuns.inc({ outcome: "failed" });
+    } else if (name === "analysis.cancelled") {
+      metrics.analysisRuns.inc({ outcome: "cancelled" });
+    }
+    if (name === "github.publish_failed") {
+      const data: Record<string, unknown> = {};
+      for (const key of ["code", "attempts", "final"]) {
+        if (event[key] !== undefined) data[key] = event[key];
+      }
+      void store
+        .recordAuditEvent({
+          event: name,
+          workspaceId:
+            typeof event["workspaceId"] === "string"
+              ? event["workspaceId"]
+              : null,
+          actor: "worker",
+          subjectId:
+            typeof event["deliveryId"] === "string"
+              ? event["deliveryId"]
+              : null,
+          ...(Object.keys(data).length > 0 ? { data } : {}),
+        })
+        .catch(() => {
+          metrics.errors.inc({ category: "audit_sink_failed" });
+        });
+    }
+  };
+
   const redisUrl = config.redisUrl ?? "redis://127.0.0.1:6379";
   const relayConnection = createRedisConnection(redisUrl);
   const analysisConnection = createRedisConnection(redisUrl);
@@ -122,9 +160,14 @@ export async function main(): Promise<number> {
 
   const relay = new OutboxRelay(store, relayConnection, {
     onError: (error: unknown) => {
-      process.stderr.write(
-        `${JSON.stringify({ event: "outbox.relay_error", errorName: error instanceof Error ? error.name : "unknown" })}\n`,
+      logger.error(
+        { event: "outbox.relay_error", errorName: error instanceof Error ? error.name : "unknown" },
+        "relay error",
       );
+      metrics.errors.inc({ category: "relay_error" });
+    },
+    onLag: (unpublished: number) => {
+      metrics.outboxUnpublished.set({ service: "worker" }, unpublished);
     },
   });
   const analysisService = new AnalysisService(
@@ -176,7 +219,6 @@ export async function main(): Promise<number> {
           dryRun: process.env["CHANGEIMPACT_RETENTION_DRY_RUN"] === "1",
         });
         audit({ event: "retention.completed", ...report });
-        metrics.jobs.inc({ queue: "retention", outcome: "completed" });
         return;
       }
       if (job.name === "scanner") {

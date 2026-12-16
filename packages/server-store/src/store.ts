@@ -700,10 +700,32 @@ export interface ArtifactStore {
     runId: string,
     kind: "impact" | "change",
   ): Promise<string | null>;
+  /** Readiness probe (A11/A17): storage present and writable. */
+  probe(): Promise<void>;
 }
 
 export class FileArtifactStore implements ArtifactStore {
   constructor(readonly dir: string) {}
+
+  /** Readiness probe: artifact root exists and is readable/writable. */
+  async probe(): Promise<void> {
+    const stat = await fs.stat(this.dir).catch(() => null);
+    if (stat === null || !stat.isDirectory()) {
+      throw new ServerStoreError(
+        "STORE_CORRUPT",
+        "Artifact store directory is unavailable.",
+      );
+    }
+    const constants = (await import("node:fs")).constants;
+    await fs
+      .access(this.dir, constants.R_OK | constants.W_OK)
+      .catch(() => {
+        throw new ServerStoreError(
+          "STORE_CORRUPT",
+          "Artifact store directory is not writable.",
+        );
+      });
+  }
 
   private reportPath(runId: string, kind: "impact" | "change"): string {
     return path.join(this.dir, "reports", runId, `${kind}.json`);

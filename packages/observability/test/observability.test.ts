@@ -46,6 +46,53 @@ describe("observability primitives (P8-5)", () => {
     expect(text).toContain("r-1");
   });
 
+  it("createLogger deep-scrubs nested objects, arrays, headers and path keys (F3)", () => {
+    const lines: string[] = [];
+    const stream = new Writable({
+      write(chunk, _encoding, callback) {
+        lines.push(String(chunk));
+        callback();
+      },
+    });
+    const logger = createLogger({
+      name: "scrub-test",
+      level: "info",
+      destination: stream,
+    });
+    logger.info(
+      {
+        x: { y: { rawToken: "deep-token-value" } },
+        list: [{ secret: "array-secret" }],
+        headers: {
+          "x-api-key": "header-key-value",
+          "set-cookie": "sid=deep-cookie",
+          authorization: "Bearer deep-bearer",
+        },
+        accessToken: "at-value",
+        clientSecret: "cs-value",
+        canonicalPath: "/home/user/secret-repo",
+        nested: { payload: "raw-payload-value", ok: "visible-ok" },
+      },
+      "message",
+    );
+    const text = lines.join("");
+    for (const leak of [
+      "deep-token-value",
+      "array-secret",
+      "header-key-value",
+      "sid=deep-cookie",
+      "Bearer deep-bearer",
+      "at-value",
+      "cs-value",
+      "/home/user/secret-repo",
+      "raw-payload-value",
+    ]) {
+      expect(text).not.toContain(leak);
+    }
+    expect(text).toContain("visible-ok");
+    expect(text).toContain("scrub-test");
+  });
+
   it("createAuditEmitter emits audit JSON through pino", () => {
     const lines: string[] = [];
     const stream = new Writable({

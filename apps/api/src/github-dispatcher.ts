@@ -383,8 +383,10 @@ export class GitHubDispatcher {
       this.audit({
         event: "github.publish_failed",
         deliveryId: record.deliveryId,
+        workspaceId: record.workspaceId,
         code,
         attempts,
+        final: attempts >= MAX_PUBLISH_ATTEMPTS,
       });
       if (attempts >= MAX_PUBLISH_ATTEMPTS) {
         // Terminal give-up: record stays completed with the failure

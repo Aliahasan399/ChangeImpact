@@ -1,5 +1,5 @@
 import { createHash, timingSafeEqual } from "node:crypto";
-import pino, { type Logger } from "pino";
+import pino, { type DestinationStream, type Logger } from "pino";
 import {
   Counter,
   Gauge,
@@ -55,22 +55,76 @@ export const REDACT_PATHS: readonly string[] = [
   "*.apiKey",
   "payload",
   "body",
+  "*.accessToken",
+  "*.refreshToken",
+  "*.clientSecret",
+  "*.secretKey",
+  "accessToken",
+  "refreshToken",
+  "clientSecret",
+  "secretKey",
+  "x-api-key",
+  "*.x-api-key",
+  "set-cookie",
+  "*.set-cookie",
+  "canonicalPath",
+  "*.canonicalPath",
 ];
+
+/**
+ * Recursive scrub (F3 review): Pino wildcards only match one nesting
+ * level, so key-name redaction is applied at any depth through a log
+ * formatter, covering nested objects, arrays and header maps. Keys
+ * are matched case-insensitively; path-bearing keys are redacted per
+ * R-F ("absolute repo paths").
+ */
+const SCRUB_KEY =
+  /(token|secret|password|passwd|authorization|cookie|set-cookie|api[-_]?key|private[-_]?key|signature|cursor[-_]?key|database[-_]?url|connection[-_]?string|^dsn$|payload|^body$|canonical(path|key)|repo[-_]?path|checkoutroot|^path$|^root$)/iu;
+
+export function scrubSecrets(value: unknown, depth = 0): unknown {
+  if (depth > 16) return "[truncated]";
+  if (value === null || typeof value !== "object") {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((entry) => scrubSecrets(entry, depth + 1));
+  }
+  const record = value as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const key of Object.keys(record)) {
+    if (SCRUB_KEY.test(key)) {
+      out[key] = "[redacted]";
+    } else {
+      out[key] = scrubSecrets(record[key], depth + 1);
+    }
+  }
+  return out;
+}
 
 export interface LoggerOptions {
   name: string;
   level?: string;
   bindings?: Record<string, unknown>;
+  destination?: DestinationStream;
 }
 
 export function createLogger(options: LoggerOptions): Logger {
-  const logger = pino({
+  const pinoOptions: pino.LoggerOptions = {
     name: options.name,
     level: options.level ?? process.env["CHANGEIMPACT_LOG_LEVEL"] ?? "info",
     base: { service: options.name },
     timestamp: pino.stdTimeFunctions.isoTime,
     redact: { paths: [...REDACT_PATHS], censor: "[redacted]" },
-  });
+    formatters: {
+      log(object) {
+        return scrubSecrets(object) as Record<string, unknown>;
+      },
+    },
+  };
+  const logger =
+    options.destination !== undefined
+      ? pino(pinoOptions, options.destination)
+      : pino(pinoOptions);
   return options.bindings !== undefined
     ? logger.child(options.bindings)
     : logger;
