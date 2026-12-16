@@ -641,7 +641,7 @@ const MAX_GITHUB_ATTEMPTS = 5;
 
 export const RUN_TRANSITIONS: Readonly<Record<RunStatus, readonly RunStatus[]>> = {
   queued: ["running", "cancelled", "failed"],
-  running: ["completed", "failed"],
+  running: ["completed", "failed", "cancelled"],
   completed: [],
   failed: [],
   cancelled: [],
@@ -751,6 +751,12 @@ export class FileArtifactStore implements ArtifactStore {
     }
     return text;
   }
+}
+
+/** Worker lease fence (ADR-035 A6): stale-fence writes conflict. */
+export interface LeaseFence {
+  claimedBy: string;
+  fenceToken: number;
 }
 
 export interface ListRunsPageCursor {
@@ -865,7 +871,18 @@ export interface ServerStore {
     runId: string,
     to: RunStatus,
     patch?: RunTransitionPatch,
+    fence?: LeaseFence,
   ): Promise<RunRecord>;
+  /**
+   * Set cancelRequestedAt on a queued/running run (ADR-035 A6).
+   * Returns false when the run is absent, foreign, terminal, or
+   * already flagged. Running runs observe the flag at stage
+   * boundaries in the worker (file mode rejects at the API layer).
+   */
+  requestCancellation(
+    workspaceId: string,
+    runId: string,
+  ): Promise<boolean>;
   claimRun(
     workspaceId: string,
     runId: string,
@@ -894,6 +911,7 @@ export interface ServerStore {
       stageCount?: number | undefined;
       code?: string | undefined;
     },
+    fence?: LeaseFence | "system",
   ): Promise<SseEventRecord>;
   listRunEvents(
     workspaceId: string,
@@ -904,6 +922,7 @@ export interface ServerStore {
     runId: string,
     impactJson: string,
     changeJson: string,
+    fence?: LeaseFence,
   ): Promise<void>;
   loadReportText(
     runId: string,
@@ -1571,11 +1590,22 @@ export class FileServerStore implements ServerStore, TokenAdminStore {
     runId: string,
     to: RunStatus,
     patch: RunTransitionPatch = {},
+    fence?: LeaseFence,
   ): Promise<RunRecord> {
     if (!this.initialized) await this.init();
     return withStoreLock(this.dir, async () => {
       const record = await this.loadRunRecord(runId);
       if (record.workspaceId !== workspaceId) throw corruptError();
+      if (
+        fence !== undefined &&
+        (record.claimedBy !== fence.claimedBy ||
+          (record.fenceToken ?? 0) !== fence.fenceToken)
+      ) {
+        throw new ServerStoreError(
+          "STORE_CONFLICT",
+          "Run lease fence no longer matches.",
+        );
+      }
       const allowed = RUN_TRANSITIONS[record.status] ?? [];
       if (!allowed.includes(to)) {
         throw new ServerStoreError(
@@ -1747,11 +1777,23 @@ export class FileServerStore implements ServerStore, TokenAdminStore {
       stageCount?: number;
       code?: string;
     },
+    fence?: LeaseFence | "system",
   ): Promise<SseEventRecord> {
     if (!this.initialized) await this.init();
     return withStoreLock(this.dir, async () => {
       const record = await this.loadRunRecord(runId);
       if (record.workspaceId !== workspaceId) throw corruptError();
+      if (
+        fence !== undefined &&
+        fence !== "system" &&
+        (record.claimedBy !== fence.claimedBy ||
+          (record.fenceToken ?? 0) !== fence.fenceToken)
+      ) {
+        throw new ServerStoreError(
+          "STORE_CONFLICT",
+          "Run lease fence no longer matches.",
+        );
+      }
       const stored: SseEventRecord = {
         seq: record.nextEventSeq,
         runId: record.id,
@@ -1808,9 +1850,47 @@ export class FileServerStore implements ServerStore, TokenAdminStore {
     runId: string,
     impactJson: string,
     changeJson: string,
+    fence?: LeaseFence,
   ): Promise<void> {
     if (!this.initialized) await this.init();
+    if (fence !== undefined) {
+      const record = await this.loadRunRecord(runId);
+      if (
+        record.claimedBy !== fence.claimedBy ||
+        (record.fenceToken ?? 0) !== fence.fenceToken
+      ) {
+        throw new ServerStoreError(
+          "STORE_CONFLICT",
+          "Run lease fence no longer matches.",
+        );
+      }
+    }
     await this.artifacts.saveReports(runId, impactJson, changeJson);
+  }
+
+  /** Cancellation flag (ADR-035 A6); see ServerStore docs. */
+  async requestCancellation(
+    workspaceId: string,
+    runId: string,
+  ): Promise<boolean> {
+    if (!UUID_SHAPE.test(runId)) return false;
+    if (!this.initialized) await this.init();
+    return withStoreLock(this.dir, async () => {
+      const record = await this.getRun(workspaceId, runId);
+      if (record === null) return false;
+      if (
+        (record.status !== "queued" && record.status !== "running") ||
+        (record.cancelRequestedAt !== undefined &&
+          record.cancelRequestedAt !== null)
+      ) {
+        return false;
+      }
+      await this.saveRunRecord({
+        ...record,
+        cancelRequestedAt: new Date().toISOString(),
+      });
+      return true;
+    });
   }
 
   async loadReportText(

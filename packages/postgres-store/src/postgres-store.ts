@@ -21,6 +21,7 @@ import {
   type ArtifactStore,
   type CreatedToken,
   type GitHubBinding,
+  type LeaseFence,
   type GitHubDeliveryPatch,
   type GitHubDeliveryRecord,
   type GitHubDeliveryState,
@@ -773,6 +774,7 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
     runId: string,
     to: RunStatus,
     patch: RunTransitionPatch = {},
+    fence?: LeaseFence,
   ): Promise<RunRecord> {
     if (!this.initialized) await this.init();
     return this.prisma.$transaction(async (txRaw) => {
@@ -827,13 +829,25 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
       // silently resurrecting the run. RUN_TRANSITIONS has no
       // self-transitions, so the status predicate is a complete CAS.
       const result = await tx.analysisRun.updateMany({
-        where: { id: runId, workspaceId, status: current.status },
+        where: {
+          id: runId,
+          workspaceId,
+          status: current.status,
+          ...(fence !== undefined
+            ? {
+                claimedBy: fence.claimedBy,
+                fenceToken: fence.fenceToken,
+              }
+            : {}),
+        },
         data,
       });
       if (result.count === 0) {
         throw new ServerStoreError(
           "STORE_CONFLICT",
-          `Illegal run transition ${current.status} -> ${to}.`,
+          fence !== undefined
+            ? "Run lease fence no longer matches."
+            : `Illegal run transition ${current.status} -> ${to}.`,
         );
       }
       const updated = await tx.analysisRun.findUnique({
@@ -843,6 +857,25 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
       if (updated === null) throw corruptError();
       return this.toRunRecord(updated);
     });
+  }
+
+  /** Cancellation flag (ADR-035 A6); see ServerStore docs. */
+  async requestCancellation(
+    workspaceId: string,
+    runId: string,
+  ): Promise<boolean> {
+    if (!UUID_SHAPE.test(runId)) return false;
+    if (!this.initialized) await this.init();
+    const result = await this.prisma.analysisRun.updateMany({
+      where: {
+        id: runId,
+        workspaceId,
+        status: { in: ["queued", "running"] },
+        cancelRequestedAt: null,
+      },
+      data: { cancelRequestedAt: new Date() },
+    });
+    return result.count > 0;
   }
 
   async claimRun(
@@ -1083,16 +1116,32 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
       stageCount?: number | undefined;
       code?: string | undefined;
     },
+    fence?: LeaseFence | "system",
   ): Promise<SseEventRecord> {
     if (!this.initialized) await this.init();
     return this.prisma.$transaction(async (txRaw) => {
       const tx = txRaw as unknown as PrismaClient;
       const current = await tx.analysisRun.findUnique({
         where: { id: runId },
-        select: { workspaceId: true },
+        select: {
+          workspaceId: true,
+          claimedBy: true,
+          fenceToken: true,
+        },
       });
       if (current === null || current.workspaceId !== workspaceId) {
         throw corruptError();
+      }
+      if (
+        fence !== undefined &&
+        fence !== "system" &&
+        (current.claimedBy !== fence.claimedBy ||
+          current.fenceToken !== fence.fenceToken)
+      ) {
+        throw new ServerStoreError(
+          "STORE_CONFLICT",
+          "Run lease fence no longer matches.",
+        );
       }
       const allocated = await tx.analysisRun.update({
         where: { id: runId },
@@ -1139,8 +1188,25 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
     runId: string,
     impactJson: string,
     changeJson: string,
+    fence?: LeaseFence,
   ): Promise<void> {
     if (!this.initialized) await this.init();
+    if (fence !== undefined) {
+      const current = await this.prisma.analysisRun.findUnique({
+        where: { id: runId },
+        select: { claimedBy: true, fenceToken: true },
+      });
+      if (
+        current === null ||
+        current.claimedBy !== fence.claimedBy ||
+        current.fenceToken !== fence.fenceToken
+      ) {
+        throw new ServerStoreError(
+          "STORE_CONFLICT",
+          "Run lease fence no longer matches.",
+        );
+      }
+    }
     for (const text of [impactJson, changeJson]) {
       if (Buffer.byteLength(text, "utf8") > MAX_REPORT_BYTES) {
         throw new ServerStoreError(

@@ -956,11 +956,58 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
         return;
       }
       try {
+        if (record.status === "running") {
+          // Running cancellation (ADR-035 A6): PostgreSQL mode
+          // flags the run and the worker observes it at the next
+          // stage boundary; file mode cannot observe mid-flight.
+          if (config.storage !== "postgres") {
+            sendProblem(
+              reply,
+              409,
+              "conflict",
+              "Conflict",
+              "Running analyses cannot be cancelled.",
+            );
+            return;
+          }
+          if (
+            record.cancelRequestedAt !== undefined &&
+            record.cancelRequestedAt !== null
+          ) {
+            return reply.send(toRunSummary(record));
+          }
+          const flagged = await store.requestCancellation(
+            principal.workspaceId,
+            record.id,
+          );
+          if (!flagged) {
+            sendProblem(
+              reply,
+              409,
+              "conflict",
+              "Conflict",
+              "Run is already in a terminal state.",
+            );
+            return;
+          }
+          audit({
+            event: "analysis.cancel_requested",
+            tokenId: principal.tokenId,
+            runId: record.id,
+          });
+          const fresh = await store
+            .getRun(principal.workspaceId, record.id)
+            .catch(() => null);
+          return reply.send(toRunSummary(fresh ?? record));
+        }
         const cancelled = await store.transitionRun(
           principal.workspaceId,
           record.id,
           "cancelled",
-          { completedAt: new Date().toISOString() },
+          {
+            completedAt: new Date().toISOString(),
+            cancelRequestedAt: new Date().toISOString(),
+          },
         );
         audit({
           event: "analysis.cancelled",
@@ -979,13 +1026,45 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
             "conflict",
             "Conflict",
             fresh?.status === "running"
-              ? "Running analyses cannot be cancelled in Phase 6."
+              ? "Running analyses cannot be cancelled."
               : "Run is already in a terminal state.",
           );
           return;
         }
         throw error;
       }
+    },
+  );
+
+  app.post(
+    "/v1/analyses/:runId/retry",
+    { preHandler: authGuard("analysis:run") },
+    async (request, reply) => {
+      const record = await loadRunOr404(request, reply);
+      if (record === null) return;
+      const principal = request.principal;
+      if (principal === undefined) {
+        unauthorized(reply);
+        return;
+      }
+      if (record.status !== "failed" || record.errorCode !== "dead-letter") {
+        sendProblem(
+          reply,
+          409,
+          "conflict",
+          "Conflict",
+          "Only dead-lettered runs can be retried.",
+        );
+        return;
+      }
+      const retry = await analysisService.retryDeadLetter(record);
+      audit({
+        event: "analysis.retry_manual",
+        tokenId: principal.tokenId,
+        fromRunId: record.id,
+        toRunId: retry.record.id,
+      });
+      return reply.status(201).send(toRunSummary(retry.record));
     },
   );
 

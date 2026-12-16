@@ -26,6 +26,7 @@ export {
   type GitHubEffectiveConfigRecord,
   type GitHubDeliveryRecord,
   type GitHubDeliveryState,
+  type LeaseFence,
   type ListRunsPageCursor,
   type ListRunsPageInput,
   type ListRunsPageResult,
