@@ -1,0 +1,28 @@
+{
+  "name": "@changeimpact/worker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": ["dist"],
+  "scripts": {
+    "build": "tsc -b",
+    "typecheck": "tsc -b --pretty false",
+    "start": "node dist/index.js"
+  },
+  "dependencies": {
+    "@changeimpact/api": "workspace:*",
+    "@changeimpact/core": "workspace:*",
+    "@changeimpact/postgres-store": "workspace:*",
+    "@changeimpact/server-store": "workspace:*",
+    "bullmq": "6.7.15",
+    "ioredis": "5.11.1"
+  }
+}

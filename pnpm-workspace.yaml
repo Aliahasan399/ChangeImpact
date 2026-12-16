@@ -5,10 +5,12 @@ packages:
 
 allowBuilds:
   '@prisma/engines': true
+  msgpackr-extract: true
   prisma: true
 
 minimumReleaseAgeExclude:
   - '@types/react@19.3.4'
+  - bullmq@6.7.15
 
 onlyBuiltDependencies:
   - esbuild

@@ -59,6 +59,7 @@ export const ModelName = {
   ArtifactRecord: 'ArtifactRecord',
   GitHubDelivery: 'GitHubDelivery',
   GitHubBinding: 'GitHubBinding',
+  PublicationClaim: 'PublicationClaim',
   OutboxEvent: 'OutboxEvent'
 } as const
 
@@ -221,6 +222,19 @@ export const GitHubBindingScalarFieldEnum = {
 } as const
 
 export type GitHubBindingScalarFieldEnum = (typeof GitHubBindingScalarFieldEnum)[keyof typeof GitHubBindingScalarFieldEnum]
+
+
+export const PublicationClaimScalarFieldEnum = {
+  workspaceId: 'workspaceId',
+  repositoryId: 'repositoryId',
+  pullNumber: 'pullNumber',
+  claimedBy: 'claimedBy',
+  leaseExpiresAt: 'leaseExpiresAt',
+  fenceToken: 'fenceToken',
+  updatedAt: 'updatedAt'
+} as const
+
+export type PublicationClaimScalarFieldEnum = (typeof PublicationClaimScalarFieldEnum)[keyof typeof PublicationClaimScalarFieldEnum]
 
 
 export const OutboxEventScalarFieldEnum = {

@@ -9,17 +9,17 @@ never assume a command succeeded or failed.
 | --- | --- |
 | Phase | 8 — Production hardening, PostgreSQL, workers, supply chain, v1 |
 | Starting commit | `e43793e` (verified = origin/main at P8-0 start) |
-| Current milestone | P8-2 file-store → PostgreSQL migration |
-| Current branch | `feat/phase8-p8-2-storage-migration` |
-| Base commit | `53eebb0` (P8-1 merge; exact-head CI 12/12, post-merge CI in progress at P8-2 start) |
-| Last verified task | P8-2 implemented + independent review (CHANGES REQUIRED) fix pass: CLI --manifest rename + argv test, CI runs migration suite, manifest path-leak fix, full-field normalized conflict compares + superset pre-aborts (tokens/bindings/artifacts/events/outbox), runs-index correspondence, source-internal validation (duplicates/dates/events), atomic temp+link artifact publish + dry-run dest check, tx timeout + manifest-on-tx-failure, lock-probe pid semantics, ADR restriction documented (rerun pre-switch only) |
-| Uncommitted changes | P8-2 review-fix commit (this commit) |
-| Tests last run | P8-1 final: server-store 32/32, PG+CLI+API-smoke 18/18, API full 60/60, forced tsc clean (see P8-1 log) |
-| Last passing commit | `53eebb0` (P8-1 merge) |
-| Reviewer status | P8-2 pending |
-| PR status | P8-2 pending |
+| Current milestone | P8-3 BullMQ worker + outbox relay |
+| Current branch | `feat/phase8-p8-3-bullmq-worker` |
+| Base commit | `a1349dc` (P8-2 merge; exact-head CI 12/12, post-merge CI 6/6) |
+| Last verified task | P8-3 implemented: same-tx outbox writes (runs/deliveries/requeues), OutboxRelay in API+worker, AnalysisService createRun/executeClaimedRun split (queueMode enqueue no-op, lease heartbeat, snapshot re-derivation), SSE 250ms polling in PG mode, apps/worker (analysis/github queues, 60s scanner+expired-lease sweep, PublicationClaim fencing, /healthz+/readyz), CI Redis service. Worker binary smoke: healthz/readyz 200 |
+| Uncommitted changes | ledger (this commit) |
+| Tests last run | PG adapter+relay+worker+app suites green (18+2+1); file-mode API suites green modulo one known load hook-timeout flake (isolated rerun 3/3); forced tsc + lint + frozen install at gates |
+| Last passing commit | `a1349dc` (P8-2 merge) |
+| Reviewer status | P8-3 pending |
+| PR status | P8-3 pending |
 | CI status | pending |
-| Next exact action | Reviewer confirmation of fix pass → exact-head CI (12 checks incl. migration suite in postgres job) → merge PR #52 → P8-3 |
+| Next exact action | Independent review → fix CRITICAL/HIGH → PR → exact-SHA CI (12 checks incl. postgres+Redis job) → merge → P8-4 |
 | Known blockers | No npm ownership/trusted-publisher config (publication step may remain operator prerequisite); local Node 26 vs CI Node 24 (CI authoritative) |
 
 ## Milestone log
@@ -65,4 +65,18 @@ never assume a command succeeded or failed.
   with manifest, source-hash → wx-publish/EEXIST-verify →
   destination-verify artifacts, single-tx idempotent upserts,
   cursor key verbatim, outbox seeding for non-terminal records.
+- P8-2 closed: PR #52 merged `a1349dc`; exact-head CI 12/12 +
+  post-merge 6/6. Review: CHANGES REQUIRED (H1 CLI --manifest
+  mismatch, H2 migration suite not in CI, M1–M8) → fix pass +
+  confirmation LOWs (R1 path leak, R2 lock staleness) → APPROVE.
+- P8-3 BullMQ worker (branch `feat/phase8-p8-3-bullmq-worker`,
+  base `a1349dc`): outbox uniqueness dropped to a plain index so
+  requeues insert fresh unpublished rows (jobId scoped per row,
+  hyphen-joined — BullMQ v6 rejects ':' in custom ids); relay runs
+  in both API and worker; file mode behavior preserved (tick
+  dispatcher + in-process execution unchanged); submit()'s
+  register-before-enqueue wait loop retained inline by design
+  (createRun extracted; waitForTerminal not split out). Fence
+  enforcement on appendEvent/saveReports + running-cancel land in
+  P8-4 per A6 sequencing.
 - (entries appended per milestone with PR/merge/CI evidence)
