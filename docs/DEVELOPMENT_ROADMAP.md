@@ -468,6 +468,8 @@ Make ChangeImpact a CI gate and a PR reviewer.
 
 ## Phase 8 — Production hardening and release
 
+**Status: in progress (P8-0 design under ADR-035).** PostgreSQL 17 + Prisma 7.10.1 persistence behind the server-store interface (file adapter retained for local/CLI token mode), Redis + BullMQ workers with transactional outbox, Pino observability + metrics, Docker/Compose, npm CLI packaging, SBOM/provenance, backup/restore, load verification (p95 < 300 ms @ 50 RPS reads), and a v1.0.0 release. Single-tenant default; local-first CLI unchanged.
+
 ### Objectives
 Ship a reliable, observable, secure v1 with server mode and documentation.
 

@@ -859,3 +859,55 @@ P7-0 design (this ADR + doc reconciliation) → P7-1 CLI polish → P7-2 GitHub 
 - **A10 Replay wording (closes LOW-1).** `X-GitHub-Delivery` is **not** covered by the body HMAC: layer-1 dedupe suppresses only same-delivery repeats (incl. redelivery). The replay bound is semantic idempotency + pre-publish head recheck; a captured body/signature replayed under a fresh delivery id can at most re-derive the same head-bound result. SECURITY T9 reworded accordingly.
 - **A11 Permissions residue (closes LOW-2).** `pull_requests: read` is consumed by PR metadata (incl. the pre-publish head recheck); the files endpoint is **not** used under Option A (engine derives changed files). Check upsert lists by `check_name` + head ref (≤100/page, ≤3 pages) and matches `external_id` client-side (`external_id` is not a list filter). Whether a check created on a fork head SHA associates with the PR is unverifiable from mocks and is named as a live-verification prerequisite.
 - **A12 Small corrections (closes LOW-3…LOW-6).** Picomatch attribution applies to `ScanConfig.exclude` only (`GitConfig.exclude` is git-level encoding). `maxGaps` is included in the CLI config scan-cap fields. The dangling program-part citation is dropped. Inbox retention: completed/failed records older than 30 days are pruned at startup; delivery dedupe after prune falls back to semantic idempotency. If the run index is full (10,000 cap) the dispatcher fails the delivery typed `store-full` and publishes a neutral check when a token is available — never silent success.
+
+## ADR-035 — Phase 8: PostgreSQL persistence, BullMQ workers, observability, containers, packaging (2026-12-16)
+
+**Status: accepted (P8-0 design).** Governs P8-1…P8-11. Extends ADR-033 (server-store) and ADR-034 (GitHub dispatcher) without altering engine/report contracts (ADR-009/025) or the Git boundary (ADR-030).
+
+### Verified starting point (2026-12-16)
+
+`main` = `origin/main` = `e43793e` (Phase 7 final + report fill-in), clean tree, ancestry verified. Local: Node v26.5.0 (CI pins Node 24), pnpm 11.9.0, Docker 29.7.2 daemon available; disposable PG 17 + Redis 7 containers run locally for development tests (CI uses service containers). Registry verification: `prisma` latest is 8.0.0-rc.43 (RC only) — adopt stable **7.10.1** (`prev` dist-tag) matching `@prisma/adapter-pg@7.10.1` and the roadmap; `pg` 8.23.1, `bullmq` 6.7.15, `ioredis` 5.11.1 (latest 5.x satisfying BullMQ 6 peers), `pino` 10.4.0, `prom-client` 15.1.3, `@cyclonedx/cyclonedx-npm` 7.0.1. All pins exact; `minimumReleaseAgeExclude` only if a pin is too fresh for pnpm policy.
+
+### R-A Storage interface (P8-1)
+
+Extract a `ServerStore` interface in `@changeimpact/server-store` containing exactly the methods `apps/api` consumes (workspace/meta, cursor key, tokens, repositories, runs + idempotent claim + transitions + events, reports via artifact store, GitHub inbox/bindings, recovery). `FileServerStore` stays the default adapter (local dev, CLI token commands, existing test suites unchanged). New `@changeimpact/postgres-store` implements the same interface on Prisma 7 + `@prisma/adapter-pg` (`pg` Pool injected; explicit pool/timeouts; `prisma.config.ts`; ESM generated client committed under the package). Selection is by server env `CHANGEIMPACT_STORAGE=file|postgres` (default `file`); CLI local mode never touches the database. Interface methods keep today's semantics: atomic idempotent claim (unique `(workspaceId, idempotencyKeyHash)`), SSE append with transactional sequence allocation, delivery claim atomicity, transition enforcement.
+
+### R-B Schema (P8-1)
+
+Tables: `ServerMeta` (singleton), `TokenRecord`, `RepositoryRecord` (unique workspace+canonicalKey), `AnalysisRun` (status enum, hashes, summary JSON, attempt/lease/cancel columns added in P8-4 migration), `RunEvent` (unique runId+seq), `ArtifactRecord` (runId+kind unique, sha256, bytes, schemaVersion), `GitHubDelivery` (unique workspace+deliveryId), `GitHubBinding` (unique workspace+githubRepositoryId), `OutboxEvent` (P8-3), `AuditEvent` (P8-5). Composite workspace-scoped uniques; FK run→workspace repository where applicable; indexes only for measured query paths (run list by workspace+createdAt, status, delivery state+receivedAt, outbox unpublished). Report bytes stay OUT of Postgres: `ArtifactStore` (file-backed under the server data dir, content-verified by SHA-256, atomic wx publish, opaque ids) — the DB stores hashes/lengths only. Deterministic report content and `analysisId` are never touched by DB ids.
+
+### R-C Migration tool (P8-2)
+
+`changeimpact server migrate-storage --source <dir> --dry-run|--apply` reads the file store through the existing schemas, imports idempotently (upsert by stable ids/hashes), verifies counts + every artifact SHA-256, writes a manifest (counts only, no paths/secrets), never deletes source files, and is restart-safe (re-runnable). Rollback = restore pre-switch file backup or DB backup (no automatic Prisma down migrations); documented per migration with expand/contract ordering.
+
+### R-D Queue architecture (P8-3)
+
+Transactional outbox in Postgres: run creation (API submit) writes run + idempotency + outbox row in one transaction; a relay in the API process publishes to BullMQ (`analysis` queue, jobId = runId — DB uniqueness remains authoritative) and marks the outbox row published. `apps/worker` consumes `analysis` (CPU-bound, bounded concurrency from env, default = analyses cap) and `github` (I/O-bound) queues; job payloads carry only ids (runId/workspaceId/deliveryId/correlationId). GitHub delivery processing moves to the worker: the durable inbox stays the source of truth and the job is a wakeup hint; claim transitions in Postgres make duplicate deliveries harmless. `retention.cleanup` is a repeatable BullMQ job (P8-5). AI explanations stay synchronous in the API (consent-gated, bounded) — no queue.
+
+### R-E Reliability (P8-4)
+
+DB claim/lease on runs (`claimedBy`, `leaseExpiresAt`, `fenceToken` incremented per claim; heartbeat via stage callbacks; stale-claim rejection on completion writes). Retry taxonomy: transient (network/timeout/rate-limit/DB-unavailable) ≤3 attempts with exponential backoff+jitter at the BullMQ layer; non-retryable (invalid repo/ref, limits, security, config, signature) fail terminally. Dead-letter = durable `failed` + `deadLetterAt` after exhaustion, exposed via API, manual retry endpoint re-derives a fresh claim (audited). Cancellation: API sets `cancelRequestedAt`; queued runs transition to `cancelled` and the job is removed; running workers observe the flag at stage boundaries and abort via the hardened runner's cleanup; terminal runs never flip. GitHub publication reuses Phase 7 identities/upserts verbatim — retries cannot duplicate comments/checks; stale heads supersede.
+
+### R-F Observability (P8-5)
+
+Pino JSON logs in api+worker with central redaction (tokens, keys, signatures, connection strings, absolute repo paths, payloads) and correlation ids (requestId → runId → outbox → job → delivery); `prom-client` metrics at `/metrics` with bounded labels only (route templates, status class, fixed error categories); `/health` liveness never depends on Redis/DB, `/ready` reflects DB + artifact store (+ Redis in queue mode). External telemetry stays off; an opt-in sink is out of scope for v1 beyond log/metric export surfaces. Retention job enforces Part 9 policies with dry-run + batched deletes.
+
+### R-G Containers (P8-6)
+
+Multi-stage Dockerfiles (pinned `node:24-alpine` minor tags, non-root, read-only roots where practical, healthchecks, SIGTERM handling) for api/worker/web; Compose with `postgres:17-alpine`, `redis:7-alpine`, one-shot `migrate` service (Prisma `migrate deploy`), internal network, loopback-published api/web ports by default, named volumes for PG/Redis/artifacts, secrets via Compose secrets/env files (never baked in). Profiles: core (default), `github`, `ai`.
+
+### R-H Packaging & supply chain (P8-7/P8-8)
+
+CLI published as `@changeimpact/cli` v1.0.0 (workspace packages bumped congruently; MIT LICENSE added under this ADR's release decision, superseding ADR-013's open item for v1 artifacts). `npm pack` contents verified by script + clean-room installs in CI (Windows/macOS/Linux). Release workflow: tag-triggered, least-privilege, OIDC trusted publishing (`id-token: write` only in the publish job) + provenance attestations, CycloneDX SBOM, checksums; third-party actions pinned by SHA. Single-binary: evaluated in P8-7 with measured evidence; npm package remains primary unless a prototype proves safe (decision recorded in the P8-7 report section).
+
+### R-I Backup/restore (P8-9)
+
+Consistent backup = `pg_dump` at a transaction checkpoint + artifact snapshot + manifest (versions, hashes, counts; no secrets). Restore verifies manifest → applies dump to a NEW database → restores artifacts → verifies hashes/references → smoke queries. Encryption at rest is operator-managed (documented `openssl`/age flow); dev fixtures are explicitly unencrypted. Rollback hierarchy: app rollback (compatible schema) → backup restore (authoritative).
+
+### R-J Performance gate (P8-10)
+
+Documented benchmark: seeded PG dataset (repos/runs/findings sizes recorded), 50 RPS mixed reads via a committed load script, p50/p95/p99 + error rate; acceptance p95 < 300 ms. Runs in the Linux CI job with service containers; local Docker run recorded as secondary evidence.
+
+### R-K Release (P8-11)
+
+Version `1.0.0` tag `v1.0.0`; GitHub Release with tarball/SBOM/checksums/provenance where the workflow can produce them; npm publication only via the configured trusted publisher — if npm ownership/trusted-publisher config is unavailable to this environment, the workflow is delivered and dry-run-verified but publication is reported as an outstanding operator prerequisite (final assessment then: IMPLEMENTED — AWAITING EXTERNAL RELEASE PREREQUISITES). No Phase 9 work.
