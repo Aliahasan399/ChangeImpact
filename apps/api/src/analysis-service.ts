@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import {
   ChangeImpactError,
   isChangeImpactError,
+  resolveScanConfig,
   type ScanConfigInput,
 } from "@changeimpact/core";
 import {
@@ -16,8 +17,8 @@ import {
 } from "@changeimpact/report";
 import {
   ServerStoreError,
-  type FileServerStore,
   type RunRecord,
+  type ServerStore,
   type SseEventRecord,
 } from "@changeimpact/server-store";
 
@@ -67,7 +68,7 @@ export class AnalysisService {
   >();
 
   constructor(
-    private readonly store: FileServerStore,
+    private readonly store: ServerStore,
     private readonly maxConcurrent: number,
     private readonly audit: (event: Record<string, unknown>) => void,
   ) {}
@@ -117,6 +118,7 @@ export class AnalysisService {
       includeUntracked: input.includeUntracked ?? false,
       requestHash: input.requestHash,
       idempotencyKeyHash: input.idempotencyKeyHash,
+      effectiveScanConfig: resolveScanConfig(input.scanConfig ?? {}),
     };
     let { record, created } = await this.store.createRunIdempotent(claimInput);
     if (!created && input.retryInterrupted === true) {

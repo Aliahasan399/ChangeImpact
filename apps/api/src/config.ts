@@ -43,6 +43,14 @@ export interface ApiAiConfig {
 
 export interface ApiConfig {
   dataDir: string;
+  /**
+   * Storage adapter selection (ADR-035 R-A). Optional in the type so
+   * hand-built test fixtures keep compiling; undefined means `file`.
+   * `loadApiConfig` always sets it explicitly.
+   */
+  storage?: "file" | "postgres";
+  /** Required when storage is `postgres`; never serialized anywhere. */
+  databaseUrl?: string;
   host: string;
   port: number;
   maxConcurrentAnalyses: number;
@@ -175,8 +183,32 @@ export function loadApiConfig(
     }
     throw error;
   }
+  const storageRaw = env["CHANGEIMPACT_STORAGE"] ?? "";
+  let storage: "file" | "postgres";
+  if (storageRaw.length === 0 || storageRaw === "file") {
+    storage = "file";
+  } else if (storageRaw === "postgres") {
+    storage = "postgres";
+  } else {
+    throw new ApiConfigError(
+      "CHANGEIMPACT_STORAGE must be \"file\" or \"postgres\".",
+    );
+  }
+  const databaseUrl = env["DATABASE_URL"];
+  if (
+    storage === "postgres" &&
+    (databaseUrl === undefined || databaseUrl.trim().length === 0)
+  ) {
+    throw new ApiConfigError(
+      "DATABASE_URL is required when CHANGEIMPACT_STORAGE=postgres.",
+    );
+  }
   return {
     dataDir,
+    storage,
+    ...(storage === "postgres" && databaseUrl !== undefined
+      ? { databaseUrl }
+      : {}),
     host: env["CHANGEIMPACT_SERVER_HOST"] ?? "127.0.0.1",
     port: parsePort(env["CHANGEIMPACT_SERVER_PORT"]),
     maxConcurrentAnalyses,

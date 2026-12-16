@@ -16,8 +16,8 @@ import { parseChangeReport, parseImpactReport } from "@changeimpact/report";
 import { GitRepository } from "@changeimpact/git-intel";
 import { isChangeImpactError } from "@changeimpact/core";
 import type {
-  FileServerStore,
   GitHubDeliveryRecord,
+  ServerStore,
 } from "@changeimpact/server-store";
 import type { AnalysisService } from "./analysis-service.js";
 
@@ -125,7 +125,7 @@ export class GitHubDispatcher {
   private readonly tickMs: number;
 
   constructor(
-    private readonly store: FileServerStore,
+    private readonly store: ServerStore,
     private readonly analysisService: AnalysisService,
     private readonly github: GitHubDeploymentConfig,
     private readonly audit: (event: Record<string, unknown>) => void,
