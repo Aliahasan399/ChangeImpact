@@ -86,11 +86,25 @@ describePg("server token commands against PostgreSQL", () => {
     }
   });
 
+});
+
+// Fail-closed selection needs no database, so it runs unconditionally.
+describe("server token storage selection", () => {
   it("env-selected postgres without DATABASE_URL fails closed", async () => {
     await expect(
       executeServerTokenCreate({
         scopes: "admin",
         env: { CHANGEIMPACT_STORAGE: "postgres" },
+        print: () => undefined,
+      }),
+    ).rejects.toMatchObject({ code: "E_USAGE" });
+  });
+
+  it("unknown CHANGEIMPACT_STORAGE fails closed instead of using the file store", async () => {
+    await expect(
+      executeServerTokenCreate({
+        scopes: "admin",
+        env: { CHANGEIMPACT_STORAGE: "postgre" },
         print: () => undefined,
       }),
     ).rejects.toMatchObject({ code: "E_USAGE" });

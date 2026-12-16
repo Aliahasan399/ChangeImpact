@@ -1247,10 +1247,23 @@ async function serverStoreFor(options: {
     }
     dataDir = options.dataDir;
   }
+  const storageEnv = env["CHANGEIMPACT_STORAGE"] ?? "";
+  if (
+    storageEnv.length > 0 &&
+    storageEnv !== "file" &&
+    storageEnv !== "postgres"
+  ) {
+    // Fail closed like the API (MEDIUM-LOW-6 review): a typo must
+    // never silently mint tokens into the file store.
+    throw new ChangeImpactError(
+      "E_USAGE",
+      "CHANGEIMPACT_STORAGE must be \"file\" or \"postgres\".",
+    );
+  }
   const wantsPostgres =
     (options.databaseUrl !== undefined &&
       options.databaseUrl.trim().length > 0) ||
-    env["CHANGEIMPACT_STORAGE"] === "postgres";
+    storageEnv === "postgres";
   if (wantsPostgres) {
     const url =
       options.databaseUrl !== undefined &&
@@ -1267,7 +1280,9 @@ async function serverStoreFor(options: {
       await import("@changeimpact/postgres-store");
     return new PostgresServerStore({
       connectionString: url,
-      dataDir: dataDir ?? resolveServerDataDir(env),
+      // Token administration never touches artifacts, so no local
+      // data dir is required (or resolved) on this path.
+      dataDir: dataDir ?? "",
     });
   }
   return new FileServerStore(dataDir ?? resolveServerDataDir(env));

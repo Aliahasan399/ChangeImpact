@@ -68,24 +68,32 @@ export async function main(): Promise<number> {
     }
     return 2;
   }
-  const app = buildApp({ store, config });
-  const shutdown = async (): Promise<void> => {
-    await app.close();
+  try {
+    const app = buildApp({ store, config });
+    const shutdown = async (): Promise<void> => {
+      await app.close();
+      if (config.storage === "postgres") {
+        await (store as PostgresServerStore).close();
+      }
+    };
+    const dispatcher = (
+      app as unknown as { githubDispatcher?: GitHubDispatcher }
+    ).githubDispatcher;
+    dispatcher?.start();
+    process.once("SIGTERM", () => {
+      void shutdown();
+    });
+    process.once("SIGINT", () => {
+      void shutdown();
+    });
+    await app.listen({ host: config.host, port: config.port });
+  } catch (error) {
+    // Never leak the PG pool on build/listen failure (LOW-7 review).
     if (config.storage === "postgres") {
-      await (store as PostgresServerStore).close();
+      await (store as PostgresServerStore).close().catch(() => undefined);
     }
-  };
-  const dispatcher = (
-    app as unknown as { githubDispatcher?: GitHubDispatcher }
-  ).githubDispatcher;
-  dispatcher?.start();
-  process.once("SIGTERM", () => {
-    void shutdown();
-  });
-  process.once("SIGINT", () => {
-    void shutdown();
-  });
-  await app.listen({ host: config.host, port: config.port });
+    throw error;
+  }
   process.stdout.write(
     `${JSON.stringify({ event: "server.listening", host: config.host, port: config.port })}\n`,
   );

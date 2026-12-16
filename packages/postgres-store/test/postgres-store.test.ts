@@ -3,6 +3,7 @@ import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { resolveScanConfig } from "@changeimpact/core";
+import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { PostgresServerStore } from "../src/index.js";
 
@@ -314,6 +315,28 @@ describePg("PostgresServerStore (disposable PostgreSQL)", () => {
       expected.slice(2).map((r) => r.id),
     );
     expect(page2.nextCursor).toBeNull();
+
+    // Deterministic tie-break (A16): identical createdAt rows order
+    // by runId desc.
+    const pool = new pg.Pool({
+      connectionString: DATABASE_URL as string,
+    });
+    try {
+      await pool.query(
+        'UPDATE analysis_runs SET "createdAt" = $1 WHERE id = ANY($2)',
+        [new Date("2026-01-01T00:00:00.000Z"), runs.map((r) => r.id)],
+      );
+    } finally {
+      await pool.end();
+    }
+    const tied = await store.listRunsPage(workspaceId, {
+      limit: 10,
+      repositoryId: registered.record.id,
+    });
+    expect(tied.runs.map((r) => r.id)).toEqual(
+      runs.map((r) => r.id).sort().reverse(),
+    );
+
     const completed = await store.listRunsPage(workspaceId, {
       limit: 10,
       repositoryId: registered.record.id,
@@ -340,6 +363,16 @@ describePg("PostgresServerStore (disposable PostgreSQL)", () => {
       "utf8",
     );
     expect(file).toBe("{\"impact\":true}");
+
+    // Tampered bytes fail SHA-256 verification against ArtifactRecord.
+    await fs.writeFile(
+      path.join(dir, "reports", run.id, "impact.json"),
+      "{\"tampered\":true}",
+      "utf8",
+    );
+    await expect(store.loadReportText(run.id, "impact")).rejects.toMatchObject(
+      { code: "STORE_CORRUPT" },
+    );
   });
 
   it("boot recovery is a no-op for queued/running work (ADR-035 A3)", async () => {
@@ -435,6 +468,33 @@ describePg("PostgresServerStore (disposable PostgreSQL)", () => {
         ?.prCommentMaxFindings,
     ).toBe(10);
 
+    // listUnpublished: outcome-bearing completions surface;
+    // null-outcome completions never shadow them.
+    const pubId = randomUUID();
+    await store.recordGitHubDelivery({
+      ...input,
+      deliveryId: pubId,
+      repositoryId: 9101,
+      pullNumber: 3,
+    });
+    await store.claimDelivery(pubId, "worker-pg", lease);
+    await store.updateGitHubDelivery(pubId, {
+      state: "completed",
+      outcome: { kind: "completed", reason: null, conclusion: "success" },
+    });
+    const silentId = randomUUID();
+    await store.recordGitHubDelivery({
+      ...input,
+      deliveryId: silentId,
+      repositoryId: 9101,
+      pullNumber: 4,
+    });
+    await store.claimDelivery(silentId, "worker-pg", lease);
+    await store.updateGitHubDelivery(silentId, { state: "completed" });
+    const unpublished = await store.listUnpublishedGitHubDeliveries(50);
+    expect(unpublished.some((r) => r.deliveryId === pubId)).toBe(true);
+    expect(unpublished.some((r) => r.deliveryId === silentId)).toBe(false);
+
     expect(await store.getGitHubDelivery(deliveryId, randomUUID())).toBeNull();
     const superseded = await store.supersedeOpenDeliveriesForPull(
       workspaceId,
@@ -461,5 +521,96 @@ describePg("PostgresServerStore (disposable PostgreSQL)", () => {
     expect(await store.deleteGitHubBinding(workspaceId, 9001)).toBe(true);
     expect(await store.getGitHubBinding(workspaceId, 9001)).toBeNull();
     expect(await store.deleteGitHubBinding(workspaceId, 9001)).toBe(false);
+  });
+
+  it("concurrent duplicates, claims, and appends resolve exactly once", async () => {
+    const input = {
+      workspaceId,
+      apiRepositoryId: repositoryId,
+      gitRepositoryId: sha("pg-git-repo"),
+      base: "a".repeat(40),
+      head: "b".repeat(40),
+      worktree: false,
+      comparison: "merge-base" as const,
+      includeUntracked: false,
+      requestHash: sha(`pg-conc-req-${randomUUID()}`),
+      idempotencyKeyHash: sha(`pg-conc-idem-${randomUUID()}`),
+    };
+    const [r1, r2] = await Promise.all([
+      store.createRunIdempotent(input),
+      store.createRunIdempotent(input),
+    ]);
+    expect(r1.record.id).toBe(r2.record.id);
+    expect([r1.created, r2.created].sort()).toEqual([false, true]);
+
+    const delivery = {
+      deliveryId: randomUUID(),
+      workspaceId,
+      installationId: 42,
+      repositoryId: 9200,
+      pullNumber: 1,
+      action: "opened",
+      draft: false,
+      baseSha: "a".repeat(40),
+      headSha: "b".repeat(40),
+      baseRepositoryId: 9200,
+      headRepositoryId: null,
+    };
+    const [d1, d2] = await Promise.all([
+      store.recordGitHubDelivery(delivery),
+      store.recordGitHubDelivery(delivery),
+    ]);
+    expect(d1.record.deliveryId).toBe(d2.record.deliveryId);
+    expect([d1.deduplicated, d2.deduplicated].sort()).toEqual([
+      false,
+      true,
+    ]);
+
+    const claimable = await createRun("conc-claim");
+    const lease = new Date(Date.now() + 60_000).toISOString();
+    const [c1, c2] = await Promise.all([
+      store.claimRun(workspaceId, claimable.id, "worker-a", lease),
+      store.claimRun(workspaceId, claimable.id, "worker-b", lease),
+    ]);
+    expect([c1 !== null, c2 !== null].filter(Boolean)).toHaveLength(1);
+
+    const evRun = await createRun("conc-events");
+    const events = await Promise.all(
+      Array.from({ length: 10 }, (_, i) =>
+        store.appendEvent(workspaceId, evRun.id, {
+          type: "progress",
+          code: `c${i}`,
+        }),
+      ),
+    );
+    expect(new Set(events.map((e) => e.seq))).toEqual(
+      new Set([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]),
+    );
+  });
+
+  it("transitionRun CAS: exactly one concurrent transition wins", async () => {
+    const run = await createRun("transition-cas");
+    const results = await Promise.allSettled([
+      store.transitionRun(workspaceId, run.id, "running", {
+        startedAt: new Date().toISOString(),
+      }),
+      store.transitionRun(workspaceId, run.id, "cancelled", {
+        completedAt: new Date().toISOString(),
+      }),
+    ]);
+    const fulfilled = results.filter((r) => r.status === "fulfilled");
+    const rejected = results.filter((r) => r.status === "rejected");
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    expect(
+      (rejected[0] as PromiseRejectedResult).reason,
+    ).toMatchObject({ code: "STORE_CONFLICT" });
+    const winner = fulfilled[0] as PromiseFulfilledResult<
+      Awaited<ReturnType<typeof store.getRun>>
+    >;
+    const final = await store.getRun(workspaceId, run.id);
+    expect(final?.status).toBe(
+      (winner.value as { status: string }).status,
+    );
   });
 });

@@ -223,6 +223,9 @@ jobs:
       - name: Build
         run: pnpm build
 
+      - name: Verify generated client freshness (ADR-035 A9)
+        run: git diff --exit-code -- packages/postgres-store/src/generated
+
       - name: Migrate (deploy only)
         run: pnpm --filter @changeimpact/postgres-store exec prisma migrate deploy
 

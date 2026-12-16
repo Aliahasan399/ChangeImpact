@@ -250,7 +250,16 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
   async init(): Promise<{ workspaceId: string }> {
     let meta = await this.prisma.serverMeta
       .findUnique({ where: { id: 1 } })
-      .catch(() => {
+      .catch((error: unknown) => {
+        // Log only the Prisma error code — never messages or URLs,
+        // which can embed connection details (LOW-7 review).
+        process.stderr.write(
+          `${JSON.stringify({
+            event: "postgres.store_init_failed",
+            code:
+              (error as { code?: unknown } | null)?.code ?? "unknown",
+          })}\n`,
+        );
         throw new ServerStoreError(
           "STORE_CORRUPT",
           "PostgreSQL schema is not reachable or not migrated.",
@@ -289,6 +298,12 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
       if (count < 1n) throw corruptError();
     } catch (error) {
       if (error instanceof ServerStoreError) throw error;
+      process.stderr.write(
+        `${JSON.stringify({
+          event: "postgres.store_ready_failed",
+          code: (error as { code?: unknown } | null)?.code ?? "unknown",
+        })}\n`,
+      );
       throw corruptError();
     }
     const meta = await this.metaRow();
@@ -344,6 +359,12 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
     }
     if (input.label !== null && input.label.length > 128) {
       throw configError("Token label is too long.");
+    }
+    if (
+      input.expiresAt !== null &&
+      Number.isNaN(Date.parse(input.expiresAt))
+    ) {
+      throw configError("Token expiry is invalid.");
     }
     const tokenId = randomUUID();
     const secret = randomBytes(32).toString("base64url");
@@ -765,11 +786,25 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
       if (patch.deadLetterAt !== undefined) {
         data.deadLetterAt = dateOrNull(patch.deadLetterAt);
       }
-      const updated = await tx.analysisRun.update({
-        where: { id: runId },
+      // CAS on the observed status (HIGH-2 review): a concurrent
+      // transition (e.g. cancel vs start) makes count 0 instead of
+      // silently resurrecting the run. RUN_TRANSITIONS has no
+      // self-transitions, so the status predicate is a complete CAS.
+      const result = await tx.analysisRun.updateMany({
+        where: { id: runId, workspaceId, status: current.status },
         data,
+      });
+      if (result.count === 0) {
+        throw new ServerStoreError(
+          "STORE_CONFLICT",
+          `Illegal run transition ${current.status} -> ${to}.`,
+        );
+      }
+      const updated = await tx.analysisRun.findUnique({
+        where: { id: runId },
         include: { events: { orderBy: { seq: "asc" } } },
       });
+      if (updated === null) throw corruptError();
       return this.toRunRecord(updated);
     });
   }
@@ -885,6 +920,8 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
           workspaceId,
           status: "running",
           fenceToken: current.fenceToken,
+          attempts: current.attempts,
+          leaseExpiresAt: { lte: nowDate },
         },
         data: exhausted
           ? {
@@ -907,10 +944,18 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
       });
       if (result.count === 0) return null;
       if (exhausted) {
+        // Re-read nextEventSeq after our own increment under the row
+        // lock: seq = value - 1 cannot collide with a concurrent
+        // appendEvent that committed in between (its seq is below).
+        const allocated = await tx.analysisRun.findUnique({
+          where: { id: runId },
+          select: { nextEventSeq: true },
+        });
+        if (allocated === null) throw corruptError();
         await tx.runEvent.create({
           data: {
             runId,
-            seq: current.nextEventSeq,
+            seq: allocated.nextEventSeq - 1,
             type: "error",
             timestamp: nowDate,
             code: "dead-letter",
@@ -1072,7 +1117,21 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
   ): Promise<string | null> {
     if (!UUID_SHAPE.test(runId)) return null;
     if (!this.initialized) await this.init();
-    return this.artifacts.loadReportText(runId, kind);
+    const text = await this.artifacts.loadReportText(runId, kind);
+    if (text === null) return null;
+    // Content verification (LOW-8 review): when an ArtifactRecord
+    // exists, the file bytes must match its SHA-256. An absent row
+    // (crash between file publish and row insert) keeps the file
+    // adapter's serve-the-bytes behavior; run-status gating in the
+    // service layer still applies.
+    const row = await this.prisma.artifactRecord.findUnique({
+      where: { runId_kind: { runId, kind } },
+      select: { sha256: true },
+    });
+    if (row !== null && sha256Hex(text) !== row.sha256) {
+      throw corruptError();
+    }
+    return text;
   }
 
   // --- GitHub deliveries ---
@@ -1123,7 +1182,15 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
     requeued: boolean;
   }> {
     if (!this.initialized) await this.init();
-    return this.prisma.$transaction(async (txRaw) => {
+    // Concurrent duplicate deliveries (HIGH-1 review): the loser of
+    // the deliveryId unique race retries once and lands on the
+    // existing-row dedup/requeue branch, never a raw P2002.
+    const attempt = (): Promise<{
+      record: GitHubDeliveryRecord;
+      deduplicated: boolean;
+      requeued: boolean;
+    }> =>
+      this.prisma.$transaction(async (txRaw) => {
       const tx = txRaw as unknown as PrismaClient;
       const now = new Date();
       // In-band retention prune (mirrors the file adapter; the P8-5
@@ -1270,12 +1337,18 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
           updatedAt: dateOrNull(parsed.updatedAt) ?? now,
         },
       });
-      return {
-        record: this.toDeliveryRecord(row),
-        deduplicated: false,
-        requeued: false,
-      };
-    });
+        return {
+          record: this.toDeliveryRecord(row),
+          deduplicated: false,
+          requeued: false,
+        };
+      });
+    try {
+      return await attempt();
+    } catch (error) {
+      if (!isUniqueViolation(error)) throw error;
+      return attempt();
+    }
   }
 
   async getGitHubDelivery(
@@ -1301,9 +1374,7 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
     const rows: DbDeliveryRow[] =
       await this.prisma.gitHubDelivery.findMany({
       where:
-        states !== undefined && states.length > 0
-          ? { state: { in: [...states] } }
-          : {},
+        states !== undefined ? { state: { in: [...states] } } : {},
       orderBy: [{ receivedAt: "asc" }, { deliveryId: "asc" }],
       take: Math.max(1, Math.min(limit, 1000)),
     });
@@ -1337,16 +1408,23 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
   ): Promise<GitHubDeliveryRecord[]> {
     if (!this.initialized) await this.init();
     const take = Math.max(1, Math.min(limit, 1000));
+    // Outcome-not-null is pushed into SQL (MEDIUM-4 review): our
+    // writers store SQL NULL (DbNull) for absent outcomes, so
+    // `not: Prisma.DbNull` excludes them before the LIMIT — null-
+    // outcome rows can no longer starve eligible publications. The
+    // in-memory filter below stays as a belt-and-braces guard for
+    // JSON-null rows.
     const rows: DbDeliveryRow[] =
       await this.prisma.gitHubDelivery.findMany({
-      where: {
-        state: { in: ["completed", "failed"] },
-        publishedAt: null,
-        publishAttempts: { lt: MAX_GITHUB_ATTEMPTS },
-      },
-      orderBy: [{ receivedAt: "asc" }, { deliveryId: "asc" }],
-      take: 1000,
-    });
+        where: {
+          state: { in: ["completed", "failed"] },
+          publishedAt: null,
+          publishAttempts: { lt: MAX_GITHUB_ATTEMPTS },
+          outcome: { not: Prisma.DbNull },
+        },
+        orderBy: [{ receivedAt: "asc" }, { deliveryId: "asc" }],
+        take,
+      });
     return rows
       .map((row) => this.toDeliveryRecord(row))
       .filter(
@@ -1520,6 +1598,8 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
           deliveryId,
           state: "processing",
           fenceToken: current.fenceToken,
+          attempts: current.attempts,
+          leaseExpiresAt: { lte: nowDate },
         },
         data: {
           state: exhausted ? "failed" : "queued",

@@ -97,6 +97,26 @@ describe("listRunsPage (ADR-035 A15/A16)", () => {
     expect(page.runs.map((r) => r.id)).toEqual([a.id]);
     expect(page.corruptRunCount).toBe(1);
   });
+
+  it("breaks createdAt ties by runId desc (ADR-035 A16)", async () => {
+    const runs = [
+      await createRun("tie-a"),
+      await createRun("tie-b"),
+      await createRun("tie-c"),
+    ];
+    const indexPath = path.join(dir, "runs-index.json");
+    const index = JSON.parse(
+      await fs.readFile(indexPath, "utf8"),
+    ) as { entries: Array<{ createdAt: string }> };
+    for (const entry of index.entries) {
+      entry.createdAt = "2026-01-01T00:00:00.000Z";
+    }
+    await fs.writeFile(indexPath, JSON.stringify(index), "utf8");
+    const page = await store.listRunsPage(workspaceId, { limit: 10 });
+    expect(page.runs.map((r) => r.id)).toEqual(
+      runs.map((r) => r.id).sort().reverse(),
+    );
+  });
 });
 
 describe("run claims (ADR-035 A2/A6/A16)", () => {
