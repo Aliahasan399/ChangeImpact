@@ -95,6 +95,7 @@ export async function main(): Promise<number> {
   });
   try {
     await store.init();
+    await fs.mkdir(config.dataDir, { recursive: true });
   } catch (error) {
     process.stderr.write(
       `Error: ${error instanceof Error ? error.message : String(error)}\n`,
