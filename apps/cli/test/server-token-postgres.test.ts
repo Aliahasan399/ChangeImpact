@@ -124,6 +124,17 @@ describe("server token storage selection", () => {
     ).rejects.toMatchObject({ code: "E_USAGE" });
   });
 
+  it("migrate-storage rejects a relative --source", async () => {
+    await expect(
+      executeServerMigrateStorage({
+        dryRun: true,
+        source: "relative/path",
+        databaseUrl: "postgresql://unused",
+        print: () => undefined,
+      }),
+    ).rejects.toMatchObject({ code: "E_USAGE" });
+  });
+
   it("migrate-storage requires PostgreSQL selection", async () => {
     await expect(
       executeServerMigrateStorage({

@@ -12,14 +12,14 @@ never assume a command succeeded or failed.
 | Current milestone | P8-2 file-store → PostgreSQL migration |
 | Current branch | `feat/phase8-p8-2-storage-migration` |
 | Base commit | `53eebb0` (P8-1 merge; exact-head CI 12/12, post-merge CI in progress at P8-2 start) |
-| Last verified task | P8-1 closed (PR #51 merged). P8-2 chunk A: OutboxEvent schema+migration, server-store schema exports, PostgresServerStore.migrateFromFileStore (dry-run/apply, conflict fail-all, artifact publish+verify, outbox seeding) compiles under tsc --force |
-| Uncommitted changes | P8-2 chunk A (this commit) |
+| Last verified task | P8-2 implemented + independent review (CHANGES REQUIRED) fix pass: CLI --manifest rename + argv test, CI runs migration suite, manifest path-leak fix, full-field normalized conflict compares + superset pre-aborts (tokens/bindings/artifacts/events/outbox), runs-index correspondence, source-internal validation (duplicates/dates/events), atomic temp+link artifact publish + dry-run dest check, tx timeout + manifest-on-tx-failure, lock-probe pid semantics, ADR restriction documented (rerun pre-switch only) |
+| Uncommitted changes | P8-2 review-fix commit (this commit) |
 | Tests last run | P8-1 final: server-store 32/32, PG+CLI+API-smoke 18/18, API full 60/60, forced tsc clean (see P8-1 log) |
 | Last passing commit | `53eebb0` (P8-1 merge) |
 | Reviewer status | P8-2 pending |
 | PR status | P8-2 pending |
 | CI status | pending |
-| Next exact action | CLI migrate-storage command + migration tests → gates → independent review → PR → CI → merge → P8-3 |
+| Next exact action | Reviewer confirmation of fix pass → exact-head CI (12 checks incl. migration suite in postgres job) → merge PR #52 → P8-3 |
 | Known blockers | No npm ownership/trusted-publisher config (publication step may remain operator prerequisite); local Node 26 vs CI Node 24 (CI authoritative) |
 
 ## Milestone log

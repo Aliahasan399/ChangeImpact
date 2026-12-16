@@ -11,6 +11,7 @@ import {
   RepositoryRecordSchema,
   RUN_STATUSES,
   RUN_TRANSITIONS,
+  RunIndexEntrySchema,
   RunRecordSchema,
   ServerMetaSchema,
   ServerStoreError,
@@ -1720,7 +1721,10 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
    * Conflicts/corruption abort before any write with a manifest
    * conflict list; artifact bytes are hash-verified at the source,
    * published wx-style, and re-verified at the destination before
-   * any database row is written. Re-runs converge idempotently.
+   * any database row is written. Re-runs converge idempotently, but
+   * only before the PostgreSQL server serves traffic: after cutover
+   * the target may legitimately diverge from the source, and a
+   * re-import then conflict-aborts by design (full-field compare).
    */
   async migrateFromFileStore(
     sourceDir: string,
@@ -1754,22 +1758,39 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
       conflicts: [...conflicts],
     });
 
-    try {
-      const lockText = await fs.readFile(
-        path.join(sourceDir, "store.lock"),
-        "utf8",
-      );
-      const lock = JSON.parse(lockText) as { pid?: unknown };
-      if (
-        typeof lock.pid === "number" &&
-        migrationPidAlive(lock.pid)
-      ) {
+    if (!(this.artifacts instanceof FileArtifactStore)) {
+      fail("artifact", "store", "file-artifact-store-required");
+      return manifest(false, false, null);
+    }
+
+    // Race-guard lock probe (M8): a present lock counts as in-use
+    // unless its holder pid is provably dead or the lock is stale
+    // (>30s, mirroring the file store's stale-steal window).
+    // Present-but-unparseable locks count as in-use while fresh.
+    const lockPath = path.join(sourceDir, "store.lock");
+    const lockStat = await fs.stat(lockPath).catch(() => null);
+    if (lockStat !== null && lockStat.isFile()) {
+      let inUse = true;
+      try {
+        const lock = JSON.parse(
+          await fs.readFile(lockPath, "utf8"),
+        ) as { pid?: unknown };
+        if (
+          typeof lock.pid === "number" &&
+          Number.isSafeInteger(lock.pid) &&
+          lock.pid > 0
+        ) {
+          inUse = migrationPidAlive(lock.pid)
+            ? Date.now() - lockStat.mtimeMs <= 30_000
+            : false;
+        }
+      } catch {
+        inUse = Date.now() - lockStat.mtimeMs <= 30_000;
+      }
+      if (inUse) {
         fail("source", "store.lock", "source-in-use");
         return manifest(false, false, null);
       }
-    } catch {
-      // Absent/stale lock file: proceed (per-mutation locks are
-      // transient; a leftover means a crashed holder).
     }
 
     const readJson = async <T>(
@@ -1804,6 +1825,10 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
       "github-bindings.json",
       BindingsFileSchema,
     );
+    const runsIndexFile = await readJson(
+      "runs-index.json",
+      RunsIndexFileSchema,
+    );
     let cursorKey: string | null = null;
     try {
       const text = (
@@ -1821,8 +1846,16 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
       runFiles = (await fs.readdir(path.join(sourceDir, "runs")))
         .filter((name) => name.endsWith(".json"))
         .sort();
-    } catch {
-      runFiles = [];
+    } catch (error) {
+      // A missing runs/ directory is only legitimate for a store
+      // with an empty index (checked below); any other failure —
+      // or entries pointing at absent files — is corruption.
+      if ((error as { code?: unknown }).code === "ENOENT") {
+        runFiles = [];
+      } else {
+        fail("source", "runs", "corrupt-source-record");
+        runFiles = [];
+      }
     }
     for (const file of runFiles) {
       const record = await readJson(path.join("runs", file), RunRecordSchema);
@@ -1835,6 +1868,7 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
       reposFile === null ||
       deliveriesFile === null ||
       bindingsFile === null ||
+      runsIndexFile === null ||
       cursorKey === null ||
       conflicts.length > 0
     ) {
@@ -1856,6 +1890,129 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
     checkWorkspace("run", runRecords);
     checkWorkspace("delivery", deliveriesFile.records);
     checkWorkspace("binding", bindingsFile.bindings);
+
+    // Index↔files correspondence (M4): every indexed run must have
+    // its record file; orphan files beyond the index are adopted.
+    const runFileSet = new Set(runFiles);
+    for (const entry of runsIndexFile.entries) {
+      if (!runFileSet.has(`${entry.runId}.json`)) {
+        fail(
+          "source",
+          `runs/${entry.runId}.json`,
+          "missing-run-record",
+        );
+      }
+    }
+
+    // Source-internal validation (M7): duplicates, dates, events.
+    const seenKeys = (entity: string, keys: string[]): void => {
+      const seen = new Set<string>();
+      for (const key of keys) {
+        if (seen.has(key)) fail(entity, key, "duplicate-source-record");
+        seen.add(key);
+      }
+    };
+    seenKeys(
+      "token",
+      tokensFile.tokens.map((t) => t.tokenId),
+    );
+    seenKeys(
+      "repository",
+      reposFile.repositories.map((r) => r.id),
+    );
+    seenKeys(
+      "repository",
+      reposFile.repositories.map((r) => r.canonicalKey),
+    );
+    seenKeys(
+      "run",
+      runRecords.map((r) => r.id),
+    );
+    seenKeys(
+      "run",
+      runRecords.map((r) => r.idempotencyKeyHash),
+    );
+    seenKeys(
+      "delivery",
+      deliveriesFile.records.map((d) => d.deliveryId),
+    );
+    seenKeys(
+      "binding",
+      bindingsFile.bindings.map(
+        (b) => `${b.workspaceId}:${b.githubRepositoryId}`,
+      ),
+    );
+    const badDate = (
+      entity: string,
+      key: string,
+      values: ReadonlyArray<string | null | undefined>,
+    ): void => {
+      for (const value of values) {
+        if (
+          value !== undefined &&
+          value !== null &&
+          Number.isNaN(Date.parse(value))
+        ) {
+          fail(entity, key, "invalid-date");
+        }
+      }
+    };
+    for (const token of tokensFile.tokens) {
+      badDate("token", token.tokenId, [
+        token.createdAt,
+        token.expiresAt,
+        token.revokedAt,
+      ]);
+    }
+    for (const repo of reposFile.repositories) {
+      badDate("repository", repo.id, [repo.createdAt]);
+    }
+    for (const binding of bindingsFile.bindings) {
+      badDate(
+        "binding",
+        `${binding.workspaceId}:${binding.githubRepositoryId}`,
+        [binding.createdAt],
+      );
+    }
+    for (const delivery of deliveriesFile.records) {
+      badDate("delivery", delivery.deliveryId, [
+        delivery.receivedAt,
+        delivery.updatedAt,
+        delivery.publishedAt,
+        delivery.leaseExpiresAt,
+        delivery.nextRetryAt,
+      ]);
+    }
+    for (const run of runRecords) {
+      badDate("run", run.id, [
+        run.createdAt,
+        run.startedAt,
+        run.completedAt,
+        run.cancelRequestedAt,
+        run.deadLetterAt,
+        run.leaseExpiresAt,
+      ]);
+      let prevSeq = 0;
+      const seqs = new Set<number>();
+      for (const event of run.events) {
+        if (event.runId !== run.id) {
+          fail("run", run.id, "event-run-mismatch");
+        }
+        if (seqs.has(event.seq)) {
+          fail("run", run.id, "duplicate-event-seq");
+        }
+        seqs.add(event.seq);
+        if (event.seq <= prevSeq) {
+          fail("run", run.id, "event-seq-not-ascending");
+        }
+        prevSeq = event.seq;
+        badDate("run", run.id, [event.timestamp]);
+      }
+      const lastSeq = run.events[run.events.length - 1]?.seq ?? 0;
+      if (run.events.length > 0 && run.nextEventSeq <= lastSeq) {
+        fail("run", run.id, "event-seq-conflict");
+      }
+    }
     if (conflicts.length > 0) return manifest(false, false, null);
 
     counts.tokens = tokensFile.tokens.length;
@@ -1924,25 +2081,14 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
     }
 
     const targetTokens = await this.prisma.tokenRecord.findMany({
-      where: {
-        tokenId: { in: tokensFile.tokens.map((t) => t.tokenId) },
-      },
+      where: { workspaceId: sourceWorkspaceId },
     });
     const targetRepos = await this.prisma.repositoryRecord.findMany({
       where: { workspaceId: sourceWorkspaceId },
     });
     const targetRuns = await this.prisma.analysisRun.findMany({
       where: { id: { in: runRecords.map((r) => r.id) } },
-      select: {
-        id: true,
-        workspaceId: true,
-        apiRepositoryId: true,
-        status: true,
-        base: true,
-        head: true,
-        requestHash: true,
-        idempotencyKeyHash: true,
-      },
+      include: { events: { orderBy: { seq: "asc" } } },
     });
     const targetRunsByIdem = await this.prisma.analysisRun.findMany({
       where: {
@@ -1963,15 +2109,6 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
           in: deliveriesFile.records.map((d) => d.deliveryId),
         },
       },
-      select: {
-        deliveryId: true,
-        workspaceId: true,
-        repositoryId: true,
-        pullNumber: true,
-        baseSha: true,
-        headSha: true,
-        semanticKey: true,
-      },
     });
     const targetAllDeliveryIds = await this.prisma.gitHubDelivery.findMany(
       {
@@ -1982,6 +2119,14 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
     const targetBindings = await this.prisma.gitHubBinding.findMany({
       where: { workspaceId: sourceWorkspaceId },
     });
+    const targetArtifacts = await this.prisma.artifactRecord.findMany({
+      where: { runId: { in: runRecords.map((r) => r.id) } },
+      select: { runId: true, kind: true },
+    });
+    const targetOutbox = await this.prisma.outboxEvent.findMany({
+      where: { workspaceId: sourceWorkspaceId },
+      select: { aggregateType: true, aggregateId: true, jobKind: true },
+    });
 
     const tokenById = new Map(
       targetTokens.map((row) => [row.tokenId, row]),
@@ -1990,14 +2135,17 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
       const existing = tokenById.get(token.tokenId);
       if (
         existing !== undefined &&
-        (existing.secretHash !== token.secretHash ||
-          existing.workspaceId !== token.workspaceId ||
-          iso(existing.expiresAt) !== token.expiresAt ||
-          iso(existing.revokedAt) !== token.revokedAt ||
-          existing.scopes.join(",") !== token.scopes.join(","))
+        migrationStableJson(this.toTokenRecord(existing)) !==
+          migrationStableJson(token)
       ) {
         fail("token", token.tokenId, "content-conflict");
       }
+    }
+    const sourceTokenIds = new Set(
+      tokensFile.tokens.map((t) => t.tokenId),
+    );
+    if (targetTokens.some((row) => !sourceTokenIds.has(row.tokenId))) {
+      fail("token", "target", "target-superset");
     }
     const repoById = new Map(targetRepos.map((row) => [row.id, row]));
     const repoByKey = new Map(
@@ -2007,15 +2155,16 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
       const byId = repoById.get(repo.id);
       if (
         byId !== undefined &&
-        (byId.canonicalKey !== repo.canonicalKey ||
-          byId.canonicalPath !== repo.canonicalPath ||
-          byId.gitRepositoryId !== repo.gitRepositoryId)
+        migrationStableJson(this.toRepositoryRecord(byId)) !==
+          migrationStableJson(repo)
       ) {
         fail("repository", repo.id, "content-conflict");
       }
       const byKey = repoByKey.get(repo.canonicalKey);
       if (byKey !== undefined && byKey.id !== repo.id) {
-        fail("repository", repo.canonicalKey, "key-conflict");
+        // Key by id, never the canonical key itself: it is a path
+        // and paths must not leak into the manifest (M1).
+        fail("repository", repo.id, "key-conflict");
       }
     }
     const sourceRepoIds = new Set(reposFile.repositories.map((r) => r.id));
@@ -2023,26 +2172,57 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
       fail("repository", "target", "target-superset");
     }
 
+    const normalizeRun = (run: RunRecord): RunRecord => ({
+      ...run,
+      status: run.status === "running" ? "queued" : run.status,
+      startedAt:
+        run.status === "running" ? null : (run.startedAt ?? null),
+      claimedBy:
+        run.status === "running" ? null : (run.claimedBy ?? null),
+      leaseExpiresAt:
+        run.status === "running"
+          ? null
+          : (run.leaseExpiresAt ?? null),
+      effectiveScanConfig: run.effectiveScanConfig ?? null,
+      fenceToken: run.fenceToken ?? 0,
+      attempts: run.attempts ?? 0,
+      cancelRequestedAt: run.cancelRequestedAt ?? null,
+      deadLetterAt: run.deadLetterAt ?? null,
+    });
     const runById = new Map(targetRuns.map((row) => [row.id, row]));
-    const terminalStatuses = new Set(["completed", "failed", "cancelled"]);
     for (const run of runRecords) {
-      const existing = runById.get(run.id);
+      const existingRow = runById.get(run.id);
+      if (existingRow === undefined) continue;
+      const existing = this.toRunRecord(existingRow);
+      const { events: _existingEvents, ...existingRest } = existing;
+      const { events: _sourceEvents, ...sourceRest } = normalizeRun(run);
       if (
-        existing !== undefined &&
-        (existing.requestHash !== run.requestHash ||
-          existing.idempotencyKeyHash !== run.idempotencyKeyHash ||
-          existing.apiRepositoryId !== run.apiRepositoryId ||
-          existing.base !== run.base ||
-          existing.head !== run.head ||
-          existing.workspaceId !== run.workspaceId)
+        migrationStableJson(existingRest) !==
+        migrationStableJson(sourceRest)
       ) {
         fail("run", run.id, "content-conflict");
-      } else if (
-        existing !== undefined &&
-        terminalStatuses.has(existing.status) &&
-        (run.status === "queued" || run.status === "running")
+      }
+      const sourceEvents = new Map(
+        run.events.map((event) => [event.seq, event]),
+      );
+      const targetEvents = new Map(
+        existing.events.map((event) => [event.seq, event]),
+      );
+      for (const [seq, sourceEvent] of sourceEvents) {
+        const targetEvent = targetEvents.get(seq);
+        if (
+          targetEvent === undefined ||
+          migrationStableJson(targetEvent) !==
+            migrationStableJson(sourceEvent)
+        ) {
+          fail("run", run.id, "event-content-conflict");
+          break;
+        }
+      }
+      if (
+        [...targetEvents.keys()].some((seq) => !sourceEvents.has(seq))
       ) {
-        fail("run", run.id, "target-terminal-conflict");
+        fail("run", run.id, "event-superset");
       }
     }
     const runByIdem = new Map(
@@ -2065,21 +2245,44 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
       fail("run", "target", "target-superset");
     }
 
+    const normalizeDelivery = (
+      delivery: GitHubDeliveryRecord,
+    ): GitHubDeliveryRecord => ({
+      ...delivery,
+      state:
+        delivery.state === "processing" ? "queued" : delivery.state,
+      claimedBy:
+        delivery.state === "processing"
+          ? null
+          : (delivery.claimedBy ?? null),
+      leaseExpiresAt:
+        delivery.state === "processing"
+          ? null
+          : (delivery.leaseExpiresAt ?? null),
+      outcome: delivery.outcome ?? null,
+      checkRunId: delivery.checkRunId ?? null,
+      commentId: delivery.commentId ?? null,
+      publishedAt: delivery.publishedAt ?? null,
+      publishAttempts: delivery.publishAttempts ?? 0,
+      annotationsSent: delivery.annotationsSent ?? 0,
+      fenceToken: delivery.fenceToken ?? 0,
+      nextRetryAt: delivery.nextRetryAt ?? null,
+      effectiveConfig: delivery.effectiveConfig ?? null,
+    });
     const deliveryById = new Map(
       targetDeliveries.map((row) => [row.deliveryId, row]),
     );
     for (const delivery of deliveriesFile.records) {
-      const existing = deliveryById.get(delivery.deliveryId);
+      const existingRow = deliveryById.get(delivery.deliveryId);
+      if (existingRow === undefined) continue;
+      // updatedAt is bookkeeping (@updatedAt rewrites it), excluded.
+      const { updatedAt: _existingUpdated, ...existingRest } =
+        this.toDeliveryRecord(existingRow);
+      const { updatedAt: _sourceUpdated, ...sourceRest } =
+        normalizeDelivery(delivery);
       if (
-        existing !== undefined &&
-        (existing.workspaceId !== delivery.workspaceId ||
-          existing.repositoryId !== delivery.repositoryId ||
-          existing.pullNumber !== delivery.pullNumber ||
-          existing.baseSha.toLowerCase() !==
-            delivery.baseSha.toLowerCase() ||
-          existing.headSha.toLowerCase() !==
-            delivery.headSha.toLowerCase() ||
-          existing.semanticKey !== delivery.semanticKey)
+        migrationStableJson(existingRest) !==
+        migrationStableJson(sourceRest)
       ) {
         fail("delivery", delivery.deliveryId, "content-conflict");
       }
@@ -2116,14 +2319,51 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
         );
       }
     }
+    const sourceBindingKeys = new Set(
+      bindingsFile.bindings.map(
+        (b) => `${b.workspaceId}:${b.githubRepositoryId}`,
+      ),
+    );
+    if (
+      targetBindings.some(
+        (row) =>
+          !sourceBindingKeys.has(
+            `${row.workspaceId}:${row.githubRepositoryId}`,
+          ),
+      )
+    ) {
+      fail("binding", "target", "target-superset");
+    }
+    const sourceArtifactKeys = new Set(
+      artifactRefs.map((a) => `${a.runId}:${a.kind}`),
+    );
+    if (
+      targetArtifacts.some(
+        (row) => !sourceArtifactKeys.has(`${row.runId}:${row.kind}`),
+      )
+    ) {
+      fail("artifact", "target", "target-superset");
+    }
+    const seedTriples = new Set<string>([
+      ...runSeedIds.map((id) => `analysis-run:${id}:analysis`),
+      ...deliverySeedIds.map((id) => `github-delivery:${id}:github`),
+    ]);
+    if (
+      targetOutbox.some(
+        (row) =>
+          !seedTriples.has(
+            `${row.aggregateType}:${row.aggregateId}:${row.jobKind}`,
+          ),
+      )
+    ) {
+      fail("outbox", "target", "target-superset");
+    }
     if (conflicts.length > 0) return manifest(false, false, null);
 
     // --- Artifact publish + destination verification ---
-    if (!(this.artifacts instanceof FileArtifactStore)) {
-      throw configError(
-        "File-store migration requires the file artifact store.",
-      );
-    }
+    // Atomic temp-file + link publish (M5): a crash mid-write can
+    // never leave a truncated destination that wedges reruns, and a
+    // concurrent migrator's EEXIST is verified instead of crashing.
     const artifactDir = this.artifacts.dir;
     const published: Array<{
       runId: string;
@@ -2150,7 +2390,31 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
         return manifest(false, false, null);
       }
       const hash = createHash("sha256").update(bytes).digest("hex");
+      const destFile = path.join(
+        artifactDir,
+        "reports",
+        ref.runId,
+        `${ref.kind}.json`,
+      );
+      const destHashMismatch = (): boolean => {
+        fail(
+          "artifact",
+          `${ref.runId}/${ref.kind}`,
+          "destination-hash-mismatch",
+        );
+        return true;
+      };
       if (dryRun) {
+        // Read-only destination check (L1): a pre-seeded wrong-hash
+        // destination must surface in dry-run, not only at apply.
+        const destBytes = await fs.readFile(destFile).catch(() => null);
+        if (
+          destBytes !== null &&
+          createHash("sha256").update(destBytes).digest("hex") !== hash
+        ) {
+          destHashMismatch();
+          return manifest(false, false, null);
+        }
         published.push({
           runId: ref.runId,
           kind: ref.kind,
@@ -2159,41 +2423,65 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
         });
         continue;
       }
-      const destFile = path.join(
-        artifactDir,
-        "reports",
-        ref.runId,
-        `${ref.kind}.json`,
-      );
-      await fs.mkdir(path.dirname(destFile), { recursive: true });
-      const existingBytes = await fs
-        .readFile(destFile)
-        .catch(() => null);
-      if (existingBytes === null) {
-        const handle = await fs.open(destFile, "wx", 0o600);
-        try {
-          await handle.writeFile(bytes);
-          await handle.sync();
-        } finally {
-          await handle.close();
+      try {
+        const destDir = path.dirname(destFile);
+        await fs.mkdir(destDir, { recursive: true, mode: 0o700 });
+        const existingBytes = await fs.readFile(destFile).catch(() => null);
+        if (existingBytes !== null) {
+          if (
+            createHash("sha256").update(existingBytes).digest("hex") !==
+            hash
+          ) {
+            destHashMismatch();
+            return manifest(false, false, null);
+          }
+          // Already published with identical bytes: verified below.
+        } else {
+          const tempFile = `${destFile}.${process.pid}.${randomUUID()}.tmp`;
+          try {
+            const handle = await fs.open(tempFile, "wx", 0o600);
+            try {
+              await handle.writeFile(bytes);
+              await handle.sync();
+            } finally {
+              await handle.close();
+            }
+            try {
+              await fs.link(tempFile, destFile);
+            } catch (linkError) {
+              const code = (linkError as { code?: unknown }).code;
+              if (code === "EEXIST") {
+                // Concurrent publish won atomically; verify below.
+              } else if (
+                code === "EPERM" ||
+                code === "EXDEV" ||
+                code === "ENOTSUP" ||
+                code === "ENOSYS"
+              ) {
+                const nowExists = await fs
+                  .stat(destFile)
+                  .then(() => true)
+                  .catch(() => false);
+                if (!nowExists) await fs.rename(tempFile, destFile);
+              } else {
+                throw linkError;
+              }
+            }
+          } finally {
+            await fs.unlink(tempFile).catch(() => undefined);
+          }
         }
-      } else if (
-        createHash("sha256").update(existingBytes).digest("hex") !== hash
-      ) {
-        fail(
-          "artifact",
-          `${ref.runId}/${ref.kind}`,
-          "destination-hash-mismatch",
-        );
-        return manifest(false, false, null);
-      }
-      const destNow = await fs.readFile(destFile);
-      if (createHash("sha256").update(destNow).digest("hex") !== hash) {
-        fail(
-          "artifact",
-          `${ref.runId}/${ref.kind}`,
-          "destination-hash-mismatch",
-        );
+        const destNow = await fs.readFile(destFile).catch(() => null);
+        if (
+          destNow === null ||
+          createHash("sha256").update(destNow).digest("hex") !== hash
+        ) {
+          destHashMismatch();
+          return manifest(false, false, null);
+        }
+      } catch {
+        if (conflicts.length > 0) return manifest(false, false, null);
+        fail("artifact", `${ref.runId}/${ref.kind}`, "publish-failed");
         return manifest(false, false, null);
       }
       published.push({
@@ -2206,7 +2494,9 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
     if (dryRun) return manifest(false, true, null);
 
     // --- Database writes (single transaction) ---
-    await this.prisma.$transaction(async (txRaw) => {
+    try {
+      await this.prisma.$transaction(
+        async (txRaw) => {
       const tx = txRaw as unknown as PrismaClient;
       await tx.serverMeta.upsert({
         where: { id: 1 },
@@ -2436,7 +2726,15 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
           update: {},
         });
       }
-    });
+        },
+        { timeout: 120_000, maxWait: 5_000 },
+      );
+    } catch {
+      // The transaction rolled back; artifacts published so far are
+      // inert and will be hash-verified again on rerun (M6).
+      fail("migration", "tx", "tx-failed");
+      return manifest(false, false, null);
+    }
 
     const runIds = runRecords.map((r) => r.id);
     const targetCountsAfter: FileStoreMigrationCounts = {
@@ -2529,11 +2827,33 @@ const BindingsFileSchema = z.strictObject({
   bindings: z.array(GitHubBindingSchema).max(10_000),
 });
 
+const RunsIndexFileSchema = z.strictObject({
+  version: z.literal(1),
+  entries: z.array(RunIndexEntrySchema).max(10_000),
+});
+
+/** Mirrors the file store's pidAlive: only ESRCH means dead. */
 function migrationPidAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
     return true;
-  } catch {
-    return false;
+  } catch (error) {
+    return (error as { code?: unknown }).code !== "ESRCH";
   }
+}
+
+/** Deterministic JSON for migration content comparison (M3). */
+function migrationStableJson(value: unknown): string {
+  if (value === null || typeof value !== "object") {
+    return JSON.stringify(value) ?? "null";
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((entry) => migrationStableJson(entry)).join(",")}]`;
+  }
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, entry]) => entry !== undefined)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  return `{${entries
+    .map(([key, entry]) => `${JSON.stringify(key)}:${migrationStableJson(entry)}`)
+    .join(",")}}`;
 }

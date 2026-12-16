@@ -1466,7 +1466,7 @@ export interface ServerMigrateStorageOptions {
   databaseUrl?: string;
   dryRun?: boolean;
   apply?: boolean;
-  manifestPath?: string;
+  manifest?: string;
   env?: NodeJS.ProcessEnv;
   print?: (text: string) => void;
 }
@@ -1527,13 +1527,16 @@ export async function executeServerMigrateStorage(
       dryRun: options.dryRun === true,
     });
     const text = `${JSON.stringify(manifest, null, 2)}\n`;
-    if (
-      options.manifestPath !== undefined &&
-      options.manifestPath.length > 0
-    ) {
-      await fs.writeFile(options.manifestPath, text, "utf8");
-    }
+    // Print first (LOW-2 review): a manifest-file write failure must
+    // never suppress the stdout manifest after a successful apply.
     print(text);
+    if (options.manifest !== undefined && options.manifest.length > 0) {
+      await fs.writeFile(options.manifest, text, "utf8").catch(() => {
+        process.stderr.write(
+          `${JSON.stringify({ event: "migrate.manifest_write_failed" })}\n`,
+        );
+      });
+    }
     return manifest;
   } finally {
     await store.close().catch(() => undefined);
@@ -1838,7 +1841,7 @@ export async function main(
   serverCommand
     .command("migrate-storage")
     .description(
-      "Import a file-backed server store into PostgreSQL (idempotent; stop the API first)",
+      "Import a file-backed server store into PostgreSQL (idempotent; stop the API first, rerun only before PostgreSQL serves traffic, then serve it with the same data directory so artifacts resolve)",
     )
     .option("--source <path>", "file store data directory (default: resolved)")
     .option(

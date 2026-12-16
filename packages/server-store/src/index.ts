@@ -8,6 +8,7 @@ export {
   RepositoryRecordSchema,
   RUN_STATUSES,
   RUN_TRANSITIONS,
+  RunIndexEntrySchema,
   RunRecordSchema,
   ServerMetaSchema,
   ServerStoreError,

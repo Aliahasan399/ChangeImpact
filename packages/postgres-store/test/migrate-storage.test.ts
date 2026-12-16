@@ -85,7 +85,9 @@ describePg("migrateFromFileStore (P8-2)", () => {
   let repositoryId: string;
   let completedRunId: string;
   let queuedRunId: string;
+  let runningRunId: string;
   let waitingDeliveryId: string;
+  let processingDeliveryId: string;
   let sourceTokensJson: string;
   let sourceRun2Json: string;
 
@@ -183,6 +185,25 @@ describePg("migrateFromFileStore (P8-2)", () => {
     });
     queuedRunId = queued.record.id;
 
+    // Running at cutover: must import as queued (requeue) + seed.
+    const running = await source.createRunIdempotent({
+      workspaceId,
+      apiRepositoryId: repositoryId,
+      gitRepositoryId: sha("mig-git"),
+      base: "a".repeat(40),
+      head: "e".repeat(40),
+      worktree: false,
+      comparison: "merge-base",
+      includeUntracked: false,
+      requestHash: sha("mig-req-3"),
+      idempotencyKeyHash: sha("mig-idem-3"),
+      effectiveScanConfig: resolveScanConfig({}),
+    });
+    runningRunId = running.record.id;
+    await source.transitionRun(workspaceId, runningRunId, "running", {
+      startedAt: new Date().toISOString(),
+    });
+
     await source.recordGitHubDelivery({
       deliveryId: randomUUID(),
       workspaceId,
@@ -212,6 +233,24 @@ describePg("migrateFromFileStore (P8-2)", () => {
     waitingDeliveryId = waiting.record.deliveryId;
     await source.updateGitHubDelivery(waitingDeliveryId, {
       state: "waiting-for-mirror",
+    });
+    // Processing at cutover: must import as queued (requeue) + seed.
+    const processing = await source.recordGitHubDelivery({
+      deliveryId: randomUUID(),
+      workspaceId,
+      installationId: 7,
+      repositoryId: 555,
+      pullNumber: 5,
+      action: "opened",
+      draft: false,
+      baseSha: "a".repeat(40),
+      headSha: "f".repeat(40),
+      baseRepositoryId: 555,
+      headRepositoryId: null,
+    });
+    processingDeliveryId = processing.record.deliveryId;
+    await source.updateGitHubDelivery(processingDeliveryId, {
+      state: "processing",
     });
     await source.putGitHubBinding({
       workspaceId,
@@ -265,12 +304,12 @@ describePg("migrateFromFileStore (P8-2)", () => {
     expect(manifest.counts).toEqual({
       tokens: 1,
       repositories: 1,
-      runs: 2,
+      runs: 3,
       runEvents: 1,
       artifacts: 2,
-      deliveries: 2,
+      deliveries: 3,
       bindings: 1,
-      outboxSeeded: 3,
+      outboxSeeded: 5,
     });
     expect(manifest.targetCountsAfter).toBeNull();
 
@@ -287,6 +326,33 @@ describePg("migrateFromFileStore (P8-2)", () => {
     expect(
       await fs.readFile(path.join(sourceDir, "tokens.json"), "utf8"),
     ).toBe(tokensBefore);
+  });
+
+  it("live lock holder aborts via the race-guard probe", async () => {
+    const lockPath = path.join(sourceDir, "store.lock");
+    await fs.writeFile(
+      lockPath,
+      JSON.stringify({
+        pid: process.pid,
+        token: "t",
+        createdAt: new Date().toISOString(),
+      }),
+      "utf8",
+    );
+    try {
+      const store = newTargetStore();
+      const manifest = await store.migrateFromFileStore(sourceDir, {
+        dryRun: true,
+      });
+      expect(manifest.applied).toBe(false);
+      expect(manifest.conflicts).toContainEqual({
+        entity: "source",
+        key: "store.lock",
+        reason: "source-in-use",
+      });
+    } finally {
+      await fs.rm(lockPath, { force: true });
+    }
   });
 
   it("apply imports everything idempotently with verified counts", async () => {
@@ -320,9 +386,15 @@ describePg("migrateFromFileStore (P8-2)", () => {
     expect((await store.getRun(workspaceId, queuedRunId))?.status).toBe(
       "queued",
     );
+    const remappedRun = await store.getRun(workspaceId, runningRunId);
+    expect(remappedRun?.status).toBe("queued");
+    expect(remappedRun?.startedAt).toBeNull();
     expect(
       (await store.getGitHubDelivery(waitingDeliveryId))?.state,
     ).toBe("waiting-for-mirror");
+    expect(
+      (await store.getGitHubDelivery(processingDeliveryId))?.state,
+    ).toBe("queued");
     expect(
       (await store.getGitHubBinding(workspaceId, 555))?.apiRepositoryId,
     ).toBe(repositoryId);
@@ -334,12 +406,26 @@ describePg("migrateFromFileStore (P8-2)", () => {
       const seeded = await pool.query(
         'SELECT "aggregateType", "aggregateId" FROM outbox_events ORDER BY "aggregateType", "aggregateId"',
       );
-      expect(seeded.rows).toHaveLength(3);
+      expect(seeded.rows).toHaveLength(5);
       expect(
         seeded.rows.some(
           (r: { aggregateType: string; aggregateId: string }) =>
             r.aggregateType === "analysis-run" &&
             r.aggregateId === queuedRunId,
+        ),
+      ).toBe(true);
+      expect(
+        seeded.rows.some(
+          (r: { aggregateType: string; aggregateId: string }) =>
+            r.aggregateType === "analysis-run" &&
+            r.aggregateId === runningRunId,
+        ),
+      ).toBe(true);
+      expect(
+        seeded.rows.some(
+          (r: { aggregateType: string; aggregateId: string }) =>
+            r.aggregateType === "github-delivery" &&
+            r.aggregateId === processingDeliveryId,
         ),
       ).toBe(true);
       expect(
@@ -359,6 +445,69 @@ describePg("migrateFromFileStore (P8-2)", () => {
     expect(again.applied).toBe(true);
     expect(again.verified).toBe(true);
     expect(again.targetCountsAfter).toEqual(again.counts);
+  });
+
+  it("CLI argv: --manifest writes a clean manifest file", async () => {
+    const cliEntry = path.resolve(
+      path.dirname(fileURLToPath(import.meta.url)),
+      "../../../apps/cli/dist/index.js",
+    );
+    const manifestPath = path.join(targetArtifactsDir, "manifest.json");
+    const result = spawnSync(
+      process.execPath,
+      [
+        cliEntry,
+        "server",
+        "migrate-storage",
+        "--dry-run",
+        "--source",
+        sourceDir,
+        "--database-url",
+        targetUrl,
+        "--manifest",
+        manifestPath,
+      ],
+      { encoding: "utf8" },
+    );
+    expect(result.status).toBe(0);
+    const text = await fs.readFile(manifestPath, "utf8");
+    const parsed = JSON.parse(text) as {
+      counts: Record<string, number>;
+      conflicts: unknown[];
+    };
+    expect(parsed.conflicts).toEqual([]);
+    expect(parsed.counts.runs).toBe(3);
+    expect(text).not.toContain(sourceDir);
+    expect(text).not.toContain(rawToken);
+    const source = new FileServerStore(sourceDir);
+    expect(text).not.toContain(await source.cursorKey());
+  }, 120_000);
+
+  it("pre-seeded wrong-hash destination aborts dry-run and apply", async () => {
+    const destFile = path.join(
+      targetArtifactsDir,
+      "reports",
+      completedRunId,
+      "impact.json",
+    );
+    const correct = await fs.readFile(destFile);
+    await fs.writeFile(destFile, "{\"tampered\":true}", "utf8");
+    try {
+      const store = newTargetStore();
+      const isDestConflict = (c: { entity: string; reason: string }): boolean =>
+        c.entity === "artifact" && c.reason === "destination-hash-mismatch";
+      const dry = await store.migrateFromFileStore(sourceDir, {
+        dryRun: true,
+      });
+      expect(dry.conflicts.some(isDestConflict)).toBe(true);
+      const applied = await store.migrateFromFileStore(sourceDir, {
+        dryRun: false,
+      });
+      expect(applied.applied).toBe(false);
+      expect(applied.conflicts.some(isDestConflict)).toBe(true);
+    } finally {
+      await fs.writeFile(destFile, correct);
+    }
   });
 
   it("content conflict aborts all-or-nothing with a manifest entry", async () => {
@@ -447,6 +596,40 @@ describePg("migrateFromFileStore (P8-2)", () => {
           (c) =>
             c.entity === "workspace" &&
             c.reason === "target-workspace-mismatch",
+        ),
+      ).toBe(true);
+    } finally {
+      await dropDatabase(fresh.dbName).catch(() => undefined);
+    }
+  }, 300_000);
+
+  it("cursor-key mismatch aborts before writes", async () => {
+    const fresh = await createFreshDatabase();
+    const pool = new pg.Pool({ connectionString: fresh.url });
+    try {
+      await pool.query(
+        `INSERT INTO server_meta (id, "workspaceId", "cursorKey", "createdAt", "updatedAt")
+         VALUES (1, $1, $2, now(), now())`,
+        [workspaceId, "0".repeat(64)],
+      );
+    } finally {
+      await pool.end();
+    }
+    const store = new PostgresServerStore({
+      connectionString: fresh.url,
+      dataDir: targetArtifactsDir,
+    });
+    stores.push(store);
+    try {
+      const manifest = await store.migrateFromFileStore(sourceDir, {
+        dryRun: true,
+      });
+      expect(manifest.applied).toBe(false);
+      expect(
+        manifest.conflicts.some(
+          (c) =>
+            c.entity === "workspace" &&
+            c.reason === "cursor-key-mismatch",
         ),
       ).toBe(true);
     } finally {

@@ -492,7 +492,7 @@ export const RunRecordSchema = z.strictObject({
 });
 export type RunRecord = z.infer<typeof RunRecordSchema>;
 
-const RunIndexEntrySchema = z.strictObject({
+export const RunIndexEntrySchema = z.strictObject({
   runId: z.string().uuid(),
   workspaceId: z.string().min(1),
   apiRepositoryId: z.string().uuid(),
