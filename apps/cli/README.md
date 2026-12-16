@@ -11,7 +11,7 @@ ChangeImpact answers three questions about a change, using static analysis only 
 ## Requirements
 
 - Node.js 24 or newer
-- Git 2.50+ (only for `changes` and `analyze`; `scan` does not invoke Git)
+- Git 2.50+ on Linux or Git 2.55+ on Windows for `changes` and `analyze`; `scan` does not invoke Git. Git-backed analysis is currently unsupported on macOS (implementation exits with a typed unsupported-platform error); `scan`, `init`, `explain`, and server administration work on macOS.
 
 ## Install
 

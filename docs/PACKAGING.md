@@ -60,9 +60,10 @@ node scripts/release/smoke-install-cli.mjs release-artifacts/cli
   tarballs into an empty temporary project, then runs the installed
   `changeimpact` bin: `--version` (`1.0.0`), `--help`, two `scan` runs on a
   standalone TypeScript fixture (byte-identical deterministic output),
-  a real git-backed `analyze --worktree` run, and a dynamic
-  `import("@changeimpact/postgres-store")` check. It verifies that no private
-  server package was installed.
+  a real git-backed `analyze --worktree` run on Windows/Linux (skipped on
+  macOS, where the Git ABI gate intentionally does not support analysis yet),
+  and a dynamic `import("@changeimpact/postgres-store")` check. It verifies
+  that no private server package was installed.
 
 The CI `clean-install` job runs these three commands on `ubuntu-latest`,
 `windows-latest`, and `macos-latest` with Node 24 after a frozen install and

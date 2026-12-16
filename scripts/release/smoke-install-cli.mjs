@@ -191,25 +191,33 @@ try {
   }
 
   // Real git-backed analyze run through the installed package (engine + git-intel + report).
-  const repo = path.join(tempRoot, "repo");
-  cpSync(sample, repo, { recursive: true });
-  run("git", ["init", "-q"], { cwd: repo });
-  run("git", ["add", "."], { cwd: repo });
-  run("git", ["-c", "user.name=CI", "-c", "user.email=ci@example.invalid", "commit", "-q", "-m", "base"], {
-    cwd: repo,
-  });
-  writeFileSync(
-    path.join(repo, "src", "a.ts"),
-    "export function double(value: number): number {\n  return value + value;\n}\n\nexport function unused(): number {\n  return 1;\n}\n",
-    "utf8",
-  );
-  cli(
-    ["analyze", repo, "--base", "HEAD", "--worktree", "--format", "json", "--out", "impact.json", "--no-network"],
-    tempRoot,
-  );
-  const impact = JSON.parse(readFileSync(path.join(tempRoot, "impact.json"), "utf8"));
-  if (!Array.isArray(impact.findings) || impact.findings.length === 0) {
-    throw new Error("packaged CLI analyze report contains no findings for the changed symbol");
+  // Git analysis is supported on Windows and Linux only (ADR-030 ABI gate);
+  // macOS clean-install still verifies bin, deterministic scan, and Prisma runtime.
+  let analyzeFindings: number | string;
+  if (process.platform === "darwin") {
+    analyzeFindings = "skipped-darwin-unsupported";
+  } else {
+    const repo = path.join(tempRoot, "repo");
+    cpSync(sample, repo, { recursive: true });
+    run("git", ["init", "-q"], { cwd: repo });
+    run("git", ["add", "."], { cwd: repo });
+    run("git", ["-c", "user.name=CI", "-c", "user.email=ci@example.invalid", "commit", "-q", "-m", "base"], {
+      cwd: repo,
+    });
+    writeFileSync(
+      path.join(repo, "src", "a.ts"),
+      "export function double(value: number): number {\n  return value + value;\n}\n\nexport function unused(): number {\n  return 1;\n}\n",
+      "utf8",
+    );
+    cli(
+      ["analyze", repo, "--base", "HEAD", "--worktree", "--format", "json", "--out", "impact.json", "--no-network"],
+      tempRoot,
+    );
+    const impact = JSON.parse(readFileSync(path.join(tempRoot, "impact.json"), "utf8"));
+    if (!Array.isArray(impact.findings) || impact.findings.length === 0) {
+      throw new Error("packaged CLI analyze report contains no findings for the changed symbol");
+    }
+    analyzeFindings = impact.findings.length;
   }
 
   // Exercise the dynamic PostgreSQL import shipped inside @changeimpact/postgres-store.
@@ -234,7 +242,7 @@ try {
         installMs,
         scanBytes: scanA.length,
         scanFiles: scanJson.files.length,
-        analyzeFindings: impact.findings.length,
+        analyzeFindings,
         postgresStoreImport: "ok",
         privatePackagesAbsent: true,
       },

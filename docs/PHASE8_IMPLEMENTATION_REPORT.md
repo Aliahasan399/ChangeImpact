@@ -76,6 +76,14 @@ Local Windows (`Node v26.5.0`, pnpm 11.9.0; CI Node 24 is authoritative):
   (`fixture-c`/`fixture-d`/`fixture-e`, `repo-intel/scan`,
   `release-packaging`) 30 passed + 1 skipped; pack/verify/clean-room smoke
   green.
+- **CI follow-up on `c2eeb68`:** `packages/report/test/change-report.test.ts`
+  still asserted the emitted `tool.version` was `0.1.0` (updated to `1.0.0`);
+  the macOS clean-install leg failed on `analyze` because the Git ABI gate
+  intentionally supports Windows/Linux only (ADR-030). The smoke now skips
+  only the git-backed analyze on macOS and still verifies the installed bin,
+  deterministic scan, and Prisma dynamic import there; macOS's limitation is
+  documented in the CLI README and PACKAGING.md. Ubuntu clean-install passed
+  on `c2eeb68`, confirming the symlink fix. Report package tests: 32 passed.
 
 ### Single-binary evaluation (measured; decision: npm primary)
 
