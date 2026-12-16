@@ -9,17 +9,17 @@ never assume a command succeeded or failed.
 | --- | --- |
 | Phase | 8 — Production hardening, PostgreSQL, workers, supply chain, v1 |
 | Starting commit | `e43793e` (verified = origin/main at P8-0 start) |
-| Current milestone | P8-1 PostgreSQL persistence |
-| Current branch | `feat/phase8-p8-1-postgres-store` |
-| Base commit | `0a3b7a4` (P8-0 merge, post-merge CI 5/5 green) |
-| Last verified task | P8-1 implemented: ServerStore/TokenAdminStore/ArtifactStore interfaces + file-adapter claims/pagination; @changeimpact/postgres-store (Prisma 7.10.1, adapter-pg, init migration); API env selection + listRunsPage endpoint; CLI Postgres token bootstrap; CI postgres job. Local disposable PG17 (../ci db, migrate dev applied) |
-| Uncommitted changes | ledger + vitest config alias/coverage exclude (this commit) |
-| Tests last run | server-store 32/32 ✅; postgres-store + CLI PG bootstrap 14/14 ✅ (local PG17); API full suite + CLI file tokens 60/60 ✅; storage-config+query 13/13 ✅; frozen-lockfile install ✅ |
-| Last passing commit | `0a3b7a4` (P8-0 merge; post-merge CI 5/5) |
-| Reviewer status | P8-1 pending |
-| PR status | P8-1 pending |
+| Current milestone | P8-2 file-store → PostgreSQL migration |
+| Current branch | `feat/phase8-p8-2-storage-migration` |
+| Base commit | `53eebb0` (P8-1 merge; exact-head CI 12/12, post-merge CI in progress at P8-2 start) |
+| Last verified task | P8-1 closed (PR #51 merged). P8-2 chunk A: OutboxEvent schema+migration, server-store schema exports, PostgresServerStore.migrateFromFileStore (dry-run/apply, conflict fail-all, artifact publish+verify, outbox seeding) compiles under tsc --force |
+| Uncommitted changes | P8-2 chunk A (this commit) |
+| Tests last run | P8-1 final: server-store 32/32, PG+CLI+API-smoke 18/18, API full 60/60, forced tsc clean (see P8-1 log) |
+| Last passing commit | `53eebb0` (P8-1 merge) |
+| Reviewer status | P8-2 pending |
+| PR status | P8-2 pending |
 | CI status | pending |
-| Next exact action | Full build/typecheck/lint → independent review → fix CRITICAL/HIGH → PR → exact-SHA CI incl. postgres job → merge → P8-2 |
+| Next exact action | CLI migrate-storage command + migration tests → gates → independent review → PR → CI → merge → P8-3 |
 | Known blockers | No npm ownership/trusted-publisher config (publication step may remain operator prerequisite); local Node 26 vs CI Node 24 (CI authoritative) |
 
 ## Milestone log
@@ -50,4 +50,19 @@ never assume a command succeeded or failed.
   any[] under TS 6.0.3 and its $transaction Omit type drops delegates;
   adapter uses explicit structural row types + one cast per callback
   (documented in code).
+- P8-1 closed: PR #51 merged `53eebb0`; exact-head CI 12/12 (incl.
+  new postgres job). Independent review: CHANGES REQUIRED → fix
+  rounds (TS2322 cast at `2599515`; HIGH-1/HIGH-2 + MEDIUM/LOW pass
+  at `f949809`, 12/12 CI; JSON-null LOW at `df51063`) → APPROVE.
+  Lesson recorded: verify with `tsc -b --force` (incremental masked
+  a real compile error locally).
+- P8-2 file-store migration (branch
+  `feat/phase8-p8-2-storage-migration`, base `53eebb0`): outbox
+  table pulled forward into P8-2 (A5 seeding needs it; relay/worker
+  stay P8-3). Migrator: stopped-source precondition + lock race
+  guard, empty-or-same-workspace target precondition (no init()
+  side-effects on either side), fail-all corrupt/conflict aborts
+  with manifest, source-hash → wx-publish/EEXIST-verify →
+  destination-verify artifacts, single-tx idempotent upserts,
+  cursor key verbatim, outbox seeding for non-terminal records.
 - (entries appended per milestone with PR/merge/CI evidence)

@@ -166,3 +166,22 @@ model GitHubBinding {
   @@id([workspaceId, githubRepositoryId])
   @@map("github_bindings")
 }
+
+// Transactional outbox (ADR-035 R-D/A5): rows are written in the same
+// transaction as the aggregate change; the P8-3 relay publishes them
+// to BullMQ and stamps publishedAt. Payloads carry ids only.
+model OutboxEvent {
+  id            String    @id @default(uuid())
+  workspaceId   String
+  aggregateType String
+  aggregateId   String
+  jobKind       String
+  payload       Json
+  publishedAt   DateTime?
+  attempts      Int       @default(0)
+  createdAt     DateTime  @default(now())
+
+  @@unique([aggregateType, aggregateId, jobKind])
+  @@index([publishedAt, createdAt])
+  @@map("outbox_events")
+}

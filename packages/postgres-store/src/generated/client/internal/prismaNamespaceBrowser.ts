@@ -58,7 +58,8 @@ export const ModelName = {
   RunEvent: 'RunEvent',
   ArtifactRecord: 'ArtifactRecord',
   GitHubDelivery: 'GitHubDelivery',
-  GitHubBinding: 'GitHubBinding'
+  GitHubBinding: 'GitHubBinding',
+  OutboxEvent: 'OutboxEvent'
 } as const
 
 export type ModelName = (typeof ModelName)[keyof typeof ModelName]
@@ -222,6 +223,21 @@ export const GitHubBindingScalarFieldEnum = {
 export type GitHubBindingScalarFieldEnum = (typeof GitHubBindingScalarFieldEnum)[keyof typeof GitHubBindingScalarFieldEnum]
 
 
+export const OutboxEventScalarFieldEnum = {
+  id: 'id',
+  workspaceId: 'workspaceId',
+  aggregateType: 'aggregateType',
+  aggregateId: 'aggregateId',
+  jobKind: 'jobKind',
+  payload: 'payload',
+  publishedAt: 'publishedAt',
+  attempts: 'attempts',
+  createdAt: 'createdAt'
+} as const
+
+export type OutboxEventScalarFieldEnum = (typeof OutboxEventScalarFieldEnum)[keyof typeof OutboxEventScalarFieldEnum]
+
+
 export const SortOrder = {
   asc: 'asc',
   desc: 'desc'
@@ -236,6 +252,13 @@ export const NullableJsonNullValueInput = {
 } as const
 
 export type NullableJsonNullValueInput = (typeof NullableJsonNullValueInput)[keyof typeof NullableJsonNullValueInput]
+
+
+export const JsonNullValueInput = {
+  JsonNull: JsonNull
+} as const
+
+export type JsonNullValueInput = (typeof JsonNullValueInput)[keyof typeof JsonNullValueInput]
 
 
 export const QueryMode = {
