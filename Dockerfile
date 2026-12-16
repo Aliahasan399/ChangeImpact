@@ -52,7 +52,7 @@ ENV CHANGEIMPACT_STORAGE=postgres \
 EXPOSE 9090
 VOLUME ["/data"]
 HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=5 \
-  CMD ["node", "-e", "fetch('http://127.0.0.1:9090/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+  CMD ["node", "-e", "fetch('http://127.0.0.1:'+(process.env.WORKER_PORT||'9090')+'/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
 CMD ["node", "apps/worker/dist/index.js"]
 
 # --- Web dashboard (Next.js). CHANGEIMPACT_API_URL points at the API.

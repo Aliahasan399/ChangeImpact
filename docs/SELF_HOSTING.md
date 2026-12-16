@@ -14,21 +14,31 @@ migration task:
 
 Report artifacts live on the shared `artifacts` volume mounted at `/data` in
 both `api` and `worker`. Nothing in the database/Redis holds raw source code.
+Images are multi-stage, run as the non-root `node` user, drop capabilities and
+set `no-new-privileges`; `api` and `worker` also run with a read-only root
+filesystem (only `/data` and `/tmp` are writable). The base image is pinned to
+`node:24.22-bookworm-slim`.
 
 ## Quick start (Compose)
 
 Prerequisites: Docker Engine 24+ with Compose v2.
 
 ```sh
-cp .env.example .env        # set POSTGRES_PASSWORD (and any optional values)
+cp .env.example .env        # set POSTGRES_PASSWORD (URL-safe; no @ : / # ? %)
 docker compose build
-docker compose up -d postgres redis migrate   # migrate runs once and exits
+docker compose up -d postgres redis
+# wait until both report healthy
+docker compose run --rm migrate              # applies pending migrations, then exits
 docker compose up -d api worker web
 docker compose ps            # api/worker/web/postgres/redis healthy
 ```
 
+`POSTGRES_PASSWORD` is mandatory: Compose refuses to render the stack while it
+is empty or unset.
+
 Mint the first admin API token against PostgreSQL (the raw token is printed
-once; only a SHA-256 hash is stored):
+once; only its SHA-256 hash is stored; add `ai:invoke` to `--scopes` only if
+you enable AI):
 
 ```sh
 docker compose run --rm --no-deps --entrypoint sh api -c \
@@ -49,17 +59,24 @@ Health and observability:
   `Authorization: Bearer <token>` when the port is reachable by others.
 
 Expose the dashboard at `http://127.0.0.1:3000` and log in with a token.
-
 By default only `127.0.0.1:3100` and `127.0.0.1:3000` are published. To serve
-other hosts, front them with a TLS-terminating reverse proxy; do not expose
-bearer tokens over plain HTTP.
+other hosts, front them with a TLS-terminating reverse proxy (set
+`CHANGEIMPACT_TRUST_PROXY=1` for the web container's login route) and update
+`CHANGEIMPACT_CORS_ORIGINS`; never expose bearer tokens over plain HTTP.
 
 ## Environment variables
 
-Everything is read from Compose interpolation of `.env` (never baked into the
-images). Required: `POSTGRES_PASSWORD`. Optional: `POSTGRES_USER`,
-`POSTGRES_DB`, `CHANGEIMPACT_METRICS_TOKEN`, `CHANGEIMPACT_CORS_ORIGINS`.
-See `.env.example`.
+Everything is read from `.env` through Compose interpolation; nothing is baked
+into the images. Required: `POSTGRES_PASSWORD` (URL-safe characters only — it
+is part of the internal `DATABASE_URL`). Optional: `POSTGRES_USER`,
+`POSTGRES_DB`, `CHANGEIMPACT_VERSION` (image tag suffix, default `local`),
+`CHANGEIMPACT_METRICS_TOKEN`, `CHANGEIMPACT_CORS_ORIGINS`,
+`CHANGEIMPACT_TRUST_PROXY`, `CHANGEIMPACT_LOG_LEVEL` (default `info`).
+
+Worker tuning: `CHANGEIMPACT_RETENTION_DRY_RUN=1` makes the daily retention job
+report counts without deleting; `CHANGEIMPACT_WORKER_ANALYSIS_CONCURRENCY`
+(default 1) and `CHANGEIMPACT_WORKER_GITHUB_CONCURRENCY` (default 2) bound
+queue concurrency.
 
 Server-side feature switches:
 
@@ -68,87 +85,108 @@ Server-side feature switches:
 - `CHANGEIMPACT_SERVER_DATA_DIR=/data` — artifact root (report JSON files are
   content-verified by SHA-256 against `artifact_records` on read).
 - `CHANGEIMPACT_REDIS_URL` — Redis URL (`redis://redis:6379` inside Compose).
-- `CHANGEIMPACT_RETENTION_DRY_RUN=1` on the worker — daily retention job only
-  reports counts instead of deleting.
-- `CHANGEIMPACT_LOG_LEVEL` — pino level (default `info`; logs redact secrets,
-  tokens, signatures, cookies, connection strings and path keys recursively).
+- Logs are Pino JSON lines; secrets, tokens, signatures, cookies, connection
+  strings and path-bearing keys are redacted recursively.
 
 ## GitHub profile
 
 ```sh
-# .env: set CHANGEIMPACT_GITHUB_* and CHANGEIMPACT_MIRROR_ROOT=/srv/changeimpact/mirrors
-docker compose --profile github up -d worker-github
+# In .env: set the GitHub values and CHANGEIMPACT_MIRROR_ROOT=/srv/changeimpact/mirrors
+docker compose build
+docker compose --profile github up -d
 ```
 
-The GitHub-enabled worker needs the same mirror parent directory at the SAME
-absolute path it was registered with (registered repository `canonicalPath`s
-are absolute). The Compose profile bind-mounts `CHANGEIMPACT_MIRROR_ROOT`
-read-only to that identical container path. Never enable the profile without
-the mirror mount: runs would fail with repository-not-found errors.
+Both the `api` service (which registers `/v1/github/webhook`) and the added
+`worker-github` service read `CHANGEIMPACT_GITHUB_WEBHOOK_SECRET`,
+`CHANGEIMPACT_GITHUB_APP_ID`, `CHANGEIMPACT_GITHUB_APP_PRIVATE_KEY`,
+`CHANGEIMPACT_GITHUB_FAIL_ON` and `CHANGEIMPACT_PUBLIC_BASE_URL` from `.env`.
+Only the inline `CHANGEIMPACT_GITHUB_APP_PRIVATE_KEY` value is wired; the
+`*_PRIVATE_KEY_PATH` variant and a key file mount are not passed by Compose.
+
+`worker-github` joins both the internal network (PostgreSQL/Redis) and the
+edge network (egress to `api.github.com`). It needs the mirror parent directory
+at the SAME absolute path it was registered with (registered repository
+`canonicalPath`s are absolute): Compose bind-mounts `CHANGEIMPACT_MIRROR_ROOT`
+read-only host==container, and refuses to start the service (`create_host_path:
+false`) when the host path does not exist. Never enable the profile without the
+mirror mount: runs would fail with repository-not-found errors.
 
 GitHub is optional: the core `worker` still runs analysis jobs and the
 scanner/reconciler without GitHub configuration.
 
 ## AI explanations
 
-Disabled by default. Consent is server-side, per repository, granted through
-the admin API; provider identity and API keys come only from server env. See
-`docs/decisions/ARCHITECTURE_DECISIONS.md` (ADR-033). There is no external
-telemetry sink and no AI call unless explicitly enabled and consented.
+Disabled by default (`CHANGEIMPACT_AI_ENABLED` defaults to `0`, workspace
+policy defaults to `deny`). Enabling requires setting on the `api` service (via
+`.env`): `CHANGEIMPACT_AI_ENABLED=1`, `CHANGEIMPACT_AI_WORKSPACE_POLICY=allow`,
+`CHANGEIMPACT_AI_PROVIDER_KIND=remote|local`, `CHANGEIMPACT_AI_BASE_URL`,
+`CHANGEIMPACT_AI_MODEL` and `CHANGEIMPACT_AI_API_KEY` (remote providers). The
+provider identity comes only from server env; consent stays per repository and
+is granted through the admin API. Tokens calling AI routes need `ai:invoke`.
+There is no external telemetry sink and no AI call unless explicitly enabled
+and consented.
 
 ## Upgrades, migrations and rollback
 
+Images are tagged `changeimpact-{api,worker,web,migrate}:${CHANGEIMPACT_VERSION}`
+(default `local`). Set `CHANGEIMPACT_VERSION` to a release version when
+building so earlier tags stay available for rollback.
+
 1. Take a backup first (see below).
-2. Pull the new image tags and `docker compose build`.
-3. `docker compose up -d migrate` — applies pending Prisma migrations
+2. Check out the new release, set `CHANGEIMPACT_VERSION`, `docker compose build`.
+3. `docker compose run --rm migrate` — applies pending Prisma migrations
    (`migrate deploy` only; services never apply migrations). The API/worker
    readiness probes refuse an unmigrated database.
-4. `docker compose up -d api worker web`.
+4. `docker compose up -d api worker web` (and `--profile github` when used).
 
 Migrations are forward-only (Prisma has no automatic down migrations).
 Rollback hierarchy:
 
-- **Application rollback** while the schema is still compatible: run the
-  previous image tag.
-- **Authoritative rollback**: stop `api` and `worker`, restore the database
-  dump and artifact snapshot taken before the upgrade, then start the previous
-  image tag.
+- **Application rollback** while the schema is still compatible: set
+  `CHANGEIMPACT_VERSION` to the previous tag and `docker compose up -d` (or
+  `git checkout <previous release>` and rebuild).
+- **Authoritative rollback**: stop the writers, restore the database dump and
+  artifact snapshot taken before the upgrade, then start the previous image tag.
 
 ## Backup and restore
 
-Consistent backup (run while `api` and `worker` are stopped, or at least
-quiesced — see P8-9 procedures):
+Consistent backup (stop the writers first — `api`, `worker`, and
+`worker-github` when the profile is active):
 
 ```sh
-docker compose stop api worker
-docker compose exec -T postgres pg_dump -U changeimpact -Fc changeimpact > changeimpact.dump
+docker compose --profile github stop api worker worker-github
+docker compose exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" -Fc "$POSTGRES_DB"' > changeimpact.dump
 docker run --rm -v changeimpact_artifacts:/data -v "$PWD":/backup alpine \
   tar czf /backup/artifacts.tgz -C /data .
-docker compose start api worker
+docker compose --profile github start api worker worker-github
 ```
 
 Restore (into a NEW database first, verify, then switch):
 
 ```sh
-docker compose stop api worker
-docker compose exec -T postgres createdb -U changeimpact changeimpact_restore
-docker compose exec -T postgres pg_restore -U changeimpact -d changeimpact_restore --no-owner < changeimpact.dump
+docker compose --profile github stop api worker worker-github
+docker compose exec -T postgres sh -c 'createdb -U "$POSTGRES_USER" "${POSTGRES_DB}_restore"'
+docker compose exec -T postgres sh -c 'pg_restore -U "$POSTGRES_USER" -d "${POSTGRES_DB}_restore" --no-owner' < changeimpact.dump
 docker run --rm -v changeimpact_artifacts:/data -v "$PWD":/backup alpine \
   sh -c 'rm -rf /data/* && tar xzf /backup/artifacts.tgz -C /data'
 # point POSTGRES_DB at the restored database (or rename via ALTER DATABASE) and start services
 ```
 
-The full backup/restore runbook (manifest, hash verification, drills) is
-delivered under `docs/BACKUP_RESTORE.md` in P8-9.
+A dedicated backup/restore runbook with a manifest, hash verification and
+restore drills is delivered in P8-9.
 
 ## Security notes
 
-- Images run as the non-root `node` user; only the API and web ports are
-  published, bound to loopback; PostgreSQL and Redis are on an internal network.
+- Images run as the non-root `node` user with dropped capabilities,
+  `no-new-privileges`, read-only root filesystems for `api`/`worker` (writable
+  `/data` volume and `/tmp` only); only the API and web ports are published,
+  bound to loopback; PostgreSQL and Redis are on an internal network.
 - Secrets are supplied at runtime via `.env`/Compose interpolation; `.env` is
   git-ignored. The migrate image contains the Prisma CLI and is never the image
   used for serving the API.
+- `worker-github` is the only service with outbound internet access in
+  addition to the API (needed for GitHub webhooks/auth and AI providers).
 - Token revocation, scope enforcement, single-workspace isolation, webhook HMAC
   verification before parsing, and AI consent are enforced server-side.
-- The API keeps its default fail-closed storage check: `CHANGEIMPACT_STORAGE=postgres`
-  requires `DATABASE_URL`, and an unknown storage value refuses to start.
+- Runtime images currently include the built workspace (including
+  devDependencies); slimming runtime images is a tracked follow-up.

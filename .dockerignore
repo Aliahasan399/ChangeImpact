@@ -8,9 +8,10 @@ node_modules
 **/playwright-report
 **/*.tsbuildinfo
 .git
-.env
+**/.env
+**/.env.*
+**/secrets
 .github
 fixtures
 docs
-secrets
 mirrors

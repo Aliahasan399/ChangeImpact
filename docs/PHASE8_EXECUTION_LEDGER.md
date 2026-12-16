@@ -12,14 +12,14 @@ never assume a command succeeded or failed.
 | Current milestone | P8-6 Docker/Compose self-hosting |
 | Current branch | `feat/phase8-p8-6-containers` |
 | Base commit | `25df59d` (P8-5 merge; exact-head CI 12/12; post-merge CI poll running) |
-| Last verified task | P8-6 implemented + smoke-verified: Dockerfile multi-stage (builder → runtime non-root node; targets api/worker/web/migrate; base node:24.22-bookworm-slim pinned — alpine node image failed to exec locally, deviation noted), ./data owned by node, compose core + github profile, .env.example, docs/SELF_HOSTING.md. Local smoke: 4 images built; `docker compose up` core stack → all healthy; migrate apply all 4 migrations exit 0; api /health 200 /ready 200 /metrics 200; web /login 200; worker /readyz ready; in-container CLI token bootstrap printed once |
-| Uncommitted changes | P8-6 files (this commit) |
-| Tests last run | P8-5 final: forced tsc/lint clean; unit 16/16; serial PG 31/31; e7cf377 CI 12/12; P8-5 post-merge CI 6/6 |
+| Last verified task | P8-6 review-fix pass + re-verified smoke: Dockerfile worker healthcheck uses WORKER_PORT; compose github env shared by api+worker-github, worker-github on internal+edge, mirror mount host==container with create_host_path:false, CHANGEIMPACT_PUBLIC_BASE_URL, AI/env/worker knobs passed through, versioned image tags, read_only+tmpfs+cap_drop+no-new-privileges; worker scheduler-queue split (scanner/retention on `scheduler`; github queue consumed only when configured); ADR A19; docs/.env.example/.dockerignore/.gitattributes updated. Hardened smoke: all 5 services healthy, api /ready 200, worker /readyz ready, web /login 200, redis bull:scheduler repeat jobs present |
+| Uncommitted changes | P8-6 review-fix files (this commit) |
+| Tests last run | P8-5 final: forced tsc/lint clean; unit 16/16; serial PG 31/31; e7cf377 CI 12/12; P8-5 post-merge CI 6/6; P8-6 worker+postgres-store tsc/lint clean after scheduler-queue split; api image from build5 (functionally identical; export was interrupted by repeated server restarts), worker image rebuilt with split |
 | Last passing commit | `25df59d` (P8-5 merge) |
-| Reviewer status | P8-6 pending |
-| PR status | P8-6 pending |
-| CI status | compose smoke verified locally; CI runs existing gates only (no Docker build job) |
-| Next exact action | Commit/push → PR → independent review → fix → CI → merge → P8-7 |
+| Reviewer status | P8-6 reviews CHANGES REQUIRED → fix pass → confirmation pending |
+| PR status | #56 open |
+| CI status | 911cae1 CI 12/12 green; fix-pass CI pending |
+| Next exact action | Push fix pass → confirmation + CI → merge → P8-7 |
 | Known blockers | No npm ownership/trusted-publisher config (publication step may remain operator prerequisite); local Node 26 vs CI Node 24 (CI authoritative) |
 
 ## Milestone log

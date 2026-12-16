@@ -1,13 +1,14 @@
-# ChangeImpact self-hosting stack (ADR-035 R-G/A8).
+# ChangeImpact self-hosting stack (ADR-035 R-G/A8/A19).
 # Copy .env.example to .env and set real secrets before `docker compose up -d`.
 # - Only the API (3100) and web (3000) ports are published, bound to
 #   loopback by default. PostgreSQL and Redis stay on the internal network.
 # - The api and worker share the artifacts volume at /data.
-# - Profile `github` adds a GitHub-enabled worker with the mirror parent
-#   directory bind-mounted read-only at the identical absolute container
-#   path (CHANGEIMPACT_MIRROR_ROOT); never enable it without that mount.
-# - AI stays disabled by default; enabling it is a server-side env change
-#   on the api service (see docs/SELF_HOSTING.md).
+# - Profile `github` adds a GitHub-enabled worker. It joins `edge` too so it
+#   can reach api.github.com; the mirror parent directory is bind-mounted
+#   read-only at the SAME absolute container path (CHANGEIMPACT_MIRROR_ROOT),
+#   and Compose refuses to start it when that host path does not exist.
+# - AI stays disabled by default; enabling it is a server-side env change on
+#   the api service (see docs/SELF_HOSTING.md).
 name: changeimpact
 
 x-app-env: &app-env
@@ -16,6 +17,32 @@ x-app-env: &app-env
   CHANGEIMPACT_STORAGE: postgres
   CHANGEIMPACT_SERVER_DATA_DIR: /data
   CHANGEIMPACT_METRICS_TOKEN: ${CHANGEIMPACT_METRICS_TOKEN:-}
+  CHANGEIMPACT_LOG_LEVEL: ${CHANGEIMPACT_LOG_LEVEL:-info}
+
+# GitHub App deployment config. The API needs it to register the webhook route
+# and build the effective publish config; the GitHub worker needs it to claim
+# and publish deliveries.
+x-github-env: &github-env
+  CHANGEIMPACT_GITHUB_WEBHOOK_SECRET: ${CHANGEIMPACT_GITHUB_WEBHOOK_SECRET:-}
+  CHANGEIMPACT_GITHUB_APP_ID: ${CHANGEIMPACT_GITHUB_APP_ID:-}
+  CHANGEIMPACT_GITHUB_APP_PRIVATE_KEY: ${CHANGEIMPACT_GITHUB_APP_PRIVATE_KEY:-}
+  CHANGEIMPACT_GITHUB_FAIL_ON: ${CHANGEIMPACT_GITHUB_FAIL_ON:-high}
+  CHANGEIMPACT_PUBLIC_BASE_URL: ${CHANGEIMPACT_PUBLIC_BASE_URL:-}
+
+x-ai-env: &ai-env
+  # Off unless CHANGEIMPACT_AI_ENABLED=1 and the workspace policy allows it.
+  CHANGEIMPACT_AI_ENABLED: ${CHANGEIMPACT_AI_ENABLED:-0}
+  CHANGEIMPACT_AI_WORKSPACE_POLICY: ${CHANGEIMPACT_AI_WORKSPACE_POLICY:-deny}
+  CHANGEIMPACT_AI_PROVIDER_KIND: ${CHANGEIMPACT_AI_PROVIDER_KIND:-}
+  CHANGEIMPACT_AI_BASE_URL: ${CHANGEIMPACT_AI_BASE_URL:-}
+  CHANGEIMPACT_AI_MODEL: ${CHANGEIMPACT_AI_MODEL:-}
+  CHANGEIMPACT_AI_API_KEY: ${CHANGEIMPACT_AI_API_KEY:-}
+
+x-hardening: &hardening
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
 
 services:
   postgres:
@@ -53,9 +80,12 @@ services:
     build:
       context: .
       target: migrate
+    image: changeimpact-migrate:${CHANGEIMPACT_VERSION:-local}
     restart: "no"
+    <<: *hardening
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER:-changeimpact}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-changeimpact}
+      CHANGEIMPACT_LOG_LEVEL: ${CHANGEIMPACT_LOG_LEVEL:-info}
     depends_on:
       postgres:
         condition: service_healthy
@@ -65,9 +95,14 @@ services:
     build:
       context: .
       target: api
+    image: changeimpact-api:${CHANGEIMPACT_VERSION:-local}
     restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    <<: *hardening
     environment:
-      <<: *app-env
+      <<: [*app-env, *github-env, *ai-env]
       CHANGEIMPACT_SERVER_PORT: "3100"
       CHANGEIMPACT_CORS_ORIGINS: ${CHANGEIMPACT_CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
     volumes:
@@ -87,10 +122,18 @@ services:
     build:
       context: .
       target: worker
+    image: changeimpact-worker:${CHANGEIMPACT_VERSION:-local}
     restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    <<: *hardening
     environment:
       <<: *app-env
       WORKER_PORT: "9090"
+      CHANGEIMPACT_RETENTION_DRY_RUN: ${CHANGEIMPACT_RETENTION_DRY_RUN:-}
+      CHANGEIMPACT_WORKER_ANALYSIS_CONCURRENCY: ${CHANGEIMPACT_WORKER_ANALYSIS_CONCURRENCY:-1}
+      CHANGEIMPACT_WORKER_GITHUB_CONCURRENCY: ${CHANGEIMPACT_WORKER_GITHUB_CONCURRENCY:-2}
     volumes:
       - artifacts:/data
     depends_on:
@@ -106,9 +149,12 @@ services:
     build:
       context: .
       target: web
+    image: changeimpact-web:${CHANGEIMPACT_VERSION:-local}
     restart: unless-stopped
+    <<: *hardening
     environment:
       CHANGEIMPACT_API_URL: http://api:3100
+      CHANGEIMPACT_TRUST_PROXY: ${CHANGEIMPACT_TRUST_PROXY:-0}
     ports:
       - "127.0.0.1:3000:3000"
     depends_on:
@@ -117,26 +163,32 @@ services:
     networks: [edge]
 
   # Optional GitHub-enabled worker (profile: github).
+  # Needs egress to api.github.com (edge) plus DB/Redis (internal).
   # The mirror parent is mounted read-only at the SAME absolute path that is
-  # registered as canonicalPath in the database, so runs resolve mirrors.
+  # registered as canonicalPath in the database; create_host_path:false makes
+  # Compose refuse to start when CHANGEIMPACT_MIRROR_ROOT does not exist.
   worker-github:
     profiles: ["github"]
     build:
       context: .
       target: worker
+    image: changeimpact-worker:${CHANGEIMPACT_VERSION:-local}
     restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    <<: *hardening
     environment:
-      <<: *app-env
+      <<: [*app-env, *github-env]
       WORKER_PORT: "9091"
-      CHANGEIMPACT_GITHUB_WEBHOOK_SECRET: ${CHANGEIMPACT_GITHUB_WEBHOOK_SECRET:-}
-      CHANGEIMPACT_GITHUB_APP_ID: ${CHANGEIMPACT_GITHUB_APP_ID:-}
-      CHANGEIMPACT_GITHUB_APP_PRIVATE_KEY: ${CHANGEIMPACT_GITHUB_APP_PRIVATE_KEY:-}
-      CHANGEIMPACT_GITHUB_FAIL_ON: ${CHANGEIMPACT_GITHUB_FAIL_ON:-high}
-      CHANGEIMPACT_GITHUB_PUBLIC_BASE_URL: ${CHANGEIMPACT_GITHUB_PUBLIC_BASE_URL:-}
     volumes:
       - artifacts:/data
-      # Same absolute path on host and container (registered canonicalPath).
-      - "${CHANGEIMPACT_MIRROR_ROOT:-/srv/changeimpact/mirrors}:/${CHANGEIMPACT_MIRROR_ROOT:-/srv/changeimpact/mirrors}:ro"
+      - type: bind
+        source: ${CHANGEIMPACT_MIRROR_ROOT:-/srv/changeimpact/mirrors}
+        target: ${CHANGEIMPACT_MIRROR_ROOT:-/srv/changeimpact/mirrors}
+        read_only: true
+        bind:
+          create_host_path: false
     depends_on:
       postgres:
         condition: service_healthy
@@ -144,7 +196,7 @@ services:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
-    networks: [internal]
+    networks: [internal, edge]
 
 networks:
   internal:
