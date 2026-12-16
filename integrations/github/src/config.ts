@@ -7,7 +7,11 @@ const MIN_WEBHOOK_SECRET_LENGTH = 16;
 
 /** Loopback + RFC1918 + link-local + unspecified host detection. */
 export function isPrivateOrLoopbackHost(hostname: string): boolean {
-  const host = hostname.toLowerCase().replace(/^\[/u, "").replace(/\]$/u, "");
+  const host = hostname
+    .toLowerCase()
+    .replace(/^\[/u, "")
+    .replace(/\]$/u, "")
+    .replace(/\.$/u, "");
   if (
     host === "localhost" ||
     host.endsWith(".localhost") ||
@@ -25,7 +29,9 @@ export function isPrivateOrLoopbackHost(hostname: string): boolean {
     if (a === 169 && b === 254) return true;
     if (a === 100 && b !== undefined && b >= 64 && b <= 127) return true;
   }
-  if (host.startsWith("fe80:") || host.startsWith("fc") || host.startsWith("fd")) {
+  // IPv6 ULA fc00::/7 (fc..|fd..) and link-local fe80::/10 — require
+  // hextet shape so DNS names starting with "fc"/"fd" are not overblocked.
+  if (/^fe[89ab][0-9a-f]:/u.test(host) || /^f[cd][0-9a-f]{2}:/u.test(host)) {
     return true;
   }
   return false;
