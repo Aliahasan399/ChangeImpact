@@ -38,6 +38,14 @@ x-ai-env: &ai-env
   CHANGEIMPACT_AI_MODEL: ${CHANGEIMPACT_AI_MODEL:-}
   CHANGEIMPACT_AI_API_KEY: ${CHANGEIMPACT_AI_API_KEY:-}
 
+# Worker tuning shared by `worker` and `worker-github` (which runs the same
+# worker binary; retention dry-run and concurrency overrides must match).
+x-worker-env: &worker-env
+  WORKER_PORT: "9090"
+  CHANGEIMPACT_RETENTION_DRY_RUN: ${CHANGEIMPACT_RETENTION_DRY_RUN:-}
+  CHANGEIMPACT_WORKER_ANALYSIS_CONCURRENCY: ${CHANGEIMPACT_WORKER_ANALYSIS_CONCURRENCY:-1}
+  CHANGEIMPACT_WORKER_GITHUB_CONCURRENCY: ${CHANGEIMPACT_WORKER_GITHUB_CONCURRENCY:-2}
+
 x-hardening: &hardening
   security_opt:
     - no-new-privileges:true
@@ -129,11 +137,7 @@ services:
       - /tmp
     <<: *hardening
     environment:
-      <<: *app-env
-      WORKER_PORT: "9090"
-      CHANGEIMPACT_RETENTION_DRY_RUN: ${CHANGEIMPACT_RETENTION_DRY_RUN:-}
-      CHANGEIMPACT_WORKER_ANALYSIS_CONCURRENCY: ${CHANGEIMPACT_WORKER_ANALYSIS_CONCURRENCY:-1}
-      CHANGEIMPACT_WORKER_GITHUB_CONCURRENCY: ${CHANGEIMPACT_WORKER_GITHUB_CONCURRENCY:-2}
+      <<: [*app-env, *worker-env]
     volumes:
       - artifacts:/data
     depends_on:
@@ -179,7 +183,7 @@ services:
       - /tmp
     <<: *hardening
     environment:
-      <<: [*app-env, *github-env]
+      <<: [*app-env, *github-env, *worker-env]
       WORKER_PORT: "9091"
     volumes:
       - artifacts:/data
