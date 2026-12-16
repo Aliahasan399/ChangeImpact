@@ -180,3 +180,51 @@ jobs:
 
       - name: Playwright e2e (axe + Lighthouse gates)
         run: pnpm --filter @changeimpact/web test:e2e
+
+  postgres:
+    name: postgres / PostgreSQL adapter integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: pw
+          POSTGRES_DB: ci_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TURBO_TELEMETRY_DISABLED: "1"
+      DATABASE_URL: postgresql://postgres:pw@localhost:5432/ci_test
+      CHANGEIMPACT_TEST_DATABASE_URL: postgresql://postgres:pw@localhost:5432/ci_test
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11.9.0
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: Build
+        run: pnpm build
+
+      - name: Migrate (deploy only)
+        run: pnpm --filter @changeimpact/postgres-store exec prisma migrate deploy
+
+      - name: PostgreSQL adapter + CLI bootstrap tests
+        run: pnpm exec vitest run packages/postgres-store/test/postgres-store.test.ts apps/cli/test/server-token-postgres.test.ts
