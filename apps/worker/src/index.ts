@@ -1,0 +1,319 @@
+#!/usr/bin/env node
+import { randomUUID } from "node:crypto";
+import { promises as fs } from "node:fs";
+import { createServer } from "node:http";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import {
+  AnalysisService,
+  GitHubDispatcher,
+  loadApiConfig,
+} from "@changeimpact/api";
+import {
+  ANALYSIS_QUEUE,
+  GITHUB_QUEUE,
+  OutboxRelay,
+  PostgresServerStore,
+  createRedisConnection,
+} from "@changeimpact/postgres-store";
+import { Queue, Worker } from "bullmq";
+
+/**
+ * BullMQ worker (ADR-035 R-D/A1/A2): consumes the transactional
+ * outbox via its own relay, executes claimed analysis runs, and
+ * processes GitHub deliveries with DB-CAS claims. PostgreSQL is
+ * required; Redis is transport only (the DB inbox/outbox remain
+ * authoritative). A repeatable 60s scanner job is the DB-truth
+ * backstop for due waits/retries/publications and expired leases.
+ */
+
+function parseBoundedInt(
+  raw: string | undefined,
+  fallback: number,
+  min: number,
+  max: number,
+): number | null {
+  if (raw === undefined || raw.trim().length === 0) return fallback;
+  if (!/^\d+$/u.test(raw)) return null;
+  const value = Number(raw);
+  return value >= min && value <= max ? value : null;
+}
+
+export async function main(): Promise<number> {
+  let config;
+  try {
+    config = loadApiConfig();
+  } catch (error) {
+    process.stderr.write(
+      `Error: ${error instanceof Error ? error.message : String(error)}\n`,
+    );
+    return 2;
+  }
+  if (config.storage !== "postgres" || config.databaseUrl === undefined) {
+    process.stderr.write(
+      `${JSON.stringify({ event: "worker.config_error", message: "Worker requires CHANGEIMPACT_STORAGE=postgres with DATABASE_URL." })}\n`,
+    );
+    return 2;
+  }
+  const analysisConcurrency = parseBoundedInt(
+    process.env["CHANGEIMPACT_WORKER_ANALYSIS_CONCURRENCY"],
+    config.maxConcurrentAnalyses,
+    1,
+    16,
+  );
+  const githubConcurrency = parseBoundedInt(
+    process.env["CHANGEIMPACT_WORKER_GITHUB_CONCURRENCY"],
+    2,
+    1,
+    16,
+  );
+  const workerPort = parseBoundedInt(
+    process.env["WORKER_PORT"],
+    9090,
+    1,
+    65_535,
+  );
+  if (
+    analysisConcurrency === null ||
+    githubConcurrency === null ||
+    workerPort === null
+  ) {
+    process.stderr.write(
+      `${JSON.stringify({ event: "worker.config_error", message: "Invalid worker concurrency/port environment." })}\n`,
+    );
+    return 2;
+  }
+  const workerHost = process.env["WORKER_HOST"] ?? "127.0.0.1";
+  const workerId = `worker-${process.pid}-${randomUUID().slice(0, 8)}`;
+  const audit = (event: Record<string, unknown>): void => {
+    process.stdout.write(`${JSON.stringify(event)}\n`);
+  };
+
+  const store = new PostgresServerStore({
+    connectionString: config.databaseUrl,
+    dataDir: config.dataDir,
+  });
+  try {
+    await store.init();
+  } catch (error) {
+    process.stderr.write(
+      `Error: ${error instanceof Error ? error.message : String(error)}\n`,
+    );
+    await store.close().catch(() => undefined);
+    return 2;
+  }
+
+  const redisUrl = config.redisUrl ?? "redis://127.0.0.1:6379";
+  const relayConnection = createRedisConnection(redisUrl);
+  const analysisConnection = createRedisConnection(redisUrl);
+  const githubConnection = createRedisConnection(redisUrl);
+  const queueConnection = createRedisConnection(redisUrl);
+
+  const relay = new OutboxRelay(store, relayConnection, {
+    onError: (error: unknown) => {
+      process.stderr.write(
+        `${JSON.stringify({ event: "outbox.relay_error", errorName: error instanceof Error ? error.name : "unknown" })}\n`,
+      );
+    },
+  });
+  const analysisService = new AnalysisService(
+    store,
+    analysisConcurrency,
+    audit,
+    { queueMode: true },
+  );
+  const githubDispatcher =
+    config.github !== undefined
+      ? new GitHubDispatcher(store, analysisService, config.github, audit, {})
+      : undefined;
+  const githubQueue = new Queue(GITHUB_QUEUE, {
+    connection: queueConnection,
+  });
+
+  const analysisWorker = new Worker(
+    ANALYSIS_QUEUE,
+    async (job) => {
+      const data = job.data as { runId?: string; workspaceId?: string };
+      if (
+        typeof data.runId !== "string" ||
+        typeof data.workspaceId !== "string"
+      ) {
+        return;
+      }
+      await analysisService.executeClaimedRun(
+        data.workspaceId,
+        data.runId,
+        workerId,
+      );
+    },
+    { connection: analysisConnection, concurrency: analysisConcurrency },
+  );
+  const githubWorker = new Worker(
+    GITHUB_QUEUE,
+    async (job) => {
+      if (job.name === "scanner") {
+        const nowIso = new Date().toISOString();
+        for (const expired of await store.listExpiredRuns(20)) {
+          await store.requeueExpiredRun(
+            expired.workspaceId,
+            expired.runId,
+            nowIso,
+          );
+        }
+        for (const deliveryId of await store.listExpiredDeliveries(20)) {
+          await store.requeueExpiredDelivery(deliveryId, nowIso);
+        }
+        if (githubDispatcher !== undefined) {
+          await githubDispatcher.scanOnce({
+            enqueueDelivery: async (deliveryId) => {
+              await githubQueue.add(
+                "github-delivery",
+                { kind: "delivery", deliveryId },
+                {
+                  jobId: `${deliveryId}-${randomUUID()}`,
+                  removeOnComplete: { count: 100 },
+                  removeOnFail: { count: 1000 },
+                },
+              );
+            },
+            enqueuePublish: async (deliveryId) => {
+              await githubQueue.add(
+                "github-publish",
+                { kind: "publish", deliveryId },
+                {
+                  jobId: `publish-${deliveryId}-${randomUUID()}`,
+                  removeOnComplete: { count: 100 },
+                  removeOnFail: { count: 1000 },
+                },
+              );
+            },
+          });
+        }
+        return;
+      }
+      const data = job.data as { deliveryId?: string };
+      if (typeof data.deliveryId !== "string") return;
+      if (githubDispatcher === undefined) return;
+      if (job.name === "github-publish") {
+        const record = await store.getGitHubDelivery(data.deliveryId);
+        if (record !== null) {
+          await githubDispatcher.publishById(record, workerId);
+        }
+        return;
+      }
+      await githubDispatcher.processDeliveryById(
+        data.deliveryId,
+        workerId,
+      );
+    },
+    { connection: githubConnection, concurrency: githubConcurrency },
+  );
+  for (const worker of [analysisWorker, githubWorker]) {
+    worker.on("failed", (job, error) => {
+      audit({
+        event: "worker.job_failed",
+        queue: job?.queueName ?? "unknown",
+        jobId: job?.id ?? null,
+        errorName: error instanceof Error ? error.name : "unknown",
+      });
+    });
+    worker.on("error", (error) => {
+      audit({
+        event: "worker.error",
+        errorName: error instanceof Error ? error.name : "unknown",
+      });
+    });
+  }
+
+  const server = createServer((request, response) => {
+    void (async (): Promise<void> => {
+      const url = request.url ?? "";
+      if (url === "/healthz") {
+        response.writeHead(200, { "content-type": "application/json" });
+        response.end(JSON.stringify({ status: "ok" }));
+        return;
+      }
+      if (url === "/readyz") {
+        try {
+          await store.validateReady();
+          await analysisConnection.ping();
+          await fs.stat(config.dataDir);
+          response.writeHead(200, { "content-type": "application/json" });
+          response.end(JSON.stringify({ status: "ready" }));
+        } catch {
+          response.writeHead(503, { "content-type": "application/json" });
+          response.end(JSON.stringify({ status: "not_ready" }));
+        }
+        return;
+      }
+      response.writeHead(404, { "content-type": "application/json" });
+      response.end(JSON.stringify({ status: "not_found" }));
+    })();
+  });
+
+  let shuttingDown = false;
+  const shutdown = async (): Promise<void> => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    await relay.stop().catch(() => undefined);
+    await analysisWorker.close().catch(() => undefined);
+    await githubWorker.close().catch(() => undefined);
+    await githubQueue.close().catch(() => undefined);
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+    }).catch(() => undefined);
+    await analysisConnection.quit().catch(() => undefined);
+    await githubConnection.quit().catch(() => undefined);
+    await queueConnection.quit().catch(() => undefined);
+    await store.close().catch(() => undefined);
+  };
+
+  try {
+    relay.start();
+    if (githubDispatcher !== undefined) {
+      // BullMQ v6 job schedulers replace the v5 repeat option.
+      await githubQueue.upsertJobScheduler(
+        "scanner",
+        { every: 60_000 },
+        { name: "scanner", data: {} },
+      );
+    }
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(workerPort, workerHost, () => resolve());
+    });
+  } catch (error) {
+    await shutdown().catch(() => undefined);
+    process.stderr.write(
+      `Error: ${error instanceof Error ? error.message : String(error)}\n`,
+    );
+    return 2;
+  }
+  process.once("SIGTERM", () => {
+    void shutdown();
+  });
+  process.once("SIGINT", () => {
+    void shutdown();
+  });
+  process.stdout.write(
+    `${JSON.stringify({ event: "worker.listening", workerId, host: workerHost, port: workerPort, analysisConcurrency, githubConcurrency })}\n`,
+  );
+  return 0;
+}
+
+const invokedPath = process.argv[1];
+if (
+  invokedPath !== undefined &&
+  import.meta.url === pathToFileURL(path.resolve(invokedPath)).href
+) {
+  main()
+    .then((code) => {
+      process.exitCode = code;
+    })
+    .catch((error: unknown) => {
+      process.stderr.write(
+        `Error: ${error instanceof Error ? error.message : String(error)}\n`,
+      );
+      process.exitCode = 2;
+    });
+}

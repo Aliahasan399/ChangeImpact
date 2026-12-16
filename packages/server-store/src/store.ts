@@ -813,6 +813,7 @@ export interface GitHubDeliveryPatch {
   headSha?: string | undefined;
   baseSha?: string | undefined;
   draft?: boolean | undefined;
+  nextRetryAt?: string | null | undefined;
 }
 
 /**
@@ -2087,6 +2088,7 @@ export class FileServerStore implements ServerStore, TokenAdminStore {
       headSha?: string | undefined;
       baseSha?: string | undefined;
       draft?: boolean | undefined;
+      nextRetryAt?: string | null | undefined;
     },
   ): Promise<GitHubDeliveryRecord | null> {
     if (!this.initialized) await this.init();
@@ -2138,6 +2140,9 @@ export class FileServerStore implements ServerStore, TokenAdminStore {
         ...(patch.headSha !== undefined ? { headSha: patch.headSha } : {}),
         ...(patch.baseSha !== undefined ? { baseSha: patch.baseSha } : {}),
         ...(patch.draft !== undefined ? { draft: patch.draft } : {}),
+        ...(patch.nextRetryAt !== undefined
+          ? { nextRetryAt: patch.nextRetryAt }
+          : {}),
         updatedAt: new Date().toISOString(),
       };
       const nextRecords = [...records];

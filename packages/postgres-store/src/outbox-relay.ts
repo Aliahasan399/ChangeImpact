@@ -67,7 +67,7 @@ export class OutboxRelay {
               workspaceId: row.workspaceId,
             };
       await this.queueFor(row.jobKind).add(row.jobKind, data, {
-        jobId: `${row.aggregateId}:${row.id}`,
+        jobId: `${row.aggregateId}-${row.id}`,
         removeOnComplete: { count: 100 },
         removeOnFail: { count: 1000 },
       });

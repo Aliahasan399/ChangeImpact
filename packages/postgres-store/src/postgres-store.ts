@@ -1570,6 +1570,9 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
       if (patch.headSha !== undefined) data.headSha = patch.headSha;
       if (patch.baseSha !== undefined) data.baseSha = patch.baseSha;
       if (patch.draft !== undefined) data.draft = patch.draft;
+      if (patch.nextRetryAt !== undefined) {
+        data.nextRetryAt = dateOrNull(patch.nextRetryAt);
+      }
       const updated = await tx.gitHubDelivery.update({
         where: { deliveryId },
         data,
@@ -1887,6 +1890,41 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
       data: { leaseExpiresAt: new Date(0) },
     });
     return result.count > 0;
+  }
+
+  /** Running runs whose lease expired (worker reconciler input). */
+  async listExpiredRuns(
+    limit: number,
+  ): Promise<Array<{ workspaceId: string; runId: string }>> {
+    if (!this.initialized) await this.init();
+    const rows = await this.prisma.analysisRun.findMany({
+      where: {
+        status: "running",
+        leaseExpiresAt: { lt: new Date() },
+      },
+      orderBy: [{ leaseExpiresAt: "asc" }, { id: "asc" }],
+      take: Math.max(1, Math.min(limit, 500)),
+      select: { workspaceId: true, id: true },
+    });
+    return rows.map((row) => ({
+      workspaceId: row.workspaceId,
+      runId: row.id,
+    }));
+  }
+
+  /** Processing deliveries whose lease expired (reconciler input). */
+  async listExpiredDeliveries(limit: number): Promise<string[]> {
+    if (!this.initialized) await this.init();
+    const rows = await this.prisma.gitHubDelivery.findMany({
+      where: {
+        state: "processing",
+        leaseExpiresAt: { lt: new Date() },
+      },
+      orderBy: [{ leaseExpiresAt: "asc" }, { deliveryId: "asc" }],
+      take: Math.max(1, Math.min(limit, 500)),
+      select: { deliveryId: true },
+    });
+    return rows.map((row) => row.deliveryId);
   }
 
   // --- Recovery (ADR-035 A3: Postgres boot recovery is a no-op) ---

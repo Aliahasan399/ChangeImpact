@@ -19,6 +19,7 @@ import type {
   GitHubDeliveryRecord,
   ServerStore,
 } from "@changeimpact/server-store";
+import type { PostgresServerStore } from "@changeimpact/postgres-store";
 import type { AnalysisService } from "./analysis-service.js";
 
 /**
@@ -481,6 +482,237 @@ export class GitHubDispatcher {
     } finally {
       this.inflight.delete(record.deliveryId);
       this.active -= 1;
+    }
+  }
+
+  /**
+   * Worker delivery entry (ADR-035 A2): DB-CAS claim with lease +
+   * heartbeat, then the same orchestrator/ports as the tick path.
+   * Returns false when the claim was lost (another worker owns it
+   * or the delivery is ineligible). Publication exclusivity is the
+   * DB PublicationClaim (publishById), not the in-process mutex.
+   */
+  async processDeliveryById(
+    deliveryId: string,
+    claimedBy: string,
+  ): Promise<boolean> {
+    const record = await this.store.getGitHubDelivery(deliveryId);
+    if (record === null) return false;
+    const claimed = await this.store.claimDelivery(
+      deliveryId,
+      claimedBy,
+      new Date(Date.now() + 60_000).toISOString(),
+    );
+    if (claimed === null) return false;
+    let leaseLost = false;
+    const heartbeat = setInterval(() => {
+      void this.store
+        .heartbeatDelivery(
+          deliveryId,
+          claimedBy,
+          claimed.fenceToken ?? 0,
+          new Date(Date.now() + 60_000).toISOString(),
+        )
+        .then((ok) => {
+          if (!ok) leaseLost = true;
+        })
+        .catch(() => {
+          leaseLost = true;
+        });
+    }, 10_000);
+    heartbeat.unref?.();
+    try {
+      const outcome: ProcessOutcome = await processDelivery(
+        toView(claimed),
+        this.effectiveConfig,
+        this.portsFor(claimed),
+      );
+      if (
+        outcome.kind === "failed" &&
+        RETRYABLE_CODES.has(outcome.errorCode) &&
+        claimed.attempts < MAX_ATTEMPTS
+      ) {
+        const delay =
+          RETRY_DELAYS_MS[
+            Math.min(claimed.attempts - 1, RETRY_DELAYS_MS.length - 1)
+          ] ?? 0;
+        await this.store.updateGitHubDelivery(deliveryId, {
+          state: "queued",
+          outcome: null,
+          nextRetryAt: new Date(Date.now() + delay).toISOString(),
+        });
+      }
+      this.audit({
+        event: "github.delivery.processed",
+        deliveryId,
+        outcome: outcome.kind,
+      });
+      if (leaseLost) {
+        this.audit({
+          event: "github.delivery.lease_lost",
+          deliveryId,
+          claimedBy,
+        });
+      }
+      if (
+        outcome.kind === "analyzed" ||
+        outcome.kind === "unsupported" ||
+        outcome.kind === "failed"
+      ) {
+        const fresh = await this.store.getGitHubDelivery(
+          deliveryId,
+          claimed.workspaceId,
+        );
+        if (fresh !== null) {
+          await this.publishById(fresh, claimedBy);
+        }
+      }
+      return true;
+    } catch (error) {
+      this.audit({
+        event: "github.dispatcher_error",
+        deliveryId,
+        errorName: error instanceof Error ? error.name : "unknown",
+      });
+      const current = await this.store
+        .getGitHubDelivery(deliveryId, claimed.workspaceId)
+        .catch(() => null);
+      if (
+        current?.state === "processing" &&
+        current.fenceToken === claimed.fenceToken
+      ) {
+        await this.store
+          .updateGitHubDelivery(deliveryId, {
+            state: "failed",
+            lastErrorCode: "dispatcher-error",
+          })
+          .catch(() => undefined);
+      }
+      return true;
+    } finally {
+      clearInterval(heartbeat);
+    }
+  }
+
+  /**
+   * Publication with cross-process exclusivity (ADR-035 A2): the
+   * PostgreSQL PublicationClaim fence serializes list-then-create
+   * per PR across workers; losing the claim defers to the scanner.
+   * File mode falls back to the in-process mutex.
+   */
+  async publishById(
+    record: GitHubDeliveryRecord,
+    claimedBy: string,
+  ): Promise<boolean> {
+    const pgStore = this.store as PostgresServerStore;
+    if (typeof pgStore.claimPublication !== "function") {
+      await this.upsertMutex.run(
+        `${record.repositoryId}:${record.pullNumber}`,
+        () => this.publishLocked(record),
+      );
+      return true;
+    }
+    const fence = await pgStore.claimPublication({
+      workspaceId: record.workspaceId,
+      repositoryId: record.repositoryId,
+      pullNumber: record.pullNumber,
+      claimedBy,
+      leaseExpiresAt: new Date(Date.now() + 120_000).toISOString(),
+    });
+    if (fence === null) return false;
+    try {
+      await this.publishLocked(record);
+      return true;
+    } finally {
+      await pgStore
+        .releasePublication({
+          workspaceId: record.workspaceId,
+          repositoryId: record.repositoryId,
+          pullNumber: record.pullNumber,
+          claimedBy,
+          fenceToken: fence,
+        })
+        .catch(() => undefined);
+    }
+  }
+
+  /**
+   * Worker scanner (ADR-035 A2/A16): DB-truth backstop run on a
+   * repeatable 60s job — finalizes/requeues due waiting-for-mirror
+   * deliveries, enqueues due queued retries, and enqueues due
+   * publications. Duplicate enqueues are harmless (claim CAS).
+   */
+  async scanOnce(handlers: {
+    enqueueDelivery: (deliveryId: string) => Promise<void>;
+    enqueuePublish: (deliveryId: string) => Promise<void>;
+  }): Promise<void> {
+    const waiting = await this.store.listGitHubDeliveries(
+      ["waiting-for-mirror"],
+      20,
+    );
+    for (const record of waiting) {
+      const updatedMs = Date.parse(record.updatedAt);
+      const elapsed = Number.isFinite(updatedMs)
+        ? Date.now() - updatedMs
+        : Number.POSITIVE_INFINITY;
+      const stage = Math.min(Math.max(record.attempts, 1), MAX_ATTEMPTS);
+      const required = WAITING_DELAYS_MS[stage - 1] ?? 0;
+      if (elapsed < required) continue;
+      if (record.attempts >= MAX_ATTEMPTS) {
+        await this.store.updateGitHubDelivery(record.deliveryId, {
+          state: "completed",
+          outcome: {
+            kind: "unsupported",
+            reason: "mirror-missing-commit",
+            conclusion: "neutral",
+          },
+        });
+        this.audit({
+          event: "github.delivery.unsupported",
+          deliveryId: record.deliveryId,
+          reason: "mirror-missing-commit",
+        });
+        continue;
+      }
+      await this.store.updateGitHubDelivery(record.deliveryId, {
+        state: "queued",
+        nextRetryAt: null,
+      });
+      await handlers.enqueueDelivery(record.deliveryId);
+    }
+    const queued = await this.store.listGitHubDeliveries(["queued"], 50);
+    for (const record of queued) {
+      if (
+        record.lastErrorCode !== null &&
+        RETRYABLE_CODES.has(record.lastErrorCode) &&
+        record.attempts > 0
+      ) {
+        if (
+          record.nextRetryAt !== undefined &&
+          record.nextRetryAt !== null
+        ) {
+          if (Date.parse(record.nextRetryAt) > Date.now()) continue;
+        } else {
+          const updatedMs = Date.parse(record.updatedAt);
+          const delay =
+            RETRY_DELAYS_MS[
+              Math.min(record.attempts - 1, RETRY_DELAYS_MS.length - 1)
+            ] ?? 0;
+          if (
+            Number.isFinite(updatedMs) &&
+            Date.now() - updatedMs < delay
+          ) {
+            continue;
+          }
+        }
+      }
+      await handlers.enqueueDelivery(record.deliveryId);
+    }
+    const unpublished =
+      await this.store.listUnpublishedGitHubDeliveries(20);
+    for (const record of unpublished) {
+      if (!this.publishDue(record)) continue;
+      await handlers.enqueuePublish(record.deliveryId);
     }
   }
 
