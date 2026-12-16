@@ -346,6 +346,62 @@ describe("analysis lifecycle (real Git)", () => {
     expect(retried.statusCode).toBe(201);
     expect(retried.json().id).not.toBe(seeded.record.id);
     expect(retried.json().status).toBe("queued");
+
+    // M3: working-tree dead-letter runs cannot be retried.
+    const worktreeRun = await store.createRunIdempotent({
+      workspaceId,
+      apiRepositoryId: repo,
+      gitRepositoryId: "a".repeat(64),
+      base: baseSha,
+      head: null,
+      worktree: true,
+      comparison: "direct",
+      includeUntracked: false,
+      requestHash: "b".repeat(64),
+      idempotencyKeyHash: "f".repeat(64),
+    });
+    await store.transitionRun(workspaceId, worktreeRun.record.id, "failed", {
+      completedAt: new Date().toISOString(),
+      errorCode: "dead-letter",
+      deadLetterAt: new Date().toISOString(),
+    });
+    const worktreeRetry = await app.inject({
+      method: "POST",
+      url: `/v1/analyses/${worktreeRun.record.id}/retry`,
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    expect(worktreeRetry.statusCode).toBe(409);
+
+    // M4: missing repository is rejected BEFORE creating a run.
+    const orphanRun = await store.createRunIdempotent({
+      workspaceId,
+      apiRepositoryId: "11111111-1111-4111-8111-111111111111",
+      gitRepositoryId: "a".repeat(64),
+      base: baseSha,
+      head: headSha,
+      worktree: false,
+      comparison: "direct",
+      includeUntracked: false,
+      requestHash: "b".repeat(64),
+      idempotencyKeyHash: "1".repeat(64),
+    });
+    await store.transitionRun(workspaceId, orphanRun.record.id, "failed", {
+      completedAt: new Date().toISOString(),
+      errorCode: "dead-letter",
+      deadLetterAt: new Date().toISOString(),
+    });
+    const beforeOrphan = (
+      await store.listRunIndex(workspaceId)
+    ).length;
+    const orphanRetry = await app.inject({
+      method: "POST",
+      url: `/v1/analyses/${orphanRun.record.id}/retry`,
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    expect(orphanRetry.statusCode).toBe(409);
+    expect((await store.listRunIndex(workspaceId)).length).toBe(
+      beforeOrphan,
+    );
     await app.close();
   });
 

@@ -133,6 +133,7 @@ function toRunSummary(record: RunRecord): RunSummaryResponse {
     errorCode: record.errorCode,
     partial: record.partial,
     summary: record.summary,
+    cancelRequestedAt: record.cancelRequestedAt ?? null,
   });
 }
 
@@ -970,35 +971,50 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
             );
             return;
           }
-          if (
-            record.cancelRequestedAt !== undefined &&
-            record.cancelRequestedAt !== null
-          ) {
-            return reply.send(toRunSummary(record));
-          }
           const flagged = await store.requestCancellation(
             principal.workspaceId,
             record.id,
           );
-          if (!flagged) {
+          // M5 review: re-read after flagging so a concurrent second
+          // request (flagged=false because already flagged) returns
+          // 200 idempotently while running, and a concurrent
+          // completion returns 409 with a fresh terminal snapshot.
+          const fresh = await store
+            .getRun(principal.workspaceId, record.id)
+            .catch(() => null);
+          if (
+            fresh !== null &&
+            fresh.status === "running" &&
+            fresh.cancelRequestedAt !== undefined &&
+            fresh.cancelRequestedAt !== null
+          ) {
+            if (flagged) {
+              audit({
+                event: "analysis.cancel_requested",
+                tokenId: principal.tokenId,
+                runId: record.id,
+              });
+            }
+            return reply.send(toRunSummary(fresh));
+          }
+          if (fresh !== null && fresh.status === "running") {
             sendProblem(
               reply,
               409,
               "conflict",
               "Conflict",
-              "Run is already in a terminal state.",
+              "Cancellation could not be recorded.",
             );
             return;
           }
-          audit({
-            event: "analysis.cancel_requested",
-            tokenId: principal.tokenId,
-            runId: record.id,
-          });
-          const fresh = await store
-            .getRun(principal.workspaceId, record.id)
-            .catch(() => null);
-          return reply.send(toRunSummary(fresh ?? record));
+          sendProblem(
+            reply,
+            409,
+            "conflict",
+            "Conflict",
+            "Run is already in a terminal state.",
+          );
+          return;
         }
         const cancelled = await store.transitionRun(
           principal.workspaceId,
@@ -1057,7 +1073,37 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
         );
         return;
       }
-      const retry = await analysisService.retryDeadLetter(record);
+      if (record.worktree) {
+        // M3 review: a working-tree retry would analyze whatever the
+        // tree contains at retry time, not the original inputs.
+        sendProblem(
+          reply,
+          409,
+          "conflict",
+          "Conflict",
+          "Working-tree analyses cannot be retried.",
+        );
+        return;
+      }
+      let retry;
+      try {
+        retry = await analysisService.retryDeadLetter(record);
+      } catch (error) {
+        if (
+          isChangeImpactError(error) &&
+          error.code === "E_REPO_NOT_FOUND"
+        ) {
+          sendProblem(
+            reply,
+            409,
+            "conflict",
+            "Conflict",
+            "The repository is no longer registered.",
+          );
+          return;
+        }
+        throw error;
+      }
       audit({
         event: "analysis.retry_manual",
         tokenId: principal.tokenId,
@@ -1215,6 +1261,7 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
           principal.workspaceId,
           record.id,
           { type: "error", code: "events-expired" },
+          "system",
         );
         write(frame(expired));
         cleanup();

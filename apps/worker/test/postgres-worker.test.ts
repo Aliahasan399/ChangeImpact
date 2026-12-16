@@ -118,11 +118,25 @@ describeAll("PostgreSQL API + relay + worker execution", () => {
       store,
       createRedisConnection(REDIS_URL as string),
     );
+    // Deterministic cancel barrier (M6 review): the next run that
+    // reaches its first stage blocks there until the test releases it.
+    let barrierActive = false;
+    let barrierGate:
+      | { reached: () => void; wait: Promise<void> }
+      | null = null;
     const workerService = new AnalysisService(
       store,
       2,
       () => undefined,
-      { queueMode: true },
+      {
+        queueMode: true,
+        stageBarrier: async () => {
+          if (!barrierActive) return;
+          barrierActive = false;
+          barrierGate?.reached();
+          await barrierGate?.wait;
+        },
+      },
     );
     worker = new Worker(
       ANALYSIS_QUEUE,
@@ -218,20 +232,22 @@ describeAll("PostgreSQL API + relay + worker execution", () => {
       expect(sseText).toContain('"stage"');
       expect(sseText).toContain('"done"');
 
-      // Running cancellation: bulk-change run flagged mid-flight is
-      // observed by the worker at the next stage boundary.
-      const bulkBase = git(repoDir, ["rev-parse", "HEAD"]);
-      for (let i = 0; i < 200; i += 1) {
-        await fs.writeFile(
-          path.join(repoDir, `bulk-${i}.txt`),
-          `v2 ${i}\n`,
-          "utf8",
-        );
-      }
-      git(repoDir, ["add", "."]);
-      git(repoDir, ["commit", "-q", "-m", "bulk"]);
-      const bulkHead = git(repoDir, ["rev-parse", "HEAD"]);
-      const bulkSubmit = await app.inject({
+      // Running cancellation: the barrier holds the worker at the
+      // first stage of the next run while the API flags it; the
+      // worker observes the flag at that same boundary and cancels.
+      let markReached!: () => void;
+      let releaseStage!: () => void;
+      const reached = new Promise<void>((resolve) => {
+        markReached = resolve;
+      });
+      barrierGate = {
+        reached: markReached,
+        wait: new Promise<void>((resolve) => {
+          releaseStage = resolve;
+        }),
+      };
+      barrierActive = true;
+      const cancelSubmit = await app.inject({
         method: "POST",
         url: "/v1/analyses",
         headers: {
@@ -240,46 +256,71 @@ describeAll("PostgreSQL API + relay + worker execution", () => {
         },
         payload: {
           repositoryId: registered.record.id,
-          base: bulkBase,
-          head: bulkHead,
+          base,
+          head,
           comparison: "merge-base",
         },
       });
-      expect(bulkSubmit.statusCode).toBe(202);
-      const bulkRunId = bulkSubmit.json().id as string;
+      expect(cancelSubmit.statusCode).toBe(202);
+      const cancelRunId = cancelSubmit.json().id as string;
+      await Promise.race([
+        reached,
+        new Promise<never>((_, reject) =>
+          setTimeout(
+            () => reject(new Error("worker never reached stage barrier")),
+            60_000,
+          ),
+        ),
+      ]);
+      const runningRes = await app.inject({
+        method: "GET",
+        url: `/v1/analyses/${cancelRunId}`,
+        headers: { authorization: `Bearer ${token.rawToken}` },
+      });
+      expect(runningRes.json().status).toBe("running");
+      const cancelResponse = await app.inject({
+        method: "POST",
+        url: `/v1/analyses/${cancelRunId}/cancel`,
+        headers: { authorization: `Bearer ${token.rawToken}` },
+      });
+      expect(cancelResponse.statusCode).toBe(200);
+      expect(cancelResponse.json().status).toBe("running");
+      expect(cancelResponse.json().cancelRequestedAt).not.toBeNull();
+      // M5: a second cancel while still flagged returns 200 idempotently.
+      const secondCancel = await app.inject({
+        method: "POST",
+        url: `/v1/analyses/${cancelRunId}/cancel`,
+        headers: { authorization: `Bearer ${token.rawToken}` },
+      });
+      expect(secondCancel.statusCode).toBe(200);
+      expect(secondCancel.json().cancelRequestedAt).not.toBeNull();
+      releaseStage();
       const pollStatus = async (): Promise<string> => {
         const res = await app.inject({
           method: "GET",
-          url: `/v1/analyses/${bulkRunId}`,
+          url: `/v1/analyses/${cancelRunId}`,
           headers: { authorization: `Bearer ${token.rawToken}` },
         });
         return res.json().status as string;
       };
-      const runningDeadline = Date.now() + 30_000;
-      let bulkStatus = await pollStatus();
-      while (bulkStatus !== "running" && Date.now() < runningDeadline) {
-        await new Promise((resolve) => setTimeout(resolve, 200));
-        bulkStatus = await pollStatus();
-      }
-      expect(bulkStatus).toBe("running");
-      const cancelResponse = await app.inject({
-        method: "POST",
-        url: `/v1/analyses/${bulkRunId}/cancel`,
-        headers: { authorization: `Bearer ${token.rawToken}` },
-      });
-      expect(cancelResponse.statusCode).toBe(200);
-      const cancelDeadline = Date.now() + 90_000;
-      bulkStatus = await pollStatus();
+      const cancelDeadline = Date.now() + 60_000;
+      let cancelStatus = await pollStatus();
       while (
-        bulkStatus !== "cancelled" &&
-        bulkStatus !== "completed" &&
-        bulkStatus !== "failed" &&
+        cancelStatus !== "cancelled" &&
+        cancelStatus !== "completed" &&
+        cancelStatus !== "failed" &&
         Date.now() < cancelDeadline
       ) {
         await new Promise((resolve) => setTimeout(resolve, 250));
-        bulkStatus = await pollStatus();
+        cancelStatus = await pollStatus();
       }
-      expect(bulkStatus).toBe("cancelled");
+      expect(cancelStatus).toBe("cancelled");
+      const eventsRes = await store.listRunEvents(
+        meta.workspaceId,
+        cancelRunId,
+        0,
+      );
+      expect(eventsRes.some((e) => e.code === "cancelled")).toBe(true);
     } finally {
       await app.close();
     }

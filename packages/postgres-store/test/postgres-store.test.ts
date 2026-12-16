@@ -886,6 +886,142 @@ describePg("PostgresServerStore (disposable PostgreSQL)", () => {
     expect(completed.status).toBe("completed");
   });
 
+  it("stale fences are rejected after a lease steal (H1/H2 review)", async () => {
+    const run = await createRun("fence-steal");
+    const lease = new Date(Date.now() + 60_000).toISOString();
+    const first = await store.claimRun(workspaceId, run.id, "worker-old", lease);
+    const oldFence = {
+      claimedBy: "worker-old",
+      fenceToken: first?.fenceToken ?? 0,
+    };
+    // Steal the lease: requeue after expiry, then claim by a new worker.
+    const requeued = await store.requeueExpiredRun(
+      workspaceId,
+      run.id,
+      new Date(Date.now() + 120_000).toISOString(),
+    );
+    expect(requeued?.status).toBe("queued");
+    const second = await store.claimRun(
+      workspaceId,
+      run.id,
+      "worker-new",
+      lease,
+    );
+    const newFence = {
+      claimedBy: "worker-new",
+      fenceToken: second?.fenceToken ?? 0,
+    };
+    expect(newFence.fenceToken).toBeGreaterThan(oldFence.fenceToken);
+
+    await expect(
+      store.appendEvent(
+        workspaceId,
+        run.id,
+        { type: "stage", stage: "stale" },
+        oldFence,
+      ),
+    ).rejects.toMatchObject({ code: "STORE_CONFLICT" });
+    await expect(
+      store.saveReports(run.id, "{\"stale\":1}", "{\"stale\":2}", oldFence),
+    ).rejects.toMatchObject({ code: "STORE_CONFLICT" });
+    await expect(
+      store.transitionRun(
+        workspaceId,
+        run.id,
+        "completed",
+        { completedAt: new Date().toISOString(), analysisId: sha("stale") },
+        oldFence,
+      ),
+    ).rejects.toMatchObject({ code: "STORE_CONFLICT" });
+    // The current owner's writes still succeed; reports are untouched
+    // by the rejected stale writes.
+    await store.appendEvent(
+      workspaceId,
+      run.id,
+      { type: "stage", stage: "owner" },
+      newFence,
+    );
+    await store.saveReports(run.id, "{\"owner\":1}", "{\"owner\":2}", newFence);
+    expect(await store.loadReportText(run.id, "impact")).toBe(
+      "{\"owner\":1}",
+    );
+    // Fenced running→cancelled transition.
+    const cancelled = await store.transitionRun(
+      workspaceId,
+      run.id,
+      "cancelled",
+      { completedAt: new Date().toISOString() },
+      newFence,
+    );
+    expect(cancelled.status).toBe("cancelled");
+  });
+
+  it("fenced updateGitHubDelivery rejects stale claim owners (M1 review)", async () => {
+    const deliveryId = randomUUID();
+    const input = {
+      deliveryId,
+      workspaceId,
+      installationId: 42,
+      repositoryId: 9400 + Math.floor(Math.random() * 1_000_000),
+      pullNumber: 21,
+      action: "opened",
+      draft: false,
+      baseSha: "a".repeat(40),
+      headSha: "b".repeat(40),
+      baseRepositoryId: 9400,
+      headRepositoryId: null,
+    };
+    await store.recordGitHubDelivery(input);
+    const lease = new Date(Date.now() + 60_000).toISOString();
+    const first = await store.claimDelivery(deliveryId, "worker-old", lease);
+    const oldFence = {
+      claimedBy: "worker-old",
+      fenceToken: first?.fenceToken ?? 0,
+    };
+    // Steal: expire + requeue, then claim by a new owner.
+    await store.requeueExpiredDelivery(
+      deliveryId,
+      new Date(Date.now() + 120_000).toISOString(),
+    );
+    const second = await store.claimDelivery(deliveryId, "worker-new", lease);
+    const newFence = {
+      claimedBy: "worker-new",
+      fenceToken: second?.fenceToken ?? 0,
+    };
+    await expect(
+      store.updateGitHubDelivery(
+        deliveryId,
+        { state: "failed", lastErrorCode: "stale-write" },
+        oldFence,
+      ),
+    ).rejects.toMatchObject({ code: "STORE_CONFLICT" });
+    const still = await store.getGitHubDelivery(deliveryId);
+    expect(still?.state).toBe("processing");
+    expect(still?.lastErrorCode).not.toBe("stale-write");
+    const updated = await store.updateGitHubDelivery(
+      deliveryId,
+      { state: "completed" },
+      newFence,
+    );
+    expect(updated?.state).toBe("completed");
+  });
+
+  it("requeueExpiredRun cancels a flagged expired run (L2 review)", async () => {
+    const run = await createRun("cancel-expired");
+    const lease = new Date(Date.now() - 1000).toISOString();
+    await store.claimRun(workspaceId, run.id, "worker-gone", lease);
+    expect(await store.requestCancellation(workspaceId, run.id)).toBe(true);
+    const result = await store.requeueExpiredRun(
+      workspaceId,
+      run.id,
+      new Date().toISOString(),
+    );
+    expect(result?.status).toBe("cancelled");
+    expect(result?.completedAt).not.toBeNull();
+    const events = await store.listRunEvents(workspaceId, run.id, 0);
+    expect(events.some((e) => e.code === "cancelled")).toBe(true);
+  });
+
   it("requestCancellation flags queued/running exactly once", async () => {
     const queuedRun = await createRun("cancel-flag-q");
     expect(

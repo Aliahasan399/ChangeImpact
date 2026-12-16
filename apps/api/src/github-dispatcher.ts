@@ -18,6 +18,7 @@ import { GitRepository } from "@changeimpact/git-intel";
 import { isChangeImpactError } from "@changeimpact/core";
 import type {
   GitHubDeliveryRecord,
+  LeaseFence,
   ServerStore,
 } from "@changeimpact/server-store";
 import type { PostgresServerStore } from "@changeimpact/postgres-store";
@@ -263,7 +264,10 @@ export class GitHubDispatcher {
     }
   }
 
-  private async publishLocked(record: GitHubDeliveryRecord): Promise<void> {
+  private async publishLocked(
+    record: GitHubDeliveryRecord,
+    fence?: LeaseFence,
+  ): Promise<void> {
     try {
       const client = new GitHubRestClient({
         tokenProvider: () =>
@@ -341,7 +345,7 @@ export class GitHubDispatcher {
             }
           },
           updateDelivery: async (deliveryId, patch) => {
-            await this.store.updateGitHubDelivery(deliveryId, patch);
+            await this.store.updateGitHubDelivery(deliveryId, patch, fence);
           },
         },
         {
@@ -386,18 +390,26 @@ export class GitHubDispatcher {
         // Terminal give-up: record stays completed with the failure
         // visible in lastErrorCode; publishedAt stops the sweep.
         await this.store
-          .updateGitHubDelivery(record.deliveryId, {
-            publishAttempts: attempts,
-            lastErrorCode: `publish-exhausted:${code}`,
-            publishedAt: new Date().toISOString(),
-          })
+          .updateGitHubDelivery(
+            record.deliveryId,
+            {
+              publishAttempts: attempts,
+              lastErrorCode: `publish-exhausted:${code}`,
+              publishedAt: new Date().toISOString(),
+            },
+            fence,
+          )
           .catch(() => undefined);
       } else {
         await this.store
-          .updateGitHubDelivery(record.deliveryId, {
-            publishAttempts: attempts,
-            lastErrorCode: `publish:${code}`,
-          })
+          .updateGitHubDelivery(
+            record.deliveryId,
+            {
+              publishAttempts: attempts,
+              lastErrorCode: `publish:${code}`,
+            },
+            fence,
+          )
           .catch(() => undefined);
       }
     }
@@ -516,6 +528,10 @@ export class GitHubDispatcher {
       new Date(Date.now() + 60_000).toISOString(),
     );
     if (claimed === null) return false;
+    const fence: LeaseFence = {
+      claimedBy,
+      fenceToken: claimed.fenceToken ?? 0,
+    };
     let leaseLost = false;
     const heartbeat = setInterval(() => {
       void this.store
@@ -537,7 +553,7 @@ export class GitHubDispatcher {
       const outcome: ProcessOutcome = await processDelivery(
         toView(claimed),
         this.effectiveConfig,
-        this.portsFor(claimed),
+        this.portsFor(claimed, fence),
       );
       this.audit({
         event: "github.delivery.processed",
@@ -563,11 +579,15 @@ export class GitHubDispatcher {
           RETRY_DELAYS_MS[
             Math.min(claimed.attempts - 1, RETRY_DELAYS_MS.length - 1)
           ] ?? 0;
-        await this.store.updateGitHubDelivery(deliveryId, {
-          state: "queued",
-          outcome: null,
-          nextRetryAt: new Date(Date.now() + delay).toISOString(),
-        });
+        await this.store.updateGitHubDelivery(
+          deliveryId,
+          {
+            state: "queued",
+            outcome: null,
+            nextRetryAt: new Date(Date.now() + delay).toISOString(),
+          },
+          fence,
+        );
       }
       if (
         outcome.kind === "analyzed" ||
@@ -579,11 +599,23 @@ export class GitHubDispatcher {
           claimed.workspaceId,
         );
         if (fresh !== null) {
-          await this.publishById(fresh, claimedBy);
+          await this.publishById(fresh, claimedBy, fence);
         }
       }
       return true;
     } catch (error) {
+      if (
+        error instanceof Error &&
+        (error as { code?: unknown }).code === "STORE_CONFLICT"
+      ) {
+        // Fenced write lost the lease: the new owner is in charge.
+        this.audit({
+          event: "github.delivery.lease_lost",
+          deliveryId,
+          claimedBy,
+        });
+        return true;
+      }
       this.audit({
         event: "github.dispatcher_error",
         deliveryId,
@@ -597,10 +629,14 @@ export class GitHubDispatcher {
         current.fenceToken === claimed.fenceToken
       ) {
         await this.store
-          .updateGitHubDelivery(deliveryId, {
-            state: "failed",
-            lastErrorCode: "dispatcher-error",
-          })
+          .updateGitHubDelivery(
+            deliveryId,
+            {
+              state: "failed",
+              lastErrorCode: "dispatcher-error",
+            },
+            fence,
+          )
           .catch(() => undefined);
       }
       return true;
@@ -618,12 +654,13 @@ export class GitHubDispatcher {
   async publishById(
     record: GitHubDeliveryRecord,
     claimedBy: string,
+    leaseFence?: LeaseFence,
   ): Promise<boolean> {
     const pgStore = this.store as PostgresServerStore;
     if (typeof pgStore.claimPublication !== "function") {
       await this.upsertMutex.run(
         `${record.repositoryId}:${record.pullNumber}`,
-        () => this.publishLocked(record),
+        () => this.publishLocked(record, leaseFence),
       );
       return true;
     }
@@ -653,7 +690,7 @@ export class GitHubDispatcher {
     }, 30_000);
     renew.unref?.();
     try {
-      await this.publishLocked(record);
+      await this.publishLocked(record, leaseFence);
       return true;
     } finally {
       clearInterval(renew);
@@ -749,7 +786,10 @@ export class GitHubDispatcher {
     }
   }
 
-  private portsFor(record: GitHubDeliveryRecord): GitHubWorkPorts {
+  private portsFor(
+    record: GitHubDeliveryRecord,
+    fence?: LeaseFence,
+  ): GitHubWorkPorts {
     const store = this.store;
     const clientFor = (): GitHubRestClient => {
       const installationId = record.installationId ?? 0;
@@ -930,7 +970,7 @@ export class GitHubDispatcher {
         } satisfies AnalysisRunOutcome;
       },
       updateDelivery: async (deliveryId, patch) => {
-        await store.updateGitHubDelivery(deliveryId, patch);
+        await store.updateGitHubDelivery(deliveryId, patch, fence);
       },
     };
   }

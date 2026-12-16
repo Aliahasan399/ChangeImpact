@@ -76,7 +76,14 @@ export class AnalysisService {
     private readonly store: ServerStore,
     private readonly maxConcurrent: number,
     private readonly audit: (event: Record<string, unknown>) => void,
-    private readonly options: { queueMode?: boolean } = {},
+    private readonly options: {
+      queueMode?: boolean;
+      /** Test seam: awaited before each stage's lease/cancel check. */
+      stageBarrier?: (
+        stage: AnalysisStage,
+        runId: string,
+      ) => Promise<void>;
+    } = {},
   ) {}
 
   /**
@@ -255,6 +262,25 @@ export class AnalysisService {
   async retryDeadLetter(
     record: RunRecord,
   ): Promise<{ record: RunRecord; created: boolean }> {
+    if (record.worktree) {
+      throw new ChangeImpactError(
+        "E_USAGE",
+        "Working-tree analyses cannot be retried.",
+      );
+    }
+    // M4 review: resolve the repository BEFORE creating the run, so a
+    // missing repository never strands a fresh queued run (file mode
+    // has no FK backstop).
+    const repo = await this.store.getRepository(
+      record.workspaceId,
+      record.apiRepositoryId,
+    );
+    if (repo === null) {
+      throw new ChangeImpactError(
+        "E_REPO_NOT_FOUND",
+        "The repository is no longer registered.",
+      );
+    }
     const retryKey = createHash("sha256")
       .update(
         `manual-retry:${record.id}:${record.attempts ?? 0}:${randomUUID()}`,
@@ -276,17 +302,11 @@ export class AnalysisService {
         record.effectiveScanConfig ?? resolveScanConfig({}),
     });
     if (created.created) {
-      const repo = await this.store.getRepository(
-        record.workspaceId,
-        record.apiRepositoryId,
+      this.enqueue(
+        created.record,
+        repo.canonicalPath,
+        created.record.effectiveScanConfig ?? undefined,
       );
-      if (repo !== null) {
-        this.enqueue(
-          created.record,
-          repo.canonicalPath,
-          created.record.effectiveScanConfig ?? undefined,
-        );
-      }
     }
     return created;
   }
@@ -459,6 +479,32 @@ export class AnalysisService {
       fenceToken: claimed.fenceToken ?? 0,
     };
     try {
+      if (
+        claimed.cancelRequestedAt !== undefined &&
+        claimed.cancelRequestedAt !== null
+      ) {
+        // L2 review: honour a pending cancel flag before starting the
+        // engine at all.
+        try {
+          await this.emit(
+            workspaceId,
+            runId,
+            { type: "error", code: "cancelled" },
+            fence,
+          );
+          await this.store.transitionRun(
+            workspaceId,
+            runId,
+            "cancelled",
+            { completedAt: new Date().toISOString() },
+            fence,
+          );
+        } catch {
+          // Lease lost concurrently: audit only.
+        }
+        this.audit({ event: "analysis.cancelled", runId });
+        return true;
+      }
       const repo = await this.store.getRepository(
         workspaceId,
         claimed.apiRepositoryId,
@@ -496,7 +542,15 @@ export class AnalysisService {
       );
       return true;
     } catch (error) {
-      if (error === LEASE_LOST || leaseLost) {
+      // L1 review: a fenced write that conflicts means the lease was
+      // stolen between heartbeats — treat exactly like LEASE_LOST
+      // instead of auditing a misleading failure.
+      if (
+        error === LEASE_LOST ||
+        leaseLost ||
+        (error instanceof ServerStoreError &&
+          error.code === "STORE_CONFLICT")
+      ) {
         this.audit({ event: "analysis.lease_lost", runId, claimedBy });
         return true;
       }
@@ -537,6 +591,7 @@ export class AnalysisService {
     fence?: LeaseFence,
   ): Promise<void> {
     const onStage = async (stage: AnalysisStage): Promise<void> => {
+      await this.options.stageBarrier?.(stage, fresh.id);
       await onStageExtra?.();
       await this.emit(
         fresh.workspaceId,

@@ -955,6 +955,7 @@ export interface ServerStore {
   updateGitHubDelivery(
     deliveryId: string,
     patch: GitHubDeliveryPatch,
+    fence?: LeaseFence,
   ): Promise<GitHubDeliveryRecord | null>;
   claimDelivery(
     deliveryId: string,
@@ -1854,16 +1855,22 @@ export class FileServerStore implements ServerStore, TokenAdminStore {
   ): Promise<void> {
     if (!this.initialized) await this.init();
     if (fence !== undefined) {
-      const record = await this.loadRunRecord(runId);
-      if (
-        record.claimedBy !== fence.claimedBy ||
-        (record.fenceToken ?? 0) !== fence.fenceToken
-      ) {
-        throw new ServerStoreError(
-          "STORE_CONFLICT",
-          "Run lease fence no longer matches.",
-        );
-      }
+      // H2 review: fence check + artifact write under the store lock,
+      // so a concurrent claim/fence bump cannot interleave.
+      await withStoreLock(this.dir, async () => {
+        const record = await this.loadRunRecord(runId);
+        if (
+          record.claimedBy !== fence.claimedBy ||
+          (record.fenceToken ?? 0) !== fence.fenceToken
+        ) {
+          throw new ServerStoreError(
+            "STORE_CONFLICT",
+            "Run lease fence no longer matches.",
+          );
+        }
+        await this.artifacts.saveReports(runId, impactJson, changeJson);
+      });
+      return;
     }
     await this.artifacts.saveReports(runId, impactJson, changeJson);
   }
@@ -2170,6 +2177,7 @@ export class FileServerStore implements ServerStore, TokenAdminStore {
       draft?: boolean | undefined;
       nextRetryAt?: string | null | undefined;
     },
+    fence?: LeaseFence,
   ): Promise<GitHubDeliveryRecord | null> {
     if (!this.initialized) await this.init();
     return withStoreLock(this.dir, async () => {
@@ -2177,6 +2185,16 @@ export class FileServerStore implements ServerStore, TokenAdminStore {
       const index = records.findIndex((r) => r.deliveryId === deliveryId);
       if (index < 0) return null;
       const current = records[index] as GitHubDeliveryRecord;
+      if (
+        fence !== undefined &&
+        (current.claimedBy !== fence.claimedBy ||
+          (current.fenceToken ?? 0) !== fence.fenceToken)
+      ) {
+        throw new ServerStoreError(
+          "STORE_CONFLICT",
+          "GitHub delivery lease fence no longer matches.",
+        );
+      }
       if (
         patch.state !== undefined &&
         patch.state !== current.state &&
