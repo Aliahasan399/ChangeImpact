@@ -191,8 +191,8 @@ backoff, waiting window ~22.5 h).
 | P7-1 CLI polish | `feat/phase7-p7-1-cli-polish` | `3d248db` | #44 | APPROVE | `71a3838` | 5/5 |
 | P7-2 GitHub App | `feat/phase7-p7-2-github-app` | `35b4f4a` | #45 | APPROVE | `90a044c` | 5/5 |
 | P7-3 PR analysis | `feat/phase7-p7-3-pr-analysis` | `34f216a` | #46 | APPROVE | `7a4a155` | 5/5 |
-| P7-4 publication | `feat/phase7-p7-4-pr-publication` | `46337ed` | #47 | APPROVE | `1df03aa` | pending at writing |
-| P7-5 fixture/closure | `feat/phase7-p7-5-fixture-closure` | (this PR) | #48 | pending | pending | pending |
+| P7-4 publication | `feat/phase7-p7-4-pr-publication` | `46337ed` | #47 | APPROVE | `1df03aa` | 5/5 |
+| P7-5 fixture/closure | `feat/phase7-p7-5-fixture-closure` | `ddc8c2c` | #48 | APPROVE (whole-phase, parts A+B) | `66b62fd` | 5/5 |
 
 Exact-SHA CI per PR: 10/10 (4-leg matrix ×2 + e2e ×2) at final heads.
 
@@ -221,14 +221,19 @@ Exact-SHA CI per PR: 10/10 (4-leg matrix ×2 + e2e ×2) at final heads.
 
 ## O. Final repository state
 
-Filled at phase completion (follow-up docs commit after P7-5 merge):
-local `main`, `origin/main`, sync state, clean-tree confirmation,
-post-merge CI for `1df03aa` and the P7-5 merge.
+- Local `main` fast-forwarded to `66b62fd` (P7-5 merge), then to this
+  fill-in commit's merge; `origin/main` verified by ancestry checks at
+  every milestone (P7-4 post-merge `1df03aa`: 5/5 green; P7-5 merge
+  `66b62fd`: 5/5 green).
+- Working tree clean at completion; milestone branches remain on the
+  remote as historical records (never reused as bases).
 
 ## P. Final assessment
 
-**IMPLEMENTED — AWAITING CI OR MERGE** for P7-5 at the time this
-report landed; the immediate follow-up docs commit after the P7-5
-merge (§O fill-in) flips this assessment with the recorded evidence.
-All implementation, security, testing, and review gates for
-P7-0…P7-4 are closed (§M).
+**APPROVED AND MERGED — PHASE 7 COMPLETE**
+
+All required implementation, security, testing, review, CI, merge and
+post-merge gates passed for P7-0…P7-5 (§M). The whole-phase security
+review (split into two fresh-context passes after harness statement
+failures) returned APPROVE on both halves with only LOW residuals,
+all fixed or documented in §N.
