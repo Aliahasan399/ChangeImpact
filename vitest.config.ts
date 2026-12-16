@@ -20,6 +20,9 @@ export default defineConfig({
       "@changeimpact/server-store": source(
         "./packages/server-store/src/index.ts",
       ),
+      "@changeimpact/postgres-store": source(
+        "./packages/postgres-store/src/index.ts",
+      ),
       "@": source("./apps/web/src"),
     },
   },
@@ -40,7 +43,7 @@ export default defineConfig({
       provider: "v8",
       reporter: ["text", "json-summary"],
       include: ["packages/*/src/**/*.ts", "apps/*/src/**/*.ts"],
-      exclude: ["**/index.ts", "**/*.d.ts"],
+      exclude: ["**/index.ts", "**/*.d.ts", "**/generated/**"],
     },
   },
 });
