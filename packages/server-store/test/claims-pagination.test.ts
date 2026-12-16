@@ -186,6 +186,46 @@ describe("run claims (ADR-035 A2/A6/A16)", () => {
   });
 });
 
+describe("cancellation flag + fence checks (ADR-035 A6)", () => {
+  it("requestCancellation flags once; stale fences are rejected", async () => {
+    const run = await createRun("file-fence");
+    expect(await store.requestCancellation(workspaceId, run.id)).toBe(true);
+    expect(
+      (await store.getRun(workspaceId, run.id))?.cancelRequestedAt,
+    ).not.toBeNull();
+    expect(await store.requestCancellation(workspaceId, run.id)).toBe(false);
+
+    const claimed = await store.claimRun(
+      workspaceId,
+      run.id,
+      "w1",
+      new Date(Date.now() + 60_000).toISOString(),
+    );
+    const fence = {
+      claimedBy: "w1",
+      fenceToken: claimed?.fenceToken ?? 0,
+    };
+    await expect(
+      store.appendEvent(workspaceId, run.id, { type: "stage", stage: "s" }, {
+        claimedBy: "w1",
+        fenceToken: 99,
+      }),
+    ).rejects.toMatchObject({ code: "STORE_CONFLICT" });
+    await store.appendEvent(
+      workspaceId,
+      run.id,
+      { type: "stage", stage: "s" },
+      fence,
+    );
+    await store.appendEvent(
+      workspaceId,
+      run.id,
+      { type: "error", code: "events-expired" },
+      "system",
+    );
+  });
+});
+
 describe("delivery claims (ADR-035 A2/A16)", () => {
   it("claims processing with fence, gates heartbeat, and requeues on expiry", async () => {
     const deliveryId = randomUUID();

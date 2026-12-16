@@ -157,6 +157,8 @@ export const RunSummaryResponseSchema = z.strictObject({
   errorCode: z.string().min(1).nullable(),
   partial: z.boolean().nullable(),
   summary: RunSummaryCountsSchema.nullable(),
+  /** Set when cancellation was requested for a running analysis. */
+  cancelRequestedAt: z.string().min(1).nullable().optional(),
 });
 export type RunSummaryResponse = z.infer<typeof RunSummaryResponseSchema>;
 

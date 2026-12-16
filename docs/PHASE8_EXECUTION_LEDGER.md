@@ -9,17 +9,17 @@ never assume a command succeeded or failed.
 | --- | --- |
 | Phase | 8 — Production hardening, PostgreSQL, workers, supply chain, v1 |
 | Starting commit | `e43793e` (verified = origin/main at P8-0 start) |
-| Current milestone | P8-3 BullMQ worker + outbox relay |
-| Current branch | `feat/phase8-p8-3-bullmq-worker` |
-| Base commit | `a1349dc` (P8-2 merge; exact-head CI 12/12, post-merge CI 6/6) |
-| Last verified task | P8-3 implemented: same-tx outbox writes (runs/deliveries/requeues), OutboxRelay in API+worker, AnalysisService createRun/executeClaimedRun split (queueMode enqueue no-op, lease heartbeat, snapshot re-derivation), SSE 250ms polling in PG mode, apps/worker (analysis/github queues, 60s scanner+expired-lease sweep, PublicationClaim fencing, /healthz+/readyz), CI Redis service. Worker binary smoke: healthz/readyz 200 |
+| Current milestone | P8-4 reliability (fences, cancel, retry) |
+| Current branch | `feat/phase8-p8-4-reliability` |
+| Base commit | `0f75b0e` (P8-3 merge; exact-head CI 12/12, post-merge CI 6/6) |
+| Last verified task | P8-4 implemented + review fix pass (`7cce357`): LeaseFence CAS on transitionRun/appendEvent (seq-allocation CAS)/saveReports (row-locked tx + file lock)/updateGitHubDelivery; running→cancelled transition + requestCancellation + worker stage-boundary/cancel-before-start/reconciler cancel handling; manual dead-letter retry (worktree + missing-repo guards); STORE_CONFLICT→lease_lost; cancelRequestedAt in run summary |
 | Uncommitted changes | ledger (this commit) |
-| Tests last run | PG adapter+relay+worker+app suites green (18+2+1); file-mode API suites green modulo one known load hook-timeout flake (isolated rerun 3/3); forced tsc + lint + frozen install at gates |
-| Last passing commit | `a1349dc` (P8-2 merge) |
-| Reviewer status | P8-3 pending |
-| PR status | P8-3 pending |
-| CI status | pending |
-| Next exact action | Independent review → fix CRITICAL/HIGH → PR → exact-SHA CI (12 checks incl. postgres+Redis job) → merge → P8-4 |
+| Tests last run | forced tsc + lint clean; serial PG suites 33/33 (incl. TOCTOU stale-fence/steal, fenced delivery update, reconciler cancel, stage-barrier worker cancel); lifecycle 6/6 (retry incl. worktree/missing-repo) |
+| Last passing commit | `0f75b0e` (P8-3 merge) |
+| Reviewer status | P8-4 review CHANGES REQUIRED → fix pass `7cce357` → confirmation pending |
+| PR status | #54 open |
+| CI status | pending for `7cce357` |
+| Next exact action | Confirmation approval + exact-head CI → merge PR #54 → post-merge CI → P8-5 (observability/retention) |
 | Known blockers | No npm ownership/trusted-publisher config (publication step may remain operator prerequisite); local Node 26 vs CI Node 24 (CI authoritative) |
 
 ## Milestone log
@@ -79,4 +79,19 @@ never assume a command succeeded or failed.
   (createRun extracted; waitForTerminal not split out). Fence
   enforcement on appendEvent/saveReports + running-cancel land in
   P8-4 per A6 sequencing.
+- P8-3 closed: PR #53 merged `0f75b0e`; exact-head CI 12/12 +
+  post-merge 6/6. Review: CHANGES REQUIRED (H1 same-process
+  PublicationClaim owner, H2 scanner gated on GitHub config, M1–M5)
+  → fix pass + confirmation APPROVE. Notable fixes: per-invocation
+  publish owner + lease renewal, unconditional scanner with
+  stale-queued-run backstop, gap-safe count-threshold event
+  retention (OFFSET-499 delete; periodic byte trim), queued-only
+  delivery claims.
+- P8-4 reliability (branch `feat/phase8-p8-4-reliability`, base
+  `0f75b0e`, commits `0526179`, `4055492` tests/hardening,
+  `7cce357` review fixes): LeaseFence CAS everywhere the worker
+  writes; cancelRequestedAt flow end-to-end; retry endpoint for
+  dead-lettered runs; appendEvent tx timeout + P2028/P2034 retry.
+  Review: CHANGES REQUIRED (H1 appendEvent TOCTOU, H2 saveReports
+  fence race, M1–M6) → fix pass `7cce357` → confirmation.
 - (entries appended per milestone with PR/merge/CI evidence)

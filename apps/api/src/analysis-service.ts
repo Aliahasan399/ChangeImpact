@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   ChangeImpactError,
   isChangeImpactError,
@@ -17,6 +17,7 @@ import {
 } from "@changeimpact/report";
 import {
   ServerStoreError,
+  type LeaseFence,
   type RunRecord,
   type ServerStore,
   type SseEventRecord,
@@ -60,6 +61,7 @@ export interface SubmitAnalysisInput {
 
 const LEASE_MS = 60_000;
 const LEASE_LOST = Symbol("lease-lost");
+const CANCELLED = Symbol("cancelled");
 
 export class AnalysisService {
   private active = 0;
@@ -74,7 +76,14 @@ export class AnalysisService {
     private readonly store: ServerStore,
     private readonly maxConcurrent: number,
     private readonly audit: (event: Record<string, unknown>) => void,
-    private readonly options: { queueMode?: boolean } = {},
+    private readonly options: {
+      queueMode?: boolean;
+      /** Test seam: awaited before each stage's lease/cancel check. */
+      stageBarrier?: (
+        stage: AnalysisStage,
+        runId: string,
+      ) => Promise<void>;
+    } = {},
   ) {}
 
   /**
@@ -244,6 +253,64 @@ export class AnalysisService {
     }
   }
 
+  /**
+   * Manual dead-letter retry (ADR-035 R-E): derives a fresh run from
+   * a terminally failed dead-letter record. Each invocation is a
+   * distinct manual action (fresh idempotency derivation), enqueued
+   * in file mode and outbox-driven in PostgreSQL mode.
+   */
+  async retryDeadLetter(
+    record: RunRecord,
+  ): Promise<{ record: RunRecord; created: boolean }> {
+    if (record.worktree) {
+      throw new ChangeImpactError(
+        "E_USAGE",
+        "Working-tree analyses cannot be retried.",
+      );
+    }
+    // M4 review: resolve the repository BEFORE creating the run, so a
+    // missing repository never strands a fresh queued run (file mode
+    // has no FK backstop).
+    const repo = await this.store.getRepository(
+      record.workspaceId,
+      record.apiRepositoryId,
+    );
+    if (repo === null) {
+      throw new ChangeImpactError(
+        "E_REPO_NOT_FOUND",
+        "The repository is no longer registered.",
+      );
+    }
+    const retryKey = createHash("sha256")
+      .update(
+        `manual-retry:${record.id}:${record.attempts ?? 0}:${randomUUID()}`,
+        "utf8",
+      )
+      .digest("hex");
+    const created = await this.store.createRunIdempotent({
+      workspaceId: record.workspaceId,
+      apiRepositoryId: record.apiRepositoryId,
+      gitRepositoryId: record.gitRepositoryId,
+      base: record.base,
+      head: record.head,
+      worktree: record.worktree,
+      comparison: record.comparison,
+      includeUntracked: record.includeUntracked,
+      requestHash: record.requestHash,
+      idempotencyKeyHash: retryKey,
+      effectiveScanConfig:
+        record.effectiveScanConfig ?? resolveScanConfig({}),
+    });
+    if (created.created) {
+      this.enqueue(
+        created.record,
+        repo.canonicalPath,
+        created.record.effectiveScanConfig ?? undefined,
+      );
+    }
+    return created;
+  }
+
   private async notifyCompletion(record: RunRecord): Promise<void> {
     // Fetch fresh first; only a terminal record releases waiters.
     // Capture+delete is one synchronous step after the fetch, and
@@ -300,8 +367,14 @@ export class AnalysisService {
     workspaceId: string,
     runId: string,
     event: AppendEventInput,
+    fence?: LeaseFence,
   ): Promise<SseEventRecord> {
-    const stored = await this.store.appendEvent(workspaceId, runId, event);
+    const stored = await this.store.appendEvent(
+      workspaceId,
+      runId,
+      event,
+      fence,
+    );
     const set = this.subscribers.get(runId);
     if (set !== undefined) {
       for (const subscriber of [...set]) {
@@ -401,7 +474,37 @@ export class AnalysisService {
         });
     }, 10_000);
     heartbeat.unref?.();
+    const fence: LeaseFence = {
+      claimedBy,
+      fenceToken: claimed.fenceToken ?? 0,
+    };
     try {
+      if (
+        claimed.cancelRequestedAt !== undefined &&
+        claimed.cancelRequestedAt !== null
+      ) {
+        // L2 review: honour a pending cancel flag before starting the
+        // engine at all.
+        try {
+          await this.emit(
+            workspaceId,
+            runId,
+            { type: "error", code: "cancelled" },
+            fence,
+          );
+          await this.store.transitionRun(
+            workspaceId,
+            runId,
+            "cancelled",
+            { completedAt: new Date().toISOString() },
+            fence,
+          );
+        } catch {
+          // Lease lost concurrently: audit only.
+        }
+        this.audit({ event: "analysis.cancelled", runId });
+        return true;
+      }
       const repo = await this.store.getRepository(
         workspaceId,
         claimed.apiRepositoryId,
@@ -414,6 +517,7 @@ export class AnalysisService {
             "E_REPO_NOT_FOUND",
             "Run repository is no longer registered.",
           ),
+          fence,
         );
         return true;
       }
@@ -421,17 +525,57 @@ export class AnalysisService {
         claimed,
         repo.canonicalPath,
         claimed.effectiveScanConfig ?? undefined,
-        () => {
+        async () => {
           if (leaseLost) throw LEASE_LOST;
+          const fresh = await this.store
+            .getRun(workspaceId, runId)
+            .catch(() => null);
+          if (
+            fresh !== null &&
+            fresh.cancelRequestedAt !== undefined &&
+            fresh.cancelRequestedAt !== null
+          ) {
+            throw CANCELLED;
+          }
         },
+        fence,
       );
       return true;
     } catch (error) {
-      if (error === LEASE_LOST) {
+      // L1 review: a fenced write that conflicts means the lease was
+      // stolen between heartbeats — treat exactly like LEASE_LOST
+      // instead of auditing a misleading failure.
+      if (
+        error === LEASE_LOST ||
+        leaseLost ||
+        (error instanceof ServerStoreError &&
+          error.code === "STORE_CONFLICT")
+      ) {
         this.audit({ event: "analysis.lease_lost", runId, claimedBy });
         return true;
       }
-      await this.failRun(workspaceId, runId, error);
+      if (error === CANCELLED) {
+        try {
+          await this.emit(
+            workspaceId,
+            runId,
+            { type: "error", code: "cancelled" },
+            fence,
+          );
+          await this.store.transitionRun(
+            workspaceId,
+            runId,
+            "cancelled",
+            { completedAt: new Date().toISOString() },
+            fence,
+          );
+        } catch {
+          // Lease may have been lost concurrently: audit only.
+        }
+        this.audit({ event: "analysis.cancelled", runId });
+        return true;
+      }
+      await this.failRun(workspaceId, runId, error, fence);
       return true;
     } finally {
       clearInterval(heartbeat);
@@ -443,16 +587,23 @@ export class AnalysisService {
     fresh: RunRecord,
     canonicalPath: string,
     scanConfig: ScanConfigInput | undefined,
-    onStageExtra: (() => void) | undefined,
+    onStageExtra: (() => Promise<void>) | undefined,
+    fence?: LeaseFence,
   ): Promise<void> {
     const onStage = async (stage: AnalysisStage): Promise<void> => {
-      onStageExtra?.();
-      await this.emit(fresh.workspaceId, fresh.id, {
-        type: "stage",
-        stage,
-        stageIndex: ANALYSIS_STAGES.indexOf(stage),
-        stageCount: ANALYSIS_STAGES.length,
-      });
+      await this.options.stageBarrier?.(stage, fresh.id);
+      await onStageExtra?.();
+      await this.emit(
+        fresh.workspaceId,
+        fresh.id,
+        {
+          type: "stage",
+          stage,
+          stageIndex: ANALYSIS_STAGES.indexOf(stage),
+          stageCount: ANALYSIS_STAGES.length,
+        },
+        fence,
+      );
     };
     const result = await runChangeAnalysis({
       root: canonicalPath,
@@ -465,31 +616,38 @@ export class AnalysisService {
       ...(scanConfig !== undefined ? { scanConfig } : {}),
       onStage,
     });
-    // Lease check after the final stage, before any writes (M3).
-    onStageExtra?.();
+    // Lease/cancel check after the final stage, before any writes.
+    await onStageExtra?.();
     const reports = buildAnalysisReports(result);
     await this.store.saveReports(
       fresh.id,
       stringifyImpactReport(reports.impactReport),
       stringifyChangeReport(reports.changeReport),
+      fence,
     );
     const scan = reports.impactReport.scan;
     // Terminal event persisted BEFORE the completed transition (review
     // MEDIUM-LOW): a terminal snapshot never lacks its done event.
-    await this.emit(fresh.workspaceId, fresh.id, { type: "done" });
-    await this.store.transitionRun(fresh.workspaceId, fresh.id, "completed", {
-      completedAt: new Date().toISOString(),
-      analysisId: result.analysisId,
-      partial: scan.partial,
-      summary: {
-        findingCount: scan.findingCount,
-        evidenceCount: scan.evidenceCount,
-        gapCount: scan.gapCount,
-        recommendationCount: scan.recommendationCount,
-        testGapCount: scan.testGapCount,
-        riskAssessmentCount: scan.riskAssessmentCount,
+    await this.emit(fresh.workspaceId, fresh.id, { type: "done" }, fence);
+    await this.store.transitionRun(
+      fresh.workspaceId,
+      fresh.id,
+      "completed",
+      {
+        completedAt: new Date().toISOString(),
+        analysisId: result.analysisId,
+        partial: scan.partial,
+        summary: {
+          findingCount: scan.findingCount,
+          evidenceCount: scan.evidenceCount,
+          gapCount: scan.gapCount,
+          recommendationCount: scan.recommendationCount,
+          testGapCount: scan.testGapCount,
+          riskAssessmentCount: scan.riskAssessmentCount,
+        },
       },
-    });
+      fence,
+    );
     this.audit({
       event: "analysis.completed",
       runId: fresh.id,
@@ -501,6 +659,7 @@ export class AnalysisService {
     workspaceId: string,
     runId: string,
     error: unknown,
+    fence?: LeaseFence,
   ): Promise<void> {
     const code = isChangeImpactError(error)
       ? error.code
@@ -508,14 +667,25 @@ export class AnalysisService {
         ? error.code
         : "E_ANALYSIS";
     try {
-      await this.emit(workspaceId, runId, {
-        type: "error",
-        code,
-      });
-      await this.store.transitionRun(workspaceId, runId, "failed", {
-        completedAt: new Date().toISOString(),
-        errorCode: code,
-      });
+      await this.emit(
+        workspaceId,
+        runId,
+        {
+          type: "error",
+          code,
+        },
+        fence,
+      );
+      await this.store.transitionRun(
+        workspaceId,
+        runId,
+        "failed",
+        {
+          completedAt: new Date().toISOString(),
+          errorCode: code,
+        },
+        fence,
+      );
     } catch {
       // Already terminal (e.g. cancelled mid-flight race): audit only.
     }

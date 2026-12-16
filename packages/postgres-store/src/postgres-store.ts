@@ -21,6 +21,7 @@ import {
   type ArtifactStore,
   type CreatedToken,
   type GitHubBinding,
+  type LeaseFence,
   type GitHubDeliveryPatch,
   type GitHubDeliveryRecord,
   type GitHubDeliveryState,
@@ -773,6 +774,7 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
     runId: string,
     to: RunStatus,
     patch: RunTransitionPatch = {},
+    fence?: LeaseFence,
   ): Promise<RunRecord> {
     if (!this.initialized) await this.init();
     return this.prisma.$transaction(async (txRaw) => {
@@ -827,13 +829,25 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
       // silently resurrecting the run. RUN_TRANSITIONS has no
       // self-transitions, so the status predicate is a complete CAS.
       const result = await tx.analysisRun.updateMany({
-        where: { id: runId, workspaceId, status: current.status },
+        where: {
+          id: runId,
+          workspaceId,
+          status: current.status,
+          ...(fence !== undefined
+            ? {
+                claimedBy: fence.claimedBy,
+                fenceToken: fence.fenceToken,
+              }
+            : {}),
+        },
         data,
       });
       if (result.count === 0) {
         throw new ServerStoreError(
           "STORE_CONFLICT",
-          `Illegal run transition ${current.status} -> ${to}.`,
+          fence !== undefined
+            ? "Run lease fence no longer matches."
+            : `Illegal run transition ${current.status} -> ${to}.`,
         );
       }
       const updated = await tx.analysisRun.findUnique({
@@ -843,6 +857,25 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
       if (updated === null) throw corruptError();
       return this.toRunRecord(updated);
     });
+  }
+
+  /** Cancellation flag (ADR-035 A6); see ServerStore docs. */
+  async requestCancellation(
+    workspaceId: string,
+    runId: string,
+  ): Promise<boolean> {
+    if (!UUID_SHAPE.test(runId)) return false;
+    if (!this.initialized) await this.init();
+    const result = await this.prisma.analysisRun.updateMany({
+      where: {
+        id: runId,
+        workspaceId,
+        status: { in: ["queued", "running"] },
+        cancelRequestedAt: null,
+      },
+      data: { cancelRequestedAt: new Date() },
+    });
+    return result.count > 0;
   }
 
   async claimRun(
@@ -938,6 +971,7 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
           attempts: true,
           leaseExpiresAt: true,
           nextEventSeq: true,
+          cancelRequestedAt: true,
         },
       });
       if (
@@ -949,7 +983,11 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
       ) {
         return null;
       }
-      const exhausted = current.attempts >= MAX_RUN_ATTEMPTS;
+      // L2 review: an expired run that was flagged for cancellation
+      // becomes cancelled directly instead of requeueing (or being
+      // dead-lettered after burning attempts).
+      const cancelPending = current.cancelRequestedAt !== null;
+      const exhausted = !cancelPending && current.attempts >= MAX_RUN_ATTEMPTS;
       const result = await tx.analysisRun.updateMany({
         where: {
           id: runId,
@@ -959,7 +997,16 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
           attempts: current.attempts,
           leaseExpiresAt: { lte: nowDate },
         },
-        data: exhausted
+        data: cancelPending
+          ? {
+              status: "cancelled",
+              completedAt: nowDate,
+              claimedBy: null,
+              leaseExpiresAt: null,
+              fenceToken: { increment: 1 },
+              nextEventSeq: { increment: 1 },
+            }
+          : exhausted
           ? {
               status: "failed",
               errorCode: "dead-letter",
@@ -979,7 +1026,7 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
             },
       });
       if (result.count === 0) return null;
-      if (exhausted) {
+      if (exhausted || cancelPending) {
         // Re-read nextEventSeq after our own increment under the row
         // lock: seq = value - 1 cannot collide with a concurrent
         // appendEvent that committed in between (its seq is below).
@@ -994,12 +1041,12 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
             seq: allocated.nextEventSeq - 1,
             type: "error",
             timestamp: nowDate,
-            code: "dead-letter",
+            code: cancelPending ? "cancelled" : "dead-letter",
           },
         });
         await this.trimEvents(tx, runId, allocated.nextEventSeq - 1);
       }
-      if (!exhausted) {
+      if (!exhausted && !cancelPending) {
         await tx.outboxEvent.create({
           data: {
             workspaceId,
@@ -1083,38 +1130,82 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
       stageCount?: number | undefined;
       code?: string | undefined;
     },
+    fence?: LeaseFence | "system",
   ): Promise<SseEventRecord> {
     if (!this.initialized) await this.init();
-    return this.prisma.$transaction(async (txRaw) => {
-      const tx = txRaw as unknown as PrismaClient;
-      const current = await tx.analysisRun.findUnique({
-        where: { id: runId },
-        select: { workspaceId: true },
-      });
-      if (current === null || current.workspaceId !== workspaceId) {
-        throw corruptError();
+    // Bounded retry on transient interactive-tx failures (P2028
+    // timeout / P2034 deadlock): concurrent appends serialize on
+    // the run row lock and can outlast the default 5s tx timeout
+    // under load. Rolled-back attempts free their seq allocation,
+    // so retries stay gapless.
+    let lastError: unknown = null;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        return await this.prisma.$transaction(
+          async (txRaw) => {
+            const tx = txRaw as unknown as PrismaClient;
+            // H1 review: the seq-allocation UPDATE is the fence CAS —
+            // it takes the run row lock and re-checks claimedBy +
+            // fenceToken atomically, so a stale worker cannot append
+            // after a concurrent lease steal.
+            const fenced = fence !== undefined && fence !== "system";
+            const allocated = await tx.analysisRun.updateMany({
+              where: {
+                id: runId,
+                workspaceId,
+                ...(fenced
+                  ? {
+                      claimedBy: fence.claimedBy,
+                      fenceToken: fence.fenceToken,
+                    }
+                  : {}),
+              },
+              data: { nextEventSeq: { increment: 1 } },
+            });
+            if (allocated.count === 0) {
+              if (fenced) {
+                throw new ServerStoreError(
+                  "STORE_CONFLICT",
+                  "Run lease fence no longer matches.",
+                );
+              }
+              throw corruptError();
+            }
+            const row = await tx.analysisRun.findUnique({
+              where: { id: runId },
+              select: { nextEventSeq: true },
+            });
+            if (row === null) throw corruptError();
+            const seq = row.nextEventSeq - 1;
+            const stored = await tx.runEvent.create({
+              data: {
+                runId,
+                seq,
+                type: event.type,
+                timestamp: new Date(),
+                stage: event.stage ?? null,
+                stageIndex: event.stageIndex ?? null,
+                stageCount: event.stageCount ?? null,
+                code: event.code ?? null,
+              },
+            });
+            await this.trimEvents(tx, runId, seq);
+            return toSseEvent(stored);
+          },
+          { timeout: 30_000, maxWait: 5_000 },
+        );
+      } catch (error) {
+        lastError = error;
+        const code = (error as { code?: unknown } | null)?.code;
+        if (code !== "P2028" && code !== "P2034") throw error;
+        if (attempt < 2) {
+          await new Promise((resolve) =>
+            setTimeout(resolve, 25 * (attempt + 1)),
+          );
+        }
       }
-      const allocated = await tx.analysisRun.update({
-        where: { id: runId },
-        data: { nextEventSeq: { increment: 1 } },
-        select: { nextEventSeq: true },
-      });
-      const seq = allocated.nextEventSeq - 1;
-      const stored = await tx.runEvent.create({
-        data: {
-          runId,
-          seq,
-          type: event.type,
-          timestamp: new Date(),
-          stage: event.stage ?? null,
-          stageIndex: event.stageIndex ?? null,
-          stageCount: event.stageCount ?? null,
-          code: event.code ?? null,
-        },
-      });
-      await this.trimEvents(tx, runId, seq);
-      return toSseEvent(stored);
-    });
+    }
+    throw lastError;
   }
 
   async listRunEvents(
@@ -1139,6 +1230,7 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
     runId: string,
     impactJson: string,
     changeJson: string,
+    fence?: LeaseFence,
   ): Promise<void> {
     if (!this.initialized) await this.init();
     for (const text of [impactJson, changeJson]) {
@@ -1149,31 +1241,56 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
         );
       }
     }
-    await this.artifacts.saveReports(runId, impactJson, changeJson);
     const artifacts = [
       { kind: "impact", text: impactJson },
       { kind: "change", text: changeJson },
     ];
+    // H2 review: row-lock the run (SELECT ... FOR UPDATE), verify the
+    // fence, write bytes, and upsert ArtifactRecord rows inside ONE
+    // transaction — a concurrent lease steal blocks on the row lock
+    // until commit and can never interleave with stale report bytes.
     try {
-      await this.prisma.$transaction(async (txRaw) => {
-      const tx = txRaw as unknown as PrismaClient;
-        for (const artifact of artifacts) {
-          const data = {
-            storageKey: `reports/${runId}/${artifact.kind}.json`,
-            sha256: sha256Hex(artifact.text),
-            byteLength: Buffer.byteLength(artifact.text, "utf8"),
-            schemaVersion: 1,
-          };
-          await tx.artifactRecord.upsert({
-            where: {
-              runId_kind: { runId, kind: artifact.kind },
-            },
-            create: { runId, kind: artifact.kind, ...data },
-            update: data,
-          });
-        }
-      });
+      await this.prisma.$transaction(
+        async (txRaw) => {
+          const tx = txRaw as unknown as PrismaClient;
+          const locked = await tx.$queryRaw<
+            Array<{ claimedBy: string | null; fenceToken: number }>
+          >`SELECT "claimedBy", "fenceToken" FROM analysis_runs WHERE "id" = ${runId} FOR UPDATE`;
+          const current = locked[0];
+          if (current === undefined) {
+            throw new ServerStoreError("STORE_CONFLICT", "Run does not exist.");
+          }
+          if (
+            fence !== undefined &&
+            (current.claimedBy !== fence.claimedBy ||
+              current.fenceToken !== fence.fenceToken)
+          ) {
+            throw new ServerStoreError(
+              "STORE_CONFLICT",
+              "Run lease fence no longer matches.",
+            );
+          }
+          await this.artifacts.saveReports(runId, impactJson, changeJson);
+          for (const artifact of artifacts) {
+            const data = {
+              storageKey: `reports/${runId}/${artifact.kind}.json`,
+              sha256: sha256Hex(artifact.text),
+              byteLength: Buffer.byteLength(artifact.text, "utf8"),
+              schemaVersion: 1,
+            };
+            await tx.artifactRecord.upsert({
+              where: {
+                runId_kind: { runId, kind: artifact.kind },
+              },
+              create: { runId, kind: artifact.kind, ...data },
+              update: data,
+            });
+          }
+        },
+        { timeout: 30_000, maxWait: 5_000 },
+      );
     } catch (error) {
+      if (error instanceof ServerStoreError) throw error;
       if (isForeignKeyViolation(error)) {
         throw new ServerStoreError(
           "STORE_CONFLICT",
@@ -1542,10 +1659,31 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
   async updateGitHubDelivery(
     deliveryId: string,
     patch: GitHubDeliveryPatch,
+    fence?: LeaseFence,
   ): Promise<GitHubDeliveryRecord | null> {
     if (!this.initialized) await this.init();
     return this.prisma.$transaction(async (txRaw) => {
       const tx = txRaw as unknown as PrismaClient;
+      if (fence !== undefined) {
+        // M1 review: lock the delivery row and verify the claim fence
+        // inside the same transaction as the state transition check +
+        // update, so a stale worker's patch can never overwrite the
+        // new owner's state after a lease steal.
+        const locked = await tx.$queryRaw<
+          Array<{ claimedBy: string | null; fenceToken: number }>
+        >`SELECT "claimedBy", "fenceToken" FROM github_deliveries WHERE "deliveryId" = ${deliveryId} FOR UPDATE`;
+        const lockRow = locked[0];
+        if (lockRow === undefined) return null;
+        if (
+          lockRow.claimedBy !== fence.claimedBy ||
+          lockRow.fenceToken !== fence.fenceToken
+        ) {
+          throw new ServerStoreError(
+            "STORE_CONFLICT",
+            "GitHub delivery lease fence no longer matches.",
+          );
+        }
+      }
       const currentRow = await tx.gitHubDelivery.findUnique({
         where: { deliveryId },
       });

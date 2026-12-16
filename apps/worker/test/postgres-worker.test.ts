@@ -118,11 +118,25 @@ describeAll("PostgreSQL API + relay + worker execution", () => {
       store,
       createRedisConnection(REDIS_URL as string),
     );
+    // Deterministic cancel barrier (M6 review): the next run that
+    // reaches its first stage blocks there until the test releases it.
+    let barrierActive = false;
+    let barrierGate:
+      | { reached: () => void; wait: Promise<void> }
+      | null = null;
     const workerService = new AnalysisService(
       store,
       2,
       () => undefined,
-      { queueMode: true },
+      {
+        queueMode: true,
+        stageBarrier: async () => {
+          if (!barrierActive) return;
+          barrierActive = false;
+          barrierGate?.reached();
+          await barrierGate?.wait;
+        },
+      },
     );
     worker = new Worker(
       ANALYSIS_QUEUE,
@@ -191,6 +205,122 @@ describeAll("PostgreSQL API + relay + worker execution", () => {
         headers: { authorization: `Bearer ${token.rawToken}` },
       });
       expect(detail.json().summary).toBeDefined();
+
+      // SSE over HTTP in PG mode: frames replay for the completed
+      // run arrive via listRunEvents polling (cross-component).
+      await app.listen({ port: 0, host: "127.0.0.1" });
+      const address = app.server.address();
+      if (address === null || typeof address === "string") {
+        throw new Error("missing listen address");
+      }
+      const sseResponse = await fetch(
+        `http://127.0.0.1:${address.port}/v1/analyses/${runId}/events`,
+        { headers: { authorization: `Bearer ${token.rawToken}` } },
+      );
+      expect(sseResponse.status).toBe(200);
+      const reader = sseResponse.body?.getReader();
+      expect(reader).toBeDefined();
+      let sseText = "";
+      const decoder = new TextDecoder();
+      const sseDeadline = Date.now() + 30_000;
+      while (!sseText.includes('"done"') && Date.now() < sseDeadline) {
+        const chunk = await reader!.read();
+        if (chunk.done) break;
+        sseText += decoder.decode(chunk.value, { stream: true });
+      }
+      await reader!.cancel().catch(() => undefined);
+      expect(sseText).toContain('"stage"');
+      expect(sseText).toContain('"done"');
+
+      // Running cancellation: the barrier holds the worker at the
+      // first stage of the next run while the API flags it; the
+      // worker observes the flag at that same boundary and cancels.
+      let markReached!: () => void;
+      let releaseStage!: () => void;
+      const reached = new Promise<void>((resolve) => {
+        markReached = resolve;
+      });
+      barrierGate = {
+        reached: markReached,
+        wait: new Promise<void>((resolve) => {
+          releaseStage = resolve;
+        }),
+      };
+      barrierActive = true;
+      const cancelSubmit = await app.inject({
+        method: "POST",
+        url: "/v1/analyses",
+        headers: {
+          authorization: `Bearer ${token.rawToken}`,
+          "idempotency-key": `pg-worker-cancel-${randomUUID()}`,
+        },
+        payload: {
+          repositoryId: registered.record.id,
+          base,
+          head,
+          comparison: "merge-base",
+        },
+      });
+      expect(cancelSubmit.statusCode).toBe(202);
+      const cancelRunId = cancelSubmit.json().id as string;
+      await Promise.race([
+        reached,
+        new Promise<never>((_, reject) =>
+          setTimeout(
+            () => reject(new Error("worker never reached stage barrier")),
+            60_000,
+          ),
+        ),
+      ]);
+      const runningRes = await app.inject({
+        method: "GET",
+        url: `/v1/analyses/${cancelRunId}`,
+        headers: { authorization: `Bearer ${token.rawToken}` },
+      });
+      expect(runningRes.json().status).toBe("running");
+      const cancelResponse = await app.inject({
+        method: "POST",
+        url: `/v1/analyses/${cancelRunId}/cancel`,
+        headers: { authorization: `Bearer ${token.rawToken}` },
+      });
+      expect(cancelResponse.statusCode).toBe(200);
+      expect(cancelResponse.json().status).toBe("running");
+      expect(cancelResponse.json().cancelRequestedAt).not.toBeNull();
+      // M5: a second cancel while still flagged returns 200 idempotently.
+      const secondCancel = await app.inject({
+        method: "POST",
+        url: `/v1/analyses/${cancelRunId}/cancel`,
+        headers: { authorization: `Bearer ${token.rawToken}` },
+      });
+      expect(secondCancel.statusCode).toBe(200);
+      expect(secondCancel.json().cancelRequestedAt).not.toBeNull();
+      releaseStage();
+      const pollStatus = async (): Promise<string> => {
+        const res = await app.inject({
+          method: "GET",
+          url: `/v1/analyses/${cancelRunId}`,
+          headers: { authorization: `Bearer ${token.rawToken}` },
+        });
+        return res.json().status as string;
+      };
+      const cancelDeadline = Date.now() + 60_000;
+      let cancelStatus = await pollStatus();
+      while (
+        cancelStatus !== "cancelled" &&
+        cancelStatus !== "completed" &&
+        cancelStatus !== "failed" &&
+        Date.now() < cancelDeadline
+      ) {
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        cancelStatus = await pollStatus();
+      }
+      expect(cancelStatus).toBe("cancelled");
+      const eventsRes = await store.listRunEvents(
+        meta.workspaceId,
+        cancelRunId,
+        0,
+      );
+      expect(eventsRes.some((e) => e.code === "cancelled")).toBe(true);
     } finally {
       await app.close();
     }

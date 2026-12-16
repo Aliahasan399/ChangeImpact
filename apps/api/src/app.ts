@@ -133,6 +133,7 @@ function toRunSummary(record: RunRecord): RunSummaryResponse {
     errorCode: record.errorCode,
     partial: record.partial,
     summary: record.summary,
+    cancelRequestedAt: record.cancelRequestedAt ?? null,
   });
 }
 
@@ -956,11 +957,73 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
         return;
       }
       try {
+        if (record.status === "running") {
+          // Running cancellation (ADR-035 A6): PostgreSQL mode
+          // flags the run and the worker observes it at the next
+          // stage boundary; file mode cannot observe mid-flight.
+          if (config.storage !== "postgres") {
+            sendProblem(
+              reply,
+              409,
+              "conflict",
+              "Conflict",
+              "Running analyses cannot be cancelled.",
+            );
+            return;
+          }
+          const flagged = await store.requestCancellation(
+            principal.workspaceId,
+            record.id,
+          );
+          // M5 review: re-read after flagging so a concurrent second
+          // request (flagged=false because already flagged) returns
+          // 200 idempotently while running, and a concurrent
+          // completion returns 409 with a fresh terminal snapshot.
+          const fresh = await store
+            .getRun(principal.workspaceId, record.id)
+            .catch(() => null);
+          if (
+            fresh !== null &&
+            fresh.status === "running" &&
+            fresh.cancelRequestedAt !== undefined &&
+            fresh.cancelRequestedAt !== null
+          ) {
+            if (flagged) {
+              audit({
+                event: "analysis.cancel_requested",
+                tokenId: principal.tokenId,
+                runId: record.id,
+              });
+            }
+            return reply.send(toRunSummary(fresh));
+          }
+          if (fresh !== null && fresh.status === "running") {
+            sendProblem(
+              reply,
+              409,
+              "conflict",
+              "Conflict",
+              "Cancellation could not be recorded.",
+            );
+            return;
+          }
+          sendProblem(
+            reply,
+            409,
+            "conflict",
+            "Conflict",
+            "Run is already in a terminal state.",
+          );
+          return;
+        }
         const cancelled = await store.transitionRun(
           principal.workspaceId,
           record.id,
           "cancelled",
-          { completedAt: new Date().toISOString() },
+          {
+            completedAt: new Date().toISOString(),
+            cancelRequestedAt: new Date().toISOString(),
+          },
         );
         audit({
           event: "analysis.cancelled",
@@ -979,13 +1042,75 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
             "conflict",
             "Conflict",
             fresh?.status === "running"
-              ? "Running analyses cannot be cancelled in Phase 6."
+              ? "Running analyses cannot be cancelled."
               : "Run is already in a terminal state.",
           );
           return;
         }
         throw error;
       }
+    },
+  );
+
+  app.post(
+    "/v1/analyses/:runId/retry",
+    { preHandler: authGuard("analysis:run") },
+    async (request, reply) => {
+      const record = await loadRunOr404(request, reply);
+      if (record === null) return;
+      const principal = request.principal;
+      if (principal === undefined) {
+        unauthorized(reply);
+        return;
+      }
+      if (record.status !== "failed" || record.errorCode !== "dead-letter") {
+        sendProblem(
+          reply,
+          409,
+          "conflict",
+          "Conflict",
+          "Only dead-lettered runs can be retried.",
+        );
+        return;
+      }
+      if (record.worktree) {
+        // M3 review: a working-tree retry would analyze whatever the
+        // tree contains at retry time, not the original inputs.
+        sendProblem(
+          reply,
+          409,
+          "conflict",
+          "Conflict",
+          "Working-tree analyses cannot be retried.",
+        );
+        return;
+      }
+      let retry;
+      try {
+        retry = await analysisService.retryDeadLetter(record);
+      } catch (error) {
+        if (
+          isChangeImpactError(error) &&
+          error.code === "E_REPO_NOT_FOUND"
+        ) {
+          sendProblem(
+            reply,
+            409,
+            "conflict",
+            "Conflict",
+            "The repository is no longer registered.",
+          );
+          return;
+        }
+        throw error;
+      }
+      audit({
+        event: "analysis.retry_manual",
+        tokenId: principal.tokenId,
+        fromRunId: record.id,
+        toRunId: retry.record.id,
+      });
+      return reply.status(201).send(toRunSummary(retry.record));
     },
   );
 
@@ -1136,6 +1261,7 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
           principal.workspaceId,
           record.id,
           { type: "error", code: "events-expired" },
+          "system",
         );
         write(frame(expired));
         cleanup();
