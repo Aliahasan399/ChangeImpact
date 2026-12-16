@@ -12,6 +12,7 @@ import {
 import {
   ANALYSIS_QUEUE,
   GITHUB_QUEUE,
+  SCHEDULER_QUEUE,
   OutboxRelay,
   PostgresServerStore,
   createRedisConnection,
@@ -156,6 +157,7 @@ export async function main(): Promise<number> {
   const relayConnection = createRedisConnection(redisUrl);
   const analysisConnection = createRedisConnection(redisUrl);
   const githubConnection = createRedisConnection(redisUrl);
+  const schedulerConnection = createRedisConnection(redisUrl);
   const queueConnection = createRedisConnection(redisUrl);
 
   const relay = new OutboxRelay(store, relayConnection, {
@@ -186,6 +188,9 @@ export async function main(): Promise<number> {
   const analysisQueue = new Queue(ANALYSIS_QUEUE, {
     connection: queueConnection,
   });
+  const schedulerQueue = new Queue(SCHEDULER_QUEUE, {
+    connection: queueConnection,
+  });
 
   const analysisWorker = new Worker(
     ANALYSIS_QUEUE,
@@ -209,8 +214,12 @@ export async function main(): Promise<number> {
       lockDuration: 120_000,
     },
   );
-  const githubWorker = new Worker(
-    GITHUB_QUEUE,
+  // Scheduler queue (P8-6 review): scanner + retention run on every
+  // worker regardless of GitHub configuration, on their OWN queue —
+  // the GitHub queue is consumed only by GitHub-enabled workers, so
+  // analysis-only workers never acknowledge (drop) delivery jobs.
+  const schedulerWorker = new Worker(
+    SCHEDULER_QUEUE,
     async (job) => {
       if (job.name === "retention") {
         // Retention cleanup (A12): single PostgreSQL authority,
@@ -283,28 +292,45 @@ export async function main(): Promise<number> {
         }
         return;
       }
-      const data = job.data as { deliveryId?: string };
-      if (typeof data.deliveryId !== "string") return;
-      if (githubDispatcher === undefined) return;
-      if ((job.data as { kind?: string }).kind === "publish") {
-        const record = await store.getGitHubDelivery(data.deliveryId);
-        if (record !== null) {
-          await githubDispatcher.publishById(record, workerId);
-        }
-        return;
-      }
-      await githubDispatcher.processDeliveryById(
-        data.deliveryId,
-        workerId,
-      );
+      // Unknown scheduler job: nothing to do.
     },
     {
-      connection: githubConnection,
-      concurrency: githubConcurrency,
+      connection: schedulerConnection,
+      concurrency: 1,
       lockDuration: 120_000,
     },
   );
-  for (const worker of [analysisWorker, githubWorker]) {
+  // GitHub queue consumer exists ONLY when GitHub is configured.
+  let githubWorker: Worker | undefined;
+  if (githubDispatcher !== undefined) {
+    const dispatcher = githubDispatcher;
+    githubWorker = new Worker(
+      GITHUB_QUEUE,
+      async (job) => {
+        const data = job.data as { deliveryId?: string };
+        if (typeof data.deliveryId !== "string") return;
+        if ((job.data as { kind?: string }).kind === "publish") {
+          const record = await store.getGitHubDelivery(data.deliveryId);
+          if (record !== null) {
+            await dispatcher.publishById(record, workerId);
+          }
+          return;
+        }
+        await dispatcher.processDeliveryById(data.deliveryId, workerId);
+      },
+      {
+        connection: githubConnection,
+        concurrency: githubConcurrency,
+        lockDuration: 120_000,
+      },
+    );
+  }
+  const allWorkers = [
+    analysisWorker,
+    schedulerWorker,
+    ...(githubWorker !== undefined ? [githubWorker] : []),
+  ];
+  for (const worker of allWorkers) {
     worker.on("completed", (job) => {
       metrics.jobs.inc({
         queue: job?.queueName ?? "unknown",
@@ -379,25 +405,29 @@ export async function main(): Promise<number> {
     shuttingDown = true;
     await relay.stop().catch(() => undefined);
     await analysisWorker.close().catch(() => undefined);
-    await githubWorker.close().catch(() => undefined);
+    await schedulerWorker.close().catch(() => undefined);
+    await githubWorker?.close().catch(() => undefined);
     await githubQueue.close().catch(() => undefined);
     await analysisQueue.close().catch(() => undefined);
+    await schedulerQueue.close().catch(() => undefined);
     await new Promise<void>((resolve) => {
       server.close(() => resolve());
     }).catch(() => undefined);
     await analysisConnection.quit().catch(() => undefined);
     await githubConnection.quit().catch(() => undefined);
+    await schedulerConnection.quit().catch(() => undefined);
     await queueConnection.quit().catch(() => undefined);
     await store.close().catch(() => undefined);
   };
 
   try {
     relay.start();
-    // Registered unconditionally (H2 review): the scanner handler
-    // also owns the expired-lease sweep, which analysis-only workers
-    // still need; only the GitHub scanOnce call is config-gated.
+    // Registered unconditionally on the SCHEDULER queue (P8-6
+    // review): the scanner handler also owns the expired-lease sweep
+    // and the stale-queued-run backstop, which analysis-only workers
+    // still need; only the GitHub scanOnce call inside is gated.
     // BullMQ v6 job schedulers replace the v5 repeat option.
-    await githubQueue.upsertJobScheduler(
+    await schedulerQueue.upsertJobScheduler(
       "scanner",
       { every: 60_000 },
       {
@@ -411,7 +441,7 @@ export async function main(): Promise<number> {
     );
     // Daily retention cleanup (R-F/A12): single PG retention
     // authority; dry-run switchable via env.
-    await githubQueue.upsertJobScheduler(
+    await schedulerQueue.upsertJobScheduler(
       "retention",
       { every: 24 * 60 * 60 * 1000 },
       {

@@ -9,3 +9,6 @@
 *.prisma text eol=lf
 *.sql text eol=lf
 *.toml text eol=lf
+Dockerfile text eol=lf
+.dockerignore text eol=lf
+.env.example text eol=lf

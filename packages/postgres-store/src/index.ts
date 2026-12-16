@@ -9,6 +9,7 @@ export {
 export {
   ANALYSIS_QUEUE,
   GITHUB_QUEUE,
+  SCHEDULER_QUEUE,
   OutboxRelay,
   createRedisConnection,
   type OutboxRelayOptions,

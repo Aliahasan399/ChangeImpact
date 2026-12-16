@@ -14,6 +14,8 @@ import type { PostgresServerStore } from "./postgres-store.js";
 
 export const ANALYSIS_QUEUE = "analysis";
 export const GITHUB_QUEUE = "github";
+/** Scanner + retention jobs consumed by every worker (P8-6 review). */
+export const SCHEDULER_QUEUE = "scheduler";
 
 export function createRedisConnection(url: string): Redis {
   // BullMQ requires maxRetriesPerRequest: null for blocking commands.
