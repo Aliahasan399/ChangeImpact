@@ -1,4 +1,5 @@
-import { createHash } from "node:crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { createHash, randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import {
@@ -81,6 +82,14 @@ import Fastify, {
 } from "fastify";
 import { AnalysisService } from "./analysis-service.js";
 import { buildEffectiveConfig, GitHubDispatcher } from "./github-dispatcher.js";
+import {
+  createAuditEmitter,
+  createLogger,
+  createMetrics,
+  metricsAuthorized,
+  routeTemplate,
+  statusClass,
+} from "@changeimpact/observability";
 import { decodeCursor, encodeCursor } from "./cursor.js";
 import {
   FixedWindowRateLimiter,
@@ -418,9 +427,19 @@ function projectGraph(
   };
 }
 
-function defaultAudit(event: Record<string, unknown>): void {
-  process.stdout.write(`${JSON.stringify(event)}\n`);
-}
+/** Security-relevant audit events dual-written to PostgreSQL (A12). */
+const SECURITY_AUDIT_EVENTS = new Set<string>([
+  "auth.failure",
+  "auth.webhook_failure",
+  "token.created",
+  "token.revoked",
+  "ai.consent.granted",
+  "ai.consent.revoked",
+  "github.binding.created",
+  "github.binding.deleted",
+  "github.publish_failed",
+  "analysis.retry_manual",
+]);
 
 async function canonicalizePath(target: string): Promise<string> {
   const absolute = path.resolve(target);
@@ -484,7 +503,69 @@ function toRepositoryResponse(record: RepositoryRecord) {
 
 export function buildApp(options: BuildAppOptions): FastifyInstance {
   const { store, config } = options;
-  const audit = options.audit ?? defaultAudit;
+  // Request correlation (R-F): each request gets a server-generated
+  // id surfaced as x-request-id and attached to audit lines
+  // (requestId → runId/deliveryId → job/worker correlation).
+  const requestContext = new AsyncLocalStorage<{ requestId: string }>();
+  const logger = createLogger({ name: "api" });
+  const metrics = createMetrics("api");
+  const baseAudit =
+    options.audit ?? createAuditEmitter(logger);
+  // Dual-sink audit (A12): security-relevant events go to the
+  // queryable AuditEvent table in PostgreSQL as well as Pino stdout.
+  // Field extraction is explicit — never copies arbitrary payloads.
+  const audit = (event: Record<string, unknown>): void => {
+    const requestId = requestContext.getStore()?.requestId;
+    const enriched =
+      requestId !== undefined ? { ...event, requestId } : event;
+    baseAudit(enriched);
+    const name = typeof event["event"] === "string" ? event["event"] : "";
+    if (
+      SECURITY_AUDIT_EVENTS.has(name) &&
+      typeof store.recordAuditEvent === "function"
+    ) {
+      void store
+        .recordAuditEvent({
+          event: name,
+          workspaceId:
+            typeof event["workspaceId"] === "string"
+              ? event["workspaceId"]
+              : null,
+          tokenId:
+            typeof event["tokenId"] === "string"
+              ? event["tokenId"]
+              : null,
+          actor: "api",
+          subjectId:
+            typeof event["runId"] === "string"
+              ? event["runId"]
+              : typeof event["deliveryId"] === "string"
+                ? event["deliveryId"]
+                : typeof event["toRunId"] === "string"
+                  ? event["toRunId"]
+                  : typeof event["fromRunId"] === "string"
+                    ? event["fromRunId"]
+                    : typeof event["githubRepositoryId"] === "number"
+                      ? String(event["githubRepositoryId"])
+                      : typeof event["repositoryId"] === "string"
+                        ? event["repositoryId"]
+                        : null,
+          ...(() => {
+            const data: Record<string, unknown> = {};
+            for (const key of ["code", "attempts", "final", "surface"]) {
+              if (event[key] !== undefined) data[key] = event[key];
+            }
+            if (requestId !== undefined) data["requestId"] = requestId;
+            return Object.keys(data).length > 0 ? { data } : {};
+          })(),
+        })
+        .catch(() => {
+          // F12: dual-sink failures are visible (counter + pino).
+          metrics.errors.inc({ category: "audit_sink_failed" });
+          logger.warn({ event: "audit.sink_failed" }, "audit dual-sink failed");
+        });
+    }
+  };
   const analysisService =
     options.analysisService ??
     new AnalysisService(store, config.maxConcurrentAnalyses, audit, {
@@ -514,6 +595,29 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
   }
 
   // CORS allowlist + security headers (ADR-033 §3). Never wildcard.
+  // Low-cardinality HTTP metrics (A11): route templates only, never
+  // raw URLs; recorded for every response including 4xx/5xx.
+  app.addHook("onRequest", (request, reply, done) => {
+    const requestId = randomUUID();
+    reply.header("x-request-id", requestId);
+    requestContext.run({ requestId }, done);
+  });
+  app.addHook("onResponse", async (request, reply) => {
+    const route = routeTemplate(request.routeOptions?.url ?? undefined);
+    const method = request.method;
+    metrics.httpRequests.inc({
+      method,
+      route,
+      status_class: statusClass(reply.statusCode),
+    });
+    metrics.httpDuration.observe(
+      { method, route },
+      reply.elapsedTime / 1000,
+    );
+    if (reply.statusCode >= 500) {
+      metrics.errors.inc({ category: "http_5xx" });
+    }
+  });
   app.addHook("onRequest", async (request, reply) => {
     reply.header("x-content-type-options", "nosniff");
     reply.header("cache-control", "no-store");
@@ -613,7 +717,7 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
             retryAfter: ipRetry,
           });
         }
-        audit({ event: "auth.failure", ip: "redacted" });
+        audit({ event: "auth.failure", ip: "redacted", surface: "api" });
         return null;
       }
       const retry = limiter.check(
@@ -678,6 +782,20 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
   app.setNotFoundHandler((request, reply) => {
     sendProblem(reply, 404, "not_found", "Not Found", "Resource not found.");
     void request;
+  });
+
+  app.get("/metrics", async (request, reply) => {
+    if (
+      !metricsAuthorized(
+        request.headers.authorization,
+        config.metricsToken,
+      )
+    ) {
+      return sendProblem(reply, 401, "unauthorized", "Unauthorized", "Metrics require a bearer token.");
+    }
+    return reply
+      .header("content-type", metrics.contentType)
+      .send(await metrics.render());
   });
 
   app.get("/health", async (_request, reply) => {
@@ -1107,6 +1225,7 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
       audit({
         event: "analysis.retry_manual",
         tokenId: principal.tokenId,
+        workspaceId: principal.workspaceId,
         fromRunId: record.id,
         toRunId: retry.record.id,
       });
@@ -2057,6 +2176,7 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
       audit({
         event: "ai.consent.granted",
         tokenId: principal.tokenId,
+        workspaceId: principal.workspaceId,
         repositoryId: parsed.data.repositoryId,
       });
       return reply.send(
@@ -2086,6 +2206,7 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
       audit({
         event: "ai.consent.revoked",
         tokenId: principal.tokenId,
+        workspaceId: principal.workspaceId,
         repositoryId: parsed.data.repositoryId,
       });
       return reply.send(
@@ -2249,6 +2370,11 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
             webhookSecret,
           )
         ) {
+          // F11: HMAC failures are auth failures and must be audited.
+          audit({
+            event: "auth.webhook_failure",
+            surface: "webhook",
+          });
           return sendProblem(
             reply,
             401,
@@ -2383,6 +2509,7 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
         audit({
           event: "github.binding.created",
           tokenId: principal.tokenId,
+          workspaceId: principal.workspaceId,
           githubRepositoryId: binding.githubRepositoryId,
         });
         return reply.status(201).send(GitHubBindingSchema.parse(binding));
@@ -2425,6 +2552,7 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
         audit({
           event: "github.binding.deleted",
           tokenId: principal.tokenId,
+          workspaceId: principal.workspaceId,
           githubRepositoryId: Number(raw),
         });
         return reply.status(204).send();

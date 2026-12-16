@@ -20,6 +20,7 @@
   "dependencies": {
     "@changeimpact/api": "workspace:*",
     "@changeimpact/core": "workspace:*",
+    "@changeimpact/observability": "workspace:*",
     "@changeimpact/postgres-store": "workspace:*",
     "@changeimpact/server-store": "workspace:*",
     "bullmq": "6.7.15",

@@ -24,6 +24,8 @@ export interface OutboxRelayOptions {
   intervalMs?: number;
   batchSize?: number;
   onError?: (error: unknown) => void;
+  /** Called after each batch with the remaining unpublished count. */
+  onLag?: (unpublished: number) => void;
 }
 
 export class OutboxRelay {
@@ -91,6 +93,13 @@ export class OutboxRelay {
       }
     }
     if (firstError !== null) throw firstError;
+    if (this.options.onLag !== undefined) {
+      try {
+        this.options.onLag(await this.store.countUnpublishedOutbox());
+      } catch {
+        // Lag reporting never fails the relay.
+      }
+    }
     return published;
   }
 

@@ -51,6 +51,12 @@ describePg("server token commands against PostgreSQL", () => {
       expect(principal?.scopes).toEqual(
         expect.arrayContaining(["admin", "repo:read"]),
       );
+      // Token ops are dual-sunk into AuditEvent (A12).
+      expect(
+        (await store.listAuditEvents(20)).some(
+          (e) => e.event === "token.created" && e.tokenId === created.tokenId,
+        ),
+      ).toBe(true);
       const tokens = await store.listTokens(principal?.workspaceId ?? "");
       const record = tokens.find((t) => t.tokenId === created.tokenId);
       expect(record?.secretHash).not.toContain(
@@ -82,6 +88,11 @@ describePg("server token commands against PostgreSQL", () => {
     });
     try {
       expect(await verifyStore.verifyToken(created.rawToken)).toBeNull();
+      expect(
+        (await verifyStore.listAuditEvents(20)).some(
+          (e) => e.event === "token.revoked" && e.tokenId === created.tokenId,
+        ),
+      ).toBe(true);
     } finally {
       await verifyStore.close();
     }

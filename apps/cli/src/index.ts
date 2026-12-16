@@ -1392,6 +1392,15 @@ export async function executeServerTokenCreate(
       workspaceId: meta.workspaceId,
       scopes,
     });
+    await store
+      .recordAuditEvent?.({
+        event: "token.created",
+        workspaceId: meta.workspaceId,
+        tokenId: created.record.tokenId,
+        actor: "cli",
+        data: { scopes },
+      })
+      .catch(() => undefined);
     print(`Token: ${created.rawToken}\n`);
     print(`Token ID: ${created.record.tokenId}\n`);
     print(`Scopes: ${scopes.join(",")}\n`);
@@ -1451,6 +1460,16 @@ export async function executeServerTokenRevoke(
       workspaceId: meta.workspaceId,
       revoked,
     });
+    if (revoked) {
+      await store
+        .recordAuditEvent?.({
+          event: "token.revoked",
+          workspaceId: meta.workspaceId,
+          tokenId: displayId,
+          actor: "cli",
+        })
+        .catch(() => undefined);
+    }
     print(
       revoked
         ? `Token ${displayId} revoked.\n`

@@ -10,6 +10,7 @@
     { "path": "../../apps/api" },
     { "path": "../../packages/core" },
     { "path": "../../packages/server-store" },
-    { "path": "../../packages/postgres-store" }
+    { "path": "../../packages/postgres-store" },
+    { "path": "../../packages/observability" }
   ]
 }

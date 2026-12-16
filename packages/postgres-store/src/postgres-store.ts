@@ -19,6 +19,8 @@ import {
   TokenRecordSchema,
   GITHUB_DELIVERY_TRANSITIONS,
   type ArtifactStore,
+  type AuditEventInput,
+  type AuditEventRecord,
   type CreatedToken,
   type GitHubBinding,
   type LeaseFence,
@@ -29,6 +31,8 @@ import {
   type ListRunsPageResult,
   type NewGitHubDelivery,
   type RepositoryRecord,
+  type RetentionOptions,
+  type RetentionReport,
   type RunIndexEntry,
   type RunRecord,
   type RunStatus,
@@ -59,7 +63,16 @@ const MAX_RUN_ATTEMPTS = 3;
 const MAX_RETAINED_EVENTS = 500;
 const MAX_RETAINED_EVENT_BYTES = 256 * 1024;
 const MAX_REPORT_BYTES = 64 * 1024 * 1024;
-const DELIVERY_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+const RETENTION_DELIVERY_DAYS = 30;
+const RETENTION_OUTBOX_DAYS = 7;
+const RETENTION_AUDIT_DAYS = 90;
+/** Migrations a ready database must have applied (A11/A17). */
+const REQUIRED_MIGRATIONS: readonly string[] = [
+  "20261216070437_init",
+  "20261216075156_outbox",
+  "20261216083340_outbox_and_publication",
+  "20261216110343_audit_retention",
+];
 const UUID_SHAPE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 
@@ -301,22 +314,31 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
       }
     }
     if (!/^[a-f0-9]{64}$/u.test(meta.cursorKey)) throw corruptError();
+    // Artifact root exists for readiness probes (A11/A17).
+    if (this.artifacts instanceof FileArtifactStore) {
+      await fs.mkdir(this.artifacts.dir, { recursive: true }).catch(() => undefined);
+    }
     this.initialized = true;
     return { workspaceId: meta.workspaceId };
   }
 
   /**
-   * Readiness (ADR-035 A11): connectivity + singleton meta + at least
-   * one finished Prisma migration recorded. Never auto-migrates.
+   * Readiness (ADR-035 A11/A17): connectivity + singleton meta +
+   * EVERY expected migration finished (a database missing a newer
+   * migration is not ready) + artifact-store probe. Never migrates.
    */
   async validateReady(): Promise<void> {
     try {
       await this.prisma.$queryRaw`SELECT 1`;
-      const rows = await this.prisma.$queryRaw<Array<{ count: bigint }>>`
-        SELECT COUNT(*)::bigint AS count FROM "_prisma_migrations"
+      const rows = await this.prisma.$queryRaw<
+        Array<{ migration_name: string }>
+      >`
+        SELECT migration_name FROM "_prisma_migrations"
         WHERE finished_at IS NOT NULL`;
-      const count = rows[0]?.count ?? 0n;
-      if (count < 1n) throw corruptError();
+      const applied = new Set(rows.map((row) => row.migration_name));
+      for (const required of REQUIRED_MIGRATIONS) {
+        if (!applied.has(required)) throw corruptError();
+      }
     } catch (error) {
       if (error instanceof ServerStoreError) throw error;
       process.stderr.write(
@@ -329,6 +351,7 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
     }
     const meta = await this.metaRow();
     if (!/^[a-f0-9]{64}$/u.test(meta.cursorKey)) throw corruptError();
+    await this.artifacts.probe();
   }
 
   async workspaceId(): Promise<string> {
@@ -1407,14 +1430,8 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
         }
       };
       const now = new Date();
-      // In-band retention prune (mirrors the file adapter; the P8-5
-      // cleanup job becomes the PG retention authority).
-      await tx.gitHubDelivery.deleteMany({
-        where: {
-          state: { in: ["completed", "failed", "superseded", "held"] },
-          updatedAt: { lt: new Date(now.getTime() - DELIVERY_RETENTION_MS) },
-        },
-      });
+      // A12: no in-band prune in PostgreSQL mode — runRetention (the
+      // worker's daily retention job) is the single PG authority.
       // A newer delivery supersedes still-held drafts for the same PR.
       await tx.gitHubDelivery.updateMany({
         where: {
@@ -1967,6 +1984,12 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
     }));
   }
 
+  /** Unpublished outbox row count (relay lag gauge, A11). */
+  async countUnpublishedOutbox(): Promise<number> {
+    if (!this.initialized) await this.init();
+    return this.prisma.outboxEvent.count({ where: { publishedAt: null } });
+  }
+
   /** Conditional publish stamp; only the first marker wins. */
   async markOutboxPublished(id: string): Promise<boolean> {
     if (!this.initialized) await this.init();
@@ -2148,6 +2171,162 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
         data: { attempts: { increment: 1 } },
       })
       .catch(() => undefined);
+  }
+
+  // --- Audit trail + retention cleanup (ADR-035 R-F/A12) ---
+
+  async recordAuditEvent(input: AuditEventInput): Promise<void> {
+    if (!this.initialized) await this.init();
+    await this.prisma.auditEvent.create({
+      data: {
+        event: input.event,
+        workspaceId: input.workspaceId ?? null,
+        tokenId: input.tokenId ?? null,
+        actor: input.actor ?? null,
+        subjectId: input.subjectId ?? null,
+        ...(input.data !== undefined && input.data !== null
+          ? {
+              data: input.data as unknown as Prisma.InputJsonObject,
+            }
+          : {}),
+      },
+    });
+  }
+
+  async listAuditEvents(limit: number): Promise<AuditEventRecord[]> {
+    if (!this.initialized) await this.init();
+    const rows = await this.prisma.auditEvent.findMany({
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: Math.max(1, Math.min(limit, 1000)),
+      select: {
+        id: true,
+        event: true,
+        workspaceId: true,
+        tokenId: true,
+        actor: true,
+        subjectId: true,
+        createdAt: true,
+      },
+    });
+    return rows.map((row) => ({
+      id: row.id,
+      event: row.event,
+      workspaceId: row.workspaceId,
+      tokenId: row.tokenId,
+      actor: row.actor,
+      subjectId: row.subjectId,
+      createdAt: row.createdAt.toISOString(),
+    }));
+  }
+
+  /**
+   * Single PostgreSQL retention authority (A12): terminal GitHub
+   * deliveries older than 30d (updatedAt), published outbox rows
+   * older than 7d, audit events older than 90d. Dry-run reports
+   * counts without deleting; real runs delete in bounded batches.
+   */
+  async runRetention(options: RetentionOptions = {}): Promise<RetentionReport> {
+    if (!this.initialized) await this.init();
+    const now = options.now !== undefined ? new Date(options.now) : new Date();
+    const batchSize = Math.max(1, Math.min(options.batchSize ?? 500, 5000));
+    const dryRun = options.dryRun === true;
+    const deliveryCutoff = new Date(
+      now.getTime() - RETENTION_DELIVERY_DAYS * 24 * 60 * 60 * 1000,
+    );
+    const outboxCutoff = new Date(
+      now.getTime() - RETENTION_OUTBOX_DAYS * 24 * 60 * 60 * 1000,
+    );
+    const auditCutoff = new Date(
+      now.getTime() - RETENTION_AUDIT_DAYS * 24 * 60 * 60 * 1000,
+    );
+    const deliveryWhere: Prisma.GitHubDeliveryWhereInput = {
+      state: { in: ["completed", "failed", "superseded", "held"] },
+      updatedAt: { lt: deliveryCutoff },
+    };
+    const outboxWhere: Prisma.OutboxEventWhereInput = {
+      publishedAt: { lt: outboxCutoff, not: null },
+    };
+    const auditWhere: Prisma.AuditEventWhereInput = {
+      createdAt: { lt: auditCutoff },
+    };
+    if (dryRun) {
+      const [deliveries, outboxRows, auditEvents] = await Promise.all([
+        this.prisma.gitHubDelivery.count({ where: deliveryWhere }),
+        this.prisma.outboxEvent.count({ where: outboxWhere }),
+        this.prisma.auditEvent.count({ where: auditWhere }),
+      ]);
+      return {
+        dryRun: true,
+        githubDeliveries: deliveries,
+        outboxRows,
+        auditEvents,
+      };
+    }
+    const deleteBatched = async (
+      selectIds: () => Promise<string[]>,
+      deleteIds: (ids: string[]) => Promise<number>,
+    ): Promise<number> => {
+      let total = 0;
+      for (let round = 0; round < 10_000; round += 1) {
+        const ids = await selectIds();
+        if (ids.length === 0) break;
+        total += await deleteIds(ids);
+        if (ids.length < batchSize) break;
+      }
+      return total;
+    };
+    const deliveries = await deleteBatched(
+      async () =>
+        (
+          await this.prisma.gitHubDelivery.findMany({
+            where: deliveryWhere,
+            orderBy: [{ updatedAt: "asc" }, { deliveryId: "asc" }],
+            take: batchSize,
+            select: { deliveryId: true },
+          })
+        ).map((row) => row.deliveryId),
+      async (ids) =>
+        (
+          await this.prisma.gitHubDelivery.deleteMany({
+            where: { AND: [deliveryWhere, { deliveryId: { in: ids } }] },
+          })
+        ).count,
+    );
+    const outboxRows = await deleteBatched(
+      async () =>
+        (
+          await this.prisma.outboxEvent.findMany({
+            where: outboxWhere,
+            orderBy: [{ publishedAt: "asc" }, { id: "asc" }],
+            take: batchSize,
+            select: { id: true },
+          })
+        ).map((row) => row.id),
+      async (ids) =>
+        (
+          await this.prisma.outboxEvent.deleteMany({
+            where: { AND: [outboxWhere, { id: { in: ids } }] },
+          })
+        ).count,
+    );
+    const auditEvents = await deleteBatched(
+      async () =>
+        (
+          await this.prisma.auditEvent.findMany({
+            where: auditWhere,
+            orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+            take: batchSize,
+            select: { id: true },
+          })
+        ).map((row) => row.id),
+      async (ids) =>
+        (
+          await this.prisma.auditEvent.deleteMany({
+            where: { AND: [auditWhere, { id: { in: ids } }] },
+          })
+        ).count,
+    );
+    return { dryRun: false, githubDeliveries: deliveries, outboxRows, auditEvents };
   }
 
   // --- Recovery (ADR-035 A3: Postgres boot recovery is a no-op) ---

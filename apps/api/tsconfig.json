@@ -12,6 +12,7 @@
     { "path": "../../packages/core" },
     { "path": "../../packages/server-store" },
     { "path": "../../packages/postgres-store" },
+    { "path": "../../packages/observability" },
     { "path": "../../packages/git-intel" },
     { "path": "../../packages/engine" },
     { "path": "../../packages/report" }

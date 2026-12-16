@@ -700,10 +700,32 @@ export interface ArtifactStore {
     runId: string,
     kind: "impact" | "change",
   ): Promise<string | null>;
+  /** Readiness probe (A11/A17): storage present and writable. */
+  probe(): Promise<void>;
 }
 
 export class FileArtifactStore implements ArtifactStore {
   constructor(readonly dir: string) {}
+
+  /** Readiness probe: artifact root exists and is readable/writable. */
+  async probe(): Promise<void> {
+    const stat = await fs.stat(this.dir).catch(() => null);
+    if (stat === null || !stat.isDirectory()) {
+      throw new ServerStoreError(
+        "STORE_CORRUPT",
+        "Artifact store directory is unavailable.",
+      );
+    }
+    const constants = (await import("node:fs")).constants;
+    await fs
+      .access(this.dir, constants.R_OK | constants.W_OK)
+      .catch(() => {
+        throw new ServerStoreError(
+          "STORE_CORRUPT",
+          "Artifact store directory is not writable.",
+        );
+      });
+  }
 
   private reportPath(runId: string, kind: "impact" | "change"): string {
     return path.join(this.dir, "reports", runId, `${kind}.json`);
@@ -751,6 +773,39 @@ export class FileArtifactStore implements ArtifactStore {
     }
     return text;
   }
+}
+
+/** Security-relevant audit record (ADR-035 A12). */
+export interface AuditEventInput {
+  event: string;
+  workspaceId?: string | null | undefined;
+  tokenId?: string | null | undefined;
+  actor?: string | null | undefined;
+  subjectId?: string | null | undefined;
+  data?: Record<string, unknown> | null | undefined;
+}
+
+export interface AuditEventRecord {
+  id: string;
+  event: string;
+  workspaceId: string | null;
+  tokenId: string | null;
+  actor: string | null;
+  subjectId: string | null;
+  createdAt: string;
+}
+
+export interface RetentionOptions {
+  dryRun?: boolean | undefined;
+  batchSize?: number | undefined;
+  now?: string | undefined;
+}
+
+export interface RetentionReport {
+  dryRun: boolean;
+  githubDeliveries: number;
+  outboxRows: number;
+  auditEvents: number;
 }
 
 /** Worker lease fence (ADR-035 A6): stale-fence writes conflict. */
@@ -994,6 +1049,11 @@ export interface ServerStore {
     pruned: number;
     exhausted: number;
   }>;
+  /** Queryable security audit sink (PostgreSQL adapter only). */
+  recordAuditEvent?(input: AuditEventInput): Promise<void>;
+  listAuditEvents?(limit: number): Promise<AuditEventRecord[]>;
+  /** Batched retention cleanup (ADR-035 R-F/A12, PG single authority). */
+  runRetention?(options: RetentionOptions): Promise<RetentionReport>;
 }
 
 /** CLI token administration (ADR-035 A4): file adapter or Postgres. */

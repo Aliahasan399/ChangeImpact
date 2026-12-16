@@ -181,6 +181,25 @@ model PublicationClaim {
   @@map("publication_claims")
 }
 
+// Security-relevant audit trail (ADR-035 A12): only auth failures,
+// token operations, consent changes, binding changes and publish
+// give-ups. Pino stdout remains the operational log; this table is
+// the queryable evidence sink (dual-sink by design).
+model AuditEvent {
+  id          String   @id @default(uuid())
+  event       String
+  workspaceId String?
+  tokenId     String?
+  actor       String?
+  subjectId   String?
+  data        Json?
+  createdAt   DateTime @default(now())
+
+  @@index([event, createdAt])
+  @@index([createdAt])
+  @@map("audit_events")
+}
+
 // Transactional outbox (ADR-035 R-D/A5): rows are written in the same
 // transaction as the aggregate change; the P8-3 relay publishes them
 // to BullMQ and stamps publishedAt. Payloads carry ids only.
