@@ -1816,7 +1816,7 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
     }
 
     const runRecords: RunRecord[] = [];
-    let runFiles: string[] = [];
+    let runFiles: string[];
     try {
       runFiles = (await fs.readdir(path.join(sourceDir, "runs")))
         .filter((name) => name.endsWith(".json"))
