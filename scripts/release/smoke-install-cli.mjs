@@ -193,7 +193,7 @@ try {
   // Real git-backed analyze run through the installed package (engine + git-intel + report).
   // Git analysis is supported on Windows and Linux only (ADR-030 ABI gate);
   // macOS clean-install still verifies bin, deterministic scan, and Prisma runtime.
-  let analyzeFindings: number | string;
+  let analyzeFindings;
   if (process.platform === "darwin") {
     analyzeFindings = "skipped-darwin-unsupported";
   } else {
