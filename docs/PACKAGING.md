@@ -66,9 +66,10 @@ node scripts/release/smoke-install-cli.mjs release-artifacts/cli
   that no private server package was installed.
 
 The CI `clean-install` job runs these three commands on `ubuntu-latest`,
-`windows-latest`, and `macos-latest` with Node 24 after a frozen install and
-workspace build. Local runs of the same commands are verification evidence,
-not a substitute for CI.
+`windows-latest`, and `macos-15-intel` (Intel macOS; GitHub's hosted arm64
+macOS capacity was unavailable on 2026-12-16) with Node 24 after a frozen
+install and workspace build. Local runs of the same commands are verification
+evidence, not a substitute for CI.
 
 ## Versioning and release flow
 

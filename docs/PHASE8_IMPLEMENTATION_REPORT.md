@@ -33,9 +33,11 @@ its milestone is verified; the final release assessment is added in P8-11.
 - Packaging scripts under `scripts/release/`:
   `pack-cli.mjs`, `verify-cli-packages.mjs`, `smoke-install-cli.mjs`, with
   the closure definition in `cli-closure.mjs`.
-- CI `clean-install` matrix job (Ubuntu, Windows, macOS + Node 24) that builds,
-  packs, verifies, and clean-room installs the tarballs, then exercises the
-  installed bin.
+- CI `clean-install` matrix job (Ubuntu, Windows, Intel macOS `macos-15-intel`
+  + Node 24) that builds, packs, verifies, and clean-room installs the
+  tarballs, then exercises the installed bin. (Hosted arm64 `macos-latest`
+  jobs could not acquire a runner on 2026-12-16; the Intel macOS image
+  provides the macOS clean-install leg.)
 - Contract test `test/release-packaging.test.ts`.
 - Documentation: [`docs/PACKAGING.md`](PACKAGING.md), ADR-035 A20.
 
@@ -83,7 +85,13 @@ Local Windows (`Node v26.5.0`, pnpm 11.9.0; CI Node 24 is authoritative):
   only the git-backed analyze on macOS and still verifies the installed bin,
   deterministic scan, and Prisma dynamic import there; macOS's limitation is
   documented in the CLI README and PACKAGING.md. Ubuntu clean-install passed
-  on `c2eeb68`, confirming the symlink fix. Report package tests: 32 passed.
+  on `c2eeb68`, confirming the symlink fix. Report + packaging tests: 32
+  passed (27 in `packages/report/test` + 5 in `test/release-packaging.test.ts`).
+- **Runner availability follow-up:** hosted `macos-latest` (arm64) clean-install
+  jobs on `ac09564` were cancelled twice without acquiring a runner
+  ("not acquired by Runner ... after multiple attempts", capacity notice).
+  The clean-install matrix now targets `macos-15-intel` for the macOS leg;
+  all other 17 checks on `ac09564` were green.
 
 ### Single-binary evaluation (measured; decision: npm primary)
 

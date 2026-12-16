@@ -12,14 +12,14 @@ never assume a command succeeded or failed.
 | Current milestone | P8-7 CLI npm packaging + single-binary evaluation |
 | Current branch | `feat/phase8-p8-7-cli-packaging` |
 | Base commit | `1d4cdc2` (P8-6 follow-up merge; exact-head CI 12/12; post-merge CI 6/6) |
-| Last verified task | P8-7 implementation + review/CI fixes: tool-version constants 1.0.0 + goldens + report assertion; POSIX bin symlink guard; smoke arg/cleanup; macOS clean-install skips unsupported Git analyze (scan/Prisma runtime still verified; Windows/Linux run analyze); docs/README updated |
-| Uncommitted changes | P8-7 CI follow-up files (this commit) |
-| Tests last run | P8-7 `c96de94`: CI 14/18 (4 Unix clean-install symlink failures). `c2eeb68`: Linux clean-install passed; other CI test legs failed on report test 0.1.0 assertion + macOS clean-install analyze platform. Fix pass local: report package 32 passed; fixture-c/d/e + repo-intel scan + closure 30 passed +1 skipped; engine package 123 passed + 1 flaky timeout (failing change-analysis test passed isolated 8/8); closure+CLI 17 passed; pack 10 tarballs (362,883 B), verify + smoke green |
+| Last verified task | P8-7 implementation + review/CI fixes: tool-version constants 1.0.0 + goldens + report assertion; POSIX bin symlink guard; smoke arg/cleanup; macOS clean-install skips unsupported Git analyze (scan/Prisma runtime still verified; Windows/Linux run analyze); clean-install macOS leg switched to `macos-15-intel` after arm64 runner acquisition failures; docs/README updated |
+| Uncommitted changes | P8-7 runner-availability + docs count follow-up (this commit) |
+| Tests last run | P8-7 `c96de94`: CI 14/18 (4 Unix clean-install symlink failures). `c2eeb68`: report test assertion + macOS analyze failures; Linux clean-install passed. `ac09564`: 17/18 green (all test/Windows/Linux/e2e/postgres/Windows+Linux clean-install); macos arm64 job cancelled before acquisition twice (infra capacity). Local: report 27 + packaging 5 = 32 passed; fixture-c/d/e + repo-intel scan + packaging 30 passed +1 skipped; CLI+closure 17 passed; engine 123 passed + 1 flaky timeout (passed isolated 8/8); lint/typecheck clean; node --check scripts; pack 10 tarballs (362,883 B), verify + local smoke green |
 | Last passing commit | `1d4cdc2` (P8-6 follow-up merge; CI 12/12 + post-merge 6/6) |
-| Reviewer status | P8-7 first review CHANGES REQUIRED → fix pass `c2eeb68`; confirmation APPROVE on `c2eeb68` and CI follow-up delta pending final commit |
+| Reviewer status | P8-7 first review CHANGES REQUIRED → fixes → confirmation APPROVE on `ac09564` (one Low doc count fixed in this commit) |
 | PR status | #58 open |
-| CI status | `c96de94` 14/18; `c2eeb68` failures fixed in follow-up commit → exact-head CI pending |
-| Next exact action | Push final P8-7 fix → confirmation on final SHA + 18-check CI green → merge → P8-8 |
+| CI status | `ac09564` 17/18 green; macos arm64 runner never acquired; `macos-15-intel` follow-up commit CI pending |
+| Next exact action | Push `macos-15-intel` follow-up → exact-head 18-check CI green → merge → P8-8 |
 | Known blockers | npm `@changeimpact` scope ownership/trusted-publisher config unavailable (no publication attempted); local Node 26 vs CI Node 24 (CI authoritative) |
 
 ## Milestone log
