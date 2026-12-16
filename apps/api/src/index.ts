@@ -1,7 +1,11 @@
 #!/usr/bin/env node
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { PostgresServerStore } from "@changeimpact/postgres-store";
+import {
+  OutboxRelay,
+  PostgresServerStore,
+  createRedisConnection,
+} from "@changeimpact/postgres-store";
 import {
   FileServerStore,
   type ServerStore,
@@ -12,6 +16,14 @@ import type { GitHubDispatcher } from "./github-dispatcher.js";
 
 export { buildApp, assertDataDirOutsideRepositories } from "./app.js";
 export { loadApiConfig, ApiConfigError, type ApiConfig } from "./config.js";
+export {
+  AnalysisService,
+  type SubmitAnalysisInput,
+} from "./analysis-service.js";
+export {
+  GitHubDispatcher,
+  type GitHubDispatcherOptions,
+} from "./github-dispatcher.js";
 
 export async function main(): Promise<number> {
   let config;
@@ -68,9 +80,11 @@ export async function main(): Promise<number> {
     }
     return 2;
   }
+  let relay: OutboxRelay | undefined;
   try {
     const app = buildApp({ store, config });
     const shutdown = async (): Promise<void> => {
+      await relay?.stop().catch(() => undefined);
       await app.close();
       if (config.storage === "postgres") {
         await (store as PostgresServerStore).close();
@@ -79,7 +93,26 @@ export async function main(): Promise<number> {
     const dispatcher = (
       app as unknown as { githubDispatcher?: GitHubDispatcher }
     ).githubDispatcher;
-    dispatcher?.start();
+    if (config.storage === "postgres") {
+      // Queue mode (ADR-035 A1/R-D): the API relays outbox rows to
+      // BullMQ; execution and GitHub dispatch happen in the worker.
+      relay = new OutboxRelay(
+        store as PostgresServerStore,
+        createRedisConnection(
+          config.redisUrl ?? "redis://127.0.0.1:6379",
+        ),
+        {
+          onError: (error: unknown) => {
+            process.stderr.write(
+              `${JSON.stringify({ event: "outbox.relay_error", errorName: error instanceof Error ? error.name : "unknown" })}\n`,
+            );
+          },
+        },
+      );
+      relay.start();
+    } else {
+      dispatcher?.start();
+    }
     process.once("SIGTERM", () => {
       void shutdown();
     });
@@ -89,6 +122,7 @@ export async function main(): Promise<number> {
     await app.listen({ host: config.host, port: config.port });
   } catch (error) {
     // Never leak the PG pool on build/listen failure (LOW-7 review).
+    await relay?.stop().catch(() => undefined);
     if (config.storage === "postgres") {
       await (store as PostgresServerStore).close().catch(() => undefined);
     }

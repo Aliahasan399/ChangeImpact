@@ -58,6 +58,9 @@ export interface SubmitAnalysisInput {
   retryInterrupted?: boolean | undefined;
 }
 
+const LEASE_MS = 60_000;
+const LEASE_LOST = Symbol("lease-lost");
+
 export class AnalysisService {
   private active = 0;
   private readonly waiters: Array<() => void> = [];
@@ -71,7 +74,18 @@ export class AnalysisService {
     private readonly store: ServerStore,
     private readonly maxConcurrent: number,
     private readonly audit: (event: Record<string, unknown>) => void,
+    private readonly options: { queueMode?: boolean } = {},
   ) {}
+
+  /**
+   * Queue mode (PostgreSQL + worker, ADR-035 A1): execution happens
+   * in the worker via the outbox/BullMQ path, so enqueue() is a
+   * no-op and submit() only creates + waits (poll-based, works
+   * cross-process). File mode keeps in-process execution.
+   */
+  private get queueMode(): boolean {
+    return this.options.queueMode === true;
+  }
 
   subscriberCount(runId: string): number {
     return this.subscribers.get(runId)?.size ?? 0;
@@ -96,7 +110,14 @@ export class AnalysisService {
    * (the queued→running CAS in execute is the second guard). Resolves
    * with the terminal record.
    */
-  async submit(input: SubmitAnalysisInput): Promise<RunRecord> {
+  /**
+   * Create-or-replay only (ADR-035 A1 split): no enqueue, no waiting.
+   * In PostgreSQL mode the store transaction also writes the outbox
+   * row the relay publishes; file-mode callers enqueue in-process.
+   */
+  async createRun(
+    input: SubmitAnalysisInput,
+  ): Promise<{ record: RunRecord; created: boolean }> {
     if (
       input.retryInterrupted === true &&
       (!/^[0-9a-f]{40}$/iu.test(input.base) ||
@@ -145,6 +166,11 @@ export class AnalysisService {
         created = retry.created;
       }
     }
+    return { record, created };
+  }
+
+  async submit(input: SubmitAnalysisInput): Promise<RunRecord> {
+    const { record, created } = await this.createRun(input);
     // Register the waiter BEFORE enqueueing and before any further
     // await, so a fast completion can never slip between registration
     // and the terminal re-check below (lost-wakeup fix, P7-3 review).
@@ -255,6 +281,7 @@ export class AnalysisService {
     canonicalPath: string,
     scanConfig?: ScanConfigInput,
   ): void {
+    if (this.queueMode) return;
     void this.execute(record, canonicalPath, scanConfig).catch((error: unknown) => {
       this.audit({
         event: "analysis.enqueue_error",
@@ -327,82 +354,174 @@ export class AnalysisService {
         }
         throw error;
       }
-
-      const onStage = async (stage: AnalysisStage): Promise<void> => {
-        await this.emit(record.workspaceId, record.id, {
-          type: "stage",
-          stage,
-          stageIndex: ANALYSIS_STAGES.indexOf(stage),
-          stageCount: ANALYSIS_STAGES.length,
-        });
-      };
-
-      const result = await runChangeAnalysis({
-        root: canonicalPath,
-        base: fresh.base,
-        head: fresh.worktree ? "WORKING_TREE" : (fresh.head ?? "HEAD"),
-        comparison: fresh.comparison,
-        ...(fresh.includeUntracked
-          ? { gitConfig: { includeUntracked: true } }
-          : {}),
-        ...(scanConfig !== undefined ? { scanConfig } : {}),
-        onStage,
-      });
-      const reports = buildAnalysisReports(result);
-      await this.store.saveReports(
-        fresh.id,
-        stringifyImpactReport(reports.impactReport),
-        stringifyChangeReport(reports.changeReport),
-      );
-      const scan = reports.impactReport.scan;
-      // Terminal event persisted BEFORE the completed transition (review
-      // MEDIUM-LOW): a terminal snapshot never lacks its done event.
-      await this.emit(record.workspaceId, record.id, { type: "done" });
-      await this.store.transitionRun(record.workspaceId, record.id, "completed", {
-        completedAt: new Date().toISOString(),
-        analysisId: result.analysisId,
-        partial: scan.partial,
-        summary: {
-          findingCount: scan.findingCount,
-          evidenceCount: scan.evidenceCount,
-          gapCount: scan.gapCount,
-          recommendationCount: scan.recommendationCount,
-          testGapCount: scan.testGapCount,
-          riskAssessmentCount: scan.riskAssessmentCount,
-        },
-      });
-      this.audit({
-        event: "analysis.completed",
-        runId: record.id,
-        analysisId: result.analysisId,
-      });
+      await this.runEngine(fresh, canonicalPath, scanConfig, undefined);
     } catch (error) {
-      const code = isChangeImpactError(error)
-        ? error.code
-        : error instanceof ServerStoreError
-          ? error.code
-          : "E_ANALYSIS";
-      try {
-        await this.emit(record.workspaceId, record.id, {
-          type: "error",
-          code,
-        });
-        await this.store.transitionRun(record.workspaceId, record.id, "failed", {
-          completedAt: new Date().toISOString(),
-          errorCode: code,
-        });
-      } catch {
-        // Already terminal (e.g. cancelled mid-flight race): audit only.
-      }
-      this.audit({
-        event: "analysis.failed",
-        runId: record.id,
-        code,
-        errorName: error instanceof Error ? error.name : "unknown",
-      });
+      await this.failRun(record.workspaceId, record.id, error);
     } finally {
       release?.();
       await this.notifyCompletion(record);
     }
+  }
+
+  /**
+   * Worker entry (ADR-035 A1): claim the run under a lease, then
+   * execute it. Memory-only execution args are re-derived here:
+   * canonicalPath from the repository record, scanConfig from the
+   * persisted effective-config snapshot. False when the claim was
+   * lost (already executed/cancelled elsewhere). Concurrency is
+   * bounded by the queue worker, not the in-process semaphore.
+   */
+  async executeClaimedRun(
+    workspaceId: string,
+    runId: string,
+    claimedBy: string,
+  ): Promise<boolean> {
+    const claimed = await this.store.claimRun(
+      workspaceId,
+      runId,
+      claimedBy,
+      new Date(Date.now() + LEASE_MS).toISOString(),
+    );
+    if (claimed === null) return false;
+    let leaseLost = false;
+    const heartbeat = setInterval(() => {
+      void this.store
+        .heartbeatRun(
+          workspaceId,
+          runId,
+          claimedBy,
+          claimed.fenceToken ?? 0,
+          new Date(Date.now() + LEASE_MS).toISOString(),
+        )
+        .then((ok) => {
+          if (!ok) leaseLost = true;
+        })
+        .catch(() => {
+          leaseLost = true;
+        });
+    }, 10_000);
+    heartbeat.unref?.();
+    try {
+      const repo = await this.store.getRepository(
+        workspaceId,
+        claimed.apiRepositoryId,
+      );
+      if (repo === null) {
+        await this.failRun(
+          workspaceId,
+          runId,
+          new ChangeImpactError(
+            "E_REPO_NOT_FOUND",
+            "Run repository is no longer registered.",
+          ),
+        );
+        return true;
+      }
+      await this.runEngine(
+        claimed,
+        repo.canonicalPath,
+        claimed.effectiveScanConfig ?? undefined,
+        () => {
+          if (leaseLost) throw LEASE_LOST;
+        },
+      );
+      return true;
+    } catch (error) {
+      if (error === LEASE_LOST) {
+        this.audit({ event: "analysis.lease_lost", runId, claimedBy });
+        return true;
+      }
+      await this.failRun(workspaceId, runId, error);
+      return true;
+    } finally {
+      clearInterval(heartbeat);
+      await this.notifyCompletion(claimed);
+    }
+  }
+
+  private async runEngine(
+    fresh: RunRecord,
+    canonicalPath: string,
+    scanConfig: ScanConfigInput | undefined,
+    onStageExtra: (() => void) | undefined,
+  ): Promise<void> {
+    const onStage = async (stage: AnalysisStage): Promise<void> => {
+      onStageExtra?.();
+      await this.emit(fresh.workspaceId, fresh.id, {
+        type: "stage",
+        stage,
+        stageIndex: ANALYSIS_STAGES.indexOf(stage),
+        stageCount: ANALYSIS_STAGES.length,
+      });
+    };
+    const result = await runChangeAnalysis({
+      root: canonicalPath,
+      base: fresh.base,
+      head: fresh.worktree ? "WORKING_TREE" : (fresh.head ?? "HEAD"),
+      comparison: fresh.comparison,
+      ...(fresh.includeUntracked
+        ? { gitConfig: { includeUntracked: true } }
+        : {}),
+      ...(scanConfig !== undefined ? { scanConfig } : {}),
+      onStage,
+    });
+    const reports = buildAnalysisReports(result);
+    await this.store.saveReports(
+      fresh.id,
+      stringifyImpactReport(reports.impactReport),
+      stringifyChangeReport(reports.changeReport),
+    );
+    const scan = reports.impactReport.scan;
+    // Terminal event persisted BEFORE the completed transition (review
+    // MEDIUM-LOW): a terminal snapshot never lacks its done event.
+    await this.emit(fresh.workspaceId, fresh.id, { type: "done" });
+    await this.store.transitionRun(fresh.workspaceId, fresh.id, "completed", {
+      completedAt: new Date().toISOString(),
+      analysisId: result.analysisId,
+      partial: scan.partial,
+      summary: {
+        findingCount: scan.findingCount,
+        evidenceCount: scan.evidenceCount,
+        gapCount: scan.gapCount,
+        recommendationCount: scan.recommendationCount,
+        testGapCount: scan.testGapCount,
+        riskAssessmentCount: scan.riskAssessmentCount,
+      },
+    });
+    this.audit({
+      event: "analysis.completed",
+      runId: fresh.id,
+      analysisId: result.analysisId,
+    });
+  }
+
+  private async failRun(
+    workspaceId: string,
+    runId: string,
+    error: unknown,
+  ): Promise<void> {
+    const code = isChangeImpactError(error)
+      ? error.code
+      : error instanceof ServerStoreError
+        ? error.code
+        : "E_ANALYSIS";
+    try {
+      await this.emit(workspaceId, runId, {
+        type: "error",
+        code,
+      });
+      await this.store.transitionRun(workspaceId, runId, "failed", {
+        completedAt: new Date().toISOString(),
+        errorCode: code,
+      });
+    } catch {
+      // Already terminal (e.g. cancelled mid-flight race): audit only.
+    }
+    this.audit({
+      event: "analysis.failed",
+      runId,
+      code,
+      errorName: error instanceof Error ? error.name : "unknown",
+    });
   }
 }

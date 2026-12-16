@@ -486,7 +486,10 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
   const audit = options.audit ?? defaultAudit;
   const analysisService =
     options.analysisService ??
-    new AnalysisService(store, config.maxConcurrentAnalyses, audit);
+    new AnalysisService(store, config.maxConcurrentAnalyses, audit, {
+      queueMode: config.storage === "postgres",
+    });
+  const pollSubscribers = new Map<string, number>();
   const limiter = new FixedWindowRateLimiter();
   const webhookLimiter = new FixedWindowRateLimiter();
   const app = Fastify({ bodyLimit: 1024 * 1024, logger: false });
@@ -1016,7 +1019,11 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
           return;
         }
       }
-      if (analysisService.subscriberCount(record.id) >= 8) {
+      const subscriberCountNow =
+        config.storage === "postgres"
+          ? pollSubscribers.get(record.id) ?? 0
+          : analysisService.subscriberCount(record.id);
+      if (subscriberCountNow >= 8) {
         sendProblem(
           reply,
           429,
@@ -1065,19 +1072,37 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
         // Terminal events close the stream (R-E).
         if (event.type === "done" || event.type === "error") cleanup();
       };
-      const unsubscribe = analysisService.subscribe(record.id, (event) => {
-        if (!live) {
-          buffered.push(event);
-          return;
-        }
-        writeEvent(event);
-      });
+      // PostgreSQL mode: events arrive cross-process from the worker,
+      // so the stream polls listRunEvents instead of subscribing to
+      // in-process pub/sub (ADR-035 A1).
+      const unsubscribe =
+        config.storage === "postgres"
+          ? (): void => undefined
+          : analysisService.subscribe(record.id, (event) => {
+              if (!live) {
+                buffered.push(event);
+                return;
+              }
+              writeEvent(event);
+            });
+      let pollTimer: NodeJS.Timeout | undefined;
+      let pollCounted = false;
       const heartbeat = setInterval(() => write(": hb\n\n"), 15_000);
       heartbeat.unref();
       const cleanup = (): void => {
         if (closed) return;
         closed = true;
         clearInterval(heartbeat);
+        if (pollTimer !== undefined) {
+          clearInterval(pollTimer);
+          pollTimer = undefined;
+        }
+        if (pollCounted) {
+          pollCounted = false;
+          const remaining = (pollSubscribers.get(record.id) ?? 1) - 1;
+          if (remaining <= 0) pollSubscribers.delete(record.id);
+          else pollSubscribers.set(record.id, remaining);
+        }
         unsubscribe();
         try {
           reply.raw.end();
@@ -1123,6 +1148,49 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
       for (const event of buffered) {
         writeEvent(event);
         if (closed) return;
+      }
+      if (config.storage === "postgres") {
+        pollSubscribers.set(
+          record.id,
+          (pollSubscribers.get(record.id) ?? 0) + 1,
+        );
+        pollCounted = true;
+        const poll = async (): Promise<void> => {
+          if (closed) return;
+          try {
+            const events = await store.listRunEvents(
+              principal.workspaceId,
+              record.id,
+              lastSent,
+            );
+            for (const event of events) {
+              writeEvent(event);
+              if (closed) return;
+            }
+            const fresh = await store
+              .getRun(principal.workspaceId, record.id)
+              .catch(() => null);
+            if (
+              fresh !== null &&
+              ["completed", "failed", "cancelled"].includes(fresh.status)
+            ) {
+              const rest = await store
+                .listRunEvents(principal.workspaceId, record.id, lastSent)
+                .catch(() => []);
+              for (const event of rest) {
+                writeEvent(event);
+                if (closed) return;
+              }
+              cleanup();
+            }
+          } catch {
+            // Transient store errors retry on the next tick.
+          }
+        };
+        pollTimer = setInterval(() => {
+          void poll();
+        }, 250);
+        pollTimer.unref?.();
       }
     },
   );

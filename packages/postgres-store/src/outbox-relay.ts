@@ -96,5 +96,6 @@ export class OutboxRelay {
       await queue.close().catch(() => undefined);
     }
     this.queues.clear();
+    await this.connection.quit().catch(() => undefined);
   }
 }
