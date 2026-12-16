@@ -480,6 +480,13 @@ export const RunRecordSchema = z.strictObject({
   errorCode: z.string().min(1).nullable(),
   partial: z.boolean().nullable(),
   summary: RunSummaryCountsSchema.nullable(),
+  effectiveScanConfig: ScanConfigSchema.nullable().optional(),
+  claimedBy: z.string().min(1).nullable().optional(),
+  leaseExpiresAt: z.string().min(1).nullable().optional(),
+  fenceToken: z.number().int().nonnegative().optional(),
+  attempts: z.number().int().nonnegative().optional(),
+  cancelRequestedAt: z.string().min(1).nullable().optional(),
+  deadLetterAt: z.string().min(1).nullable().optional(),
   nextEventSeq: z.number().int().positive(),
   events: z.array(SseEventRecordSchema).max(500),
 });
@@ -514,7 +521,7 @@ export const GITHUB_DELIVERY_STATES = [
 ] as const;
 export type GitHubDeliveryState = (typeof GITHUB_DELIVERY_STATES)[number];
 
-const GITHUB_DELIVERY_TRANSITIONS: Readonly<
+export const GITHUB_DELIVERY_TRANSITIONS: Readonly<
   Record<GitHubDeliveryState, readonly GitHubDeliveryState[]>
 > = {
   queued: ["processing", "waiting-for-mirror", "held", "failed", "superseded"],
@@ -572,6 +579,10 @@ export const GitHubDeliveryRecordSchema = z.strictObject({
   publishedAt: z.string().min(1).nullable().optional(),
   publishAttempts: z.number().int().nonnegative().optional(),
   annotationsSent: z.number().int().nonnegative().optional(),
+  claimedBy: z.string().min(1).nullable().optional(),
+  leaseExpiresAt: z.string().min(1).nullable().optional(),
+  fenceToken: z.number().int().nonnegative().optional(),
+  nextRetryAt: z.string().min(1).nullable().optional(),
   receivedAt: z.string().min(1),
   updatedAt: z.string().min(1),
 });
@@ -628,7 +639,7 @@ const GITHUB_DELIVERY_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_GITHUB_FILE_BYTES = 16 * 1024 * 1024;
 const MAX_GITHUB_ATTEMPTS = 5;
 
-const RUN_TRANSITIONS: Readonly<Record<RunStatus, readonly RunStatus[]>> = {
+export const RUN_TRANSITIONS: Readonly<Record<RunStatus, readonly RunStatus[]>> = {
   queued: ["running", "cancelled", "failed"],
   running: ["completed", "failed"],
   completed: [],
@@ -671,8 +682,316 @@ function sha256Hex(value: string): string {
   return createHash("sha256").update(value, "utf8").digest("hex");
 }
 
-export class FileServerStore {
+const UUID_SHAPE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+
+/**
+ * Report artifacts live outside the metadata store (ADR-035 R-B): the
+ * file-backed implementation writes the report pair under the server
+ * data dir; database adapters keep only hashes/lengths in rows.
+ */
+export interface ArtifactStore {
+  saveReports(
+    runId: string,
+    impactJson: string,
+    changeJson: string,
+  ): Promise<void>;
+  loadReportText(
+    runId: string,
+    kind: "impact" | "change",
+  ): Promise<string | null>;
+}
+
+export class FileArtifactStore implements ArtifactStore {
+  constructor(readonly dir: string) {}
+
+  private reportPath(runId: string, kind: "impact" | "change"): string {
+    return path.join(this.dir, "reports", runId, `${kind}.json`);
+  }
+
+  /**
+   * Persist the report pair. The two files are NOT atomic as a pair:
+   * readers must gate on run status `completed` (and treat a missing
+   * half as corrupt), never on file existence alone (P6-3 contract).
+   */
+  async saveReports(
+    runId: string,
+    impactJson: string,
+    changeJson: string,
+  ): Promise<void> {
+    for (const text of [impactJson, changeJson]) {
+      if (Buffer.byteLength(text, "utf8") > MAX_REPORT_BYTES) {
+        throw new ServerStoreError(
+          "STORE_TOO_LARGE",
+          "Report artifact exceeds the size limit.",
+        );
+      }
+    }
+    await writeTextAtomic(this.reportPath(runId, "impact"), impactJson);
+    await writeTextAtomic(this.reportPath(runId, "change"), changeJson);
+  }
+
+  async loadReportText(
+    runId: string,
+    kind: "impact" | "change",
+  ): Promise<string | null> {
+    if (!UUID_SHAPE.test(runId)) return null;
+    const file = this.reportPath(runId, kind);
+    const stat = await fs.stat(file).catch((error: unknown) => {
+      if ((error as { code?: unknown }).code === "ENOENT") return null;
+      throw corruptError();
+    });
+    if (stat === null) return null;
+    if (!stat.isFile() || stat.size > MAX_REPORT_BYTES) throw corruptError();
+    const text = await fs.readFile(file, "utf8").catch(() => {
+      throw corruptError();
+    });
+    if (Buffer.byteLength(text, "utf8") > MAX_REPORT_BYTES) {
+      throw corruptError();
+    }
+    return text;
+  }
+}
+
+export interface ListRunsPageCursor {
+  createdAt: string;
+  runId: string;
+}
+
+export interface ListRunsPageInput {
+  cursor?: ListRunsPageCursor | null | undefined;
+  limit: number;
+  status?: RunStatus | undefined;
+  repositoryId?: string | undefined;
+}
+
+export interface ListRunsPageResult {
+  runs: RunRecord[];
+  nextCursor: ListRunsPageCursor | null;
+  corruptRunCount: number;
+}
+
+export type RunTransitionPatch = Partial<
+  Pick<
+    RunRecord,
+    | "startedAt"
+    | "completedAt"
+    | "analysisId"
+    | "errorCode"
+    | "partial"
+    | "summary"
+    | "effectiveScanConfig"
+    | "claimedBy"
+    | "leaseExpiresAt"
+    | "fenceToken"
+    | "attempts"
+    | "cancelRequestedAt"
+    | "deadLetterAt"
+  >
+>;
+
+export interface GitHubDeliveryPatch {
+  state?: GitHubDeliveryState | undefined;
+  attempts?: number | undefined;
+  lastErrorCode?: string | null | undefined;
+  runId?: string | null | undefined;
+  semanticKey?: string | null | undefined;
+  effectiveConfig?: GitHubEffectiveConfigRecord | null | undefined;
+  outcome?:
+    | {
+        kind: "completed" | "unsupported" | "failed";
+        reason: string | null;
+        conclusion: "success" | "failure" | "neutral" | null;
+      }
+    | null
+    | undefined;
+  checkRunId?: number | null | undefined;
+  commentId?: number | null | undefined;
+  publishedAt?: string | null | undefined;
+  publishAttempts?: number | undefined;
+  annotationsSent?: number | undefined;
+  headSha?: string | undefined;
+  baseSha?: string | undefined;
+  draft?: boolean | undefined;
+}
+
+/**
+ * Storage abstraction consumed by the API server (ADR-035 R-A/A4).
+ * Token creation stays CLI-only via {@link TokenAdminStore}; the API
+ * surface needs verification only. Claim/heartbeat/requeue operations
+ * are worker-facing (ADR-035 A2/A6/A16) and DB-atomic in the Postgres
+ * adapter; the file adapter serializes them under its store lock.
+ */
+export interface ServerStore {
+  init(): Promise<{ workspaceId: string }>;
+  validateReady(): Promise<void>;
+  workspaceId(): Promise<string>;
+  cursorKey(): Promise<string>;
+  verifyToken(rawToken: string): Promise<TokenPrincipal | null>;
+  registerRepository(input: {
+    workspaceId: string;
+    canonicalPath: string;
+    canonicalKey: string;
+    gitRepositoryId: string;
+    displayName: string;
+  }): Promise<{ record: RepositoryRecord; created: boolean }>;
+  listRepositories(workspaceId: string): Promise<RepositoryRecord[]>;
+  getRepository(
+    workspaceId: string,
+    id: string,
+  ): Promise<RepositoryRecord | null>;
+  createRunIdempotent(input: {
+    workspaceId: string;
+    apiRepositoryId: string;
+    gitRepositoryId: string;
+    base: string;
+    head: string | null;
+    worktree: boolean;
+    comparison: "merge-base" | "direct";
+    includeUntracked: boolean;
+    requestHash: string;
+    idempotencyKeyHash: string;
+    effectiveScanConfig?: ScanConfig | null | undefined;
+  }): Promise<{ record: RunRecord; created: boolean }>;
+  getRun(workspaceId: string, runId: string): Promise<RunRecord | null>;
+  listRunIndex(workspaceId: string): Promise<RunIndexEntry[]>;
+  listRunsPage(
+    workspaceId: string,
+    input: ListRunsPageInput,
+  ): Promise<ListRunsPageResult>;
+  transitionRun(
+    workspaceId: string,
+    runId: string,
+    to: RunStatus,
+    patch?: RunTransitionPatch,
+  ): Promise<RunRecord>;
+  claimRun(
+    workspaceId: string,
+    runId: string,
+    claimedBy: string,
+    leaseExpiresAt: string,
+  ): Promise<RunRecord | null>;
+  heartbeatRun(
+    workspaceId: string,
+    runId: string,
+    claimedBy: string,
+    fenceToken: number,
+    leaseExpiresAt: string,
+  ): Promise<boolean>;
+  requeueExpiredRun(
+    workspaceId: string,
+    runId: string,
+    now: string,
+  ): Promise<RunRecord | null>;
+  appendEvent(
+    workspaceId: string,
+    runId: string,
+    event: {
+      type: SseEventRecord["type"];
+      stage?: string | undefined;
+      stageIndex?: number | undefined;
+      stageCount?: number | undefined;
+      code?: string | undefined;
+    },
+  ): Promise<SseEventRecord>;
+  listRunEvents(
+    workspaceId: string,
+    runId: string,
+    afterSeq: number,
+  ): Promise<SseEventRecord[]>;
+  saveReports(
+    runId: string,
+    impactJson: string,
+    changeJson: string,
+  ): Promise<void>;
+  loadReportText(
+    runId: string,
+    kind: "impact" | "change",
+  ): Promise<string | null>;
+  recordGitHubDelivery(
+    input: NewGitHubDelivery,
+  ): Promise<{
+    record: GitHubDeliveryRecord;
+    deduplicated: boolean;
+    requeued: boolean;
+  }>;
+  getGitHubDelivery(
+    deliveryId: string,
+    workspaceId?: string,
+  ): Promise<GitHubDeliveryRecord | null>;
+  listGitHubDeliveries(
+    states?: readonly GitHubDeliveryState[],
+    limit?: number,
+  ): Promise<GitHubDeliveryRecord[]>;
+  listUnpublishedGitHubDeliveries(
+    limit?: number,
+  ): Promise<GitHubDeliveryRecord[]>;
+  supersedeOpenDeliveriesForPull(
+    workspaceId: string,
+    repositoryId: number,
+    pullNumber: number,
+    headSha?: string,
+  ): Promise<number>;
+  updateGitHubDelivery(
+    deliveryId: string,
+    patch: GitHubDeliveryPatch,
+  ): Promise<GitHubDeliveryRecord | null>;
+  claimDelivery(
+    deliveryId: string,
+    claimedBy: string,
+    leaseExpiresAt: string,
+  ): Promise<GitHubDeliveryRecord | null>;
+  heartbeatDelivery(
+    deliveryId: string,
+    claimedBy: string,
+    fenceToken: number,
+    leaseExpiresAt: string,
+  ): Promise<boolean>;
+  requeueExpiredDelivery(
+    deliveryId: string,
+    now: string,
+  ): Promise<GitHubDeliveryRecord | null>;
+  putGitHubBinding(input: {
+    workspaceId: string;
+    githubRepositoryId: number;
+    apiRepositoryId: string;
+  }): Promise<GitHubBinding>;
+  listGitHubBindings(workspaceId: string): Promise<GitHubBinding[]>;
+  getGitHubBinding(
+    workspaceId: string,
+    githubRepositoryId: number,
+  ): Promise<GitHubBinding | null>;
+  deleteGitHubBinding(
+    workspaceId: string,
+    githubRepositoryId: number,
+  ): Promise<boolean>;
+  recoverInterruptedRuns(
+    workspaceId: string,
+  ): Promise<{ recovered: number; corrupt: number }>;
+  recoverGitHubDeliveries(): Promise<{
+    recovered: number;
+    pruned: number;
+    exhausted: number;
+  }>;
+}
+
+/** CLI token administration (ADR-035 A4): file adapter or Postgres. */
+export interface TokenAdminStore {
+  init(): Promise<{ workspaceId: string }>;
+  workspaceId(): Promise<string>;
+  listTokens(workspaceId: string): Promise<TokenRecord[]>;
+  createToken(input: {
+    workspaceId: string;
+    scopes: readonly string[];
+    label: string | null;
+    expiresAt: string | null;
+  }): Promise<CreatedToken>;
+  revokeToken(workspaceId: string, tokenId: string): Promise<boolean>;
+}
+
+export class FileServerStore implements ServerStore, TokenAdminStore {
   readonly dir: string;
+  readonly artifacts: FileArtifactStore;
   private initialized = false;
   private tokenCache: {
     mtimeMs: number;
@@ -682,6 +1001,7 @@ export class FileServerStore {
 
   constructor(dir: string) {
     this.dir = dir;
+    this.artifacts = new FileArtifactStore(dir);
   }
 
   private metaPath(): string {
@@ -1080,6 +1400,7 @@ export class FileServerStore {
     includeUntracked: boolean;
     requestHash: string;
     idempotencyKeyHash: string;
+    effectiveScanConfig?: ScanConfig | null | undefined;
   }): Promise<{ record: RunRecord; created: boolean }> {
     if (!this.initialized) await this.init();
     return withStoreLock(this.dir, async () => {
@@ -1125,6 +1446,9 @@ export class FileServerStore {
         errorCode: null,
         partial: null,
         summary: null,
+        ...(input.effectiveScanConfig !== undefined
+          ? { effectiveScanConfig: input.effectiveScanConfig }
+          : {}),
         nextEventSeq: 1,
         events: [],
       };
@@ -1172,16 +1496,80 @@ export class FileServerStore {
       );
   }
 
+  /**
+   * Keyset-paginated run listing (ADR-035 A15/A16): createdAt desc,
+   * runId desc tie-break; corrupt index entries are counted and
+   * skipped. The cursor is a position, so a deleted anchor entry does
+   * not strand the walk.
+   */
+  async listRunsPage(
+    workspaceId: string,
+    input: ListRunsPageInput,
+  ): Promise<ListRunsPageResult> {
+    if (!this.initialized) await this.init();
+    const limit = Math.max(1, Math.min(input.limit, 1000));
+    const entries = (await this.loadRunIndex())
+      .filter(
+        (entry) =>
+          entry.workspaceId === workspaceId &&
+          (input.status === undefined || entry.status === input.status) &&
+          (input.repositoryId === undefined ||
+            entry.apiRepositoryId === input.repositoryId),
+      )
+      .sort((a, b) =>
+        a.createdAt === b.createdAt
+          ? b.runId.localeCompare(a.runId)
+          : b.createdAt.localeCompare(a.createdAt),
+      );
+    let start = 0;
+    if (input.cursor !== undefined && input.cursor !== null) {
+      const cursor = input.cursor;
+      start = entries.findIndex(
+        (entry) =>
+          entry.createdAt < cursor.createdAt ||
+          (entry.createdAt === cursor.createdAt &&
+            entry.runId < cursor.runId),
+      );
+      if (start < 0) start = entries.length;
+    }
+    const runs: RunRecord[] = [];
+    let corruptRunCount = 0;
+    let last: ListRunsPageCursor | null = null;
+    let index = start;
+    while (runs.length < limit && index < entries.length) {
+      const entry = entries[index];
+      index += 1;
+      if (entry === undefined) continue;
+      try {
+        const record = await this.loadRunRecord(entry.runId);
+        if (record.workspaceId !== workspaceId) throw corruptError();
+        if (input.status !== undefined && record.status !== input.status) {
+          continue;
+        }
+        if (
+          input.repositoryId !== undefined &&
+          record.apiRepositoryId !== input.repositoryId
+        ) {
+          continue;
+        }
+        runs.push(record);
+        last = { createdAt: record.createdAt, runId: record.id };
+      } catch {
+        corruptRunCount += 1;
+      }
+    }
+    return {
+      runs,
+      nextCursor: last !== null && index < entries.length ? last : null,
+      corruptRunCount,
+    };
+  }
+
   async transitionRun(
     workspaceId: string,
     runId: string,
     to: RunStatus,
-    patch: Partial<
-      Pick<
-        RunRecord,
-        "startedAt" | "completedAt" | "analysisId" | "errorCode" | "partial" | "summary"
-      >
-    > = {},
+    patch: RunTransitionPatch = {},
   ): Promise<RunRecord> {
     if (!this.initialized) await this.init();
     return withStoreLock(this.dir, async () => {
@@ -1205,6 +1593,140 @@ export class FileServerStore {
         ),
       );
       return next;
+    });
+  }
+
+  private async syncRunIndexStatus(
+    runId: string,
+    status: RunStatus,
+  ): Promise<void> {
+    const entries = await this.loadRunIndex();
+    await this.saveRunIndex(
+      entries.map((entry) =>
+        entry.runId === runId ? { ...entry, status } : entry,
+      ),
+    );
+  }
+
+  /**
+   * Worker claim (ADR-035 A2/A6): queued → running with a fresh fence
+   * and lease. Returns null when the run is absent, foreign-workspace,
+   * or no longer queued — the CAS that makes duplicate job delivery
+   * harmless.
+   */
+  async claimRun(
+    workspaceId: string,
+    runId: string,
+    claimedBy: string,
+    leaseExpiresAt: string,
+  ): Promise<RunRecord | null> {
+    if (!UUID_SHAPE.test(runId)) return null;
+    if (!this.initialized) await this.init();
+    return withStoreLock(this.dir, async () => {
+      const record = await this.getRun(workspaceId, runId);
+      if (record === null || record.status !== "queued") return null;
+      const next: RunRecord = {
+        ...record,
+        status: "running",
+        claimedBy,
+        leaseExpiresAt,
+        fenceToken: (record.fenceToken ?? 0) + 1,
+        attempts: (record.attempts ?? 0) + 1,
+        startedAt: record.startedAt ?? new Date().toISOString(),
+      };
+      await this.saveRunRecord(next);
+      await this.syncRunIndexStatus(runId, "running");
+      return next;
+    });
+  }
+
+  /** Fenced lease renewal; a stale fence can never extend a lease. */
+  async heartbeatRun(
+    workspaceId: string,
+    runId: string,
+    claimedBy: string,
+    fenceToken: number,
+    leaseExpiresAt: string,
+  ): Promise<boolean> {
+    if (!UUID_SHAPE.test(runId)) return false;
+    if (!this.initialized) await this.init();
+    return withStoreLock(this.dir, async () => {
+      const record = await this.getRun(workspaceId, runId);
+      if (
+        record === null ||
+        record.status !== "running" ||
+        record.claimedBy !== claimedBy ||
+        (record.fenceToken ?? 0) !== fenceToken
+      ) {
+        return false;
+      }
+      await this.saveRunRecord({ ...record, leaseExpiresAt });
+      return true;
+    });
+  }
+
+  /**
+   * Privileged lease expiry resolution (ADR-035 A16): clears the
+   * claim, increments the fence, and requeues the run — or fails it
+   * terminally (dead-letter) once the attempt cap is exhausted.
+   */
+  async requeueExpiredRun(
+    workspaceId: string,
+    runId: string,
+    now: string,
+  ): Promise<RunRecord | null> {
+    if (!UUID_SHAPE.test(runId)) return null;
+    if (!this.initialized) await this.init();
+    return withStoreLock(this.dir, async () => {
+      const record = await this.getRun(workspaceId, runId);
+      if (record === null || record.status !== "running") return null;
+      const leaseMs =
+        record.leaseExpiresAt === undefined || record.leaseExpiresAt === null
+          ? Number.NaN
+          : Date.parse(record.leaseExpiresAt);
+      const nowMs = Date.parse(now);
+      if (!Number.isFinite(leaseMs) || !Number.isFinite(nowMs) || leaseMs > nowMs) {
+        return null;
+      }
+      const fenceToken = (record.fenceToken ?? 0) + 1;
+      if ((record.attempts ?? 0) >= 3) {
+        const events = [
+          ...record.events,
+          {
+            seq: record.nextEventSeq,
+            runId: record.id,
+            type: "error" as const,
+            timestamp: now,
+            code: "dead-letter",
+          },
+        ].slice(-MAX_RETAINED_EVENTS);
+        const failed: RunRecord = {
+          ...record,
+          status: "failed",
+          errorCode: "dead-letter",
+          deadLetterAt: now,
+          completedAt: now,
+          claimedBy: null,
+          leaseExpiresAt: null,
+          fenceToken,
+          events,
+          nextEventSeq: record.nextEventSeq + 1,
+        };
+        await this.saveRunRecord(failed);
+        await this.syncRunIndexStatus(runId, "failed");
+        return failed;
+      }
+      const requeued: RunRecord = {
+        ...record,
+        status: "queued",
+        claimedBy: null,
+        leaseExpiresAt: null,
+        fenceToken,
+        startedAt: null,
+      };
+      await this.saveRunRecord(requeued);
+      await this.syncRunIndexStatus(runId, "queued");
+      return requeued;
     });
   }
 
@@ -1266,50 +1788,37 @@ export class FileServerStore {
   }
 
   /**
-   * Persist the report pair. The two files are NOT atomic as a pair:
-   * readers must gate on run status `completed` (and treat a missing
-   * half as corrupt), never on file existence alone (P6-3 contract).
+   * Retained events after `afterSeq` (ADR-035 A1 SSE polling). Absent
+   * or foreign-workspace runs read as an empty page; callers gate on
+   * run existence separately.
    */
+  async listRunEvents(
+    workspaceId: string,
+    runId: string,
+    afterSeq: number,
+  ): Promise<SseEventRecord[]> {
+    const record = await this.getRun(workspaceId, runId);
+    if (record === null) return [];
+    return record.events.filter((event) => event.seq > afterSeq);
+  }
+
+  /** Report pair via the artifact store (ADR-035 R-B facade). */
   async saveReports(
     runId: string,
     impactJson: string,
     changeJson: string,
   ): Promise<void> {
     if (!this.initialized) await this.init();
-    for (const text of [impactJson, changeJson]) {
-      if (Buffer.byteLength(text, "utf8") > MAX_REPORT_BYTES) {
-        throw new ServerStoreError(
-          "STORE_TOO_LARGE",
-          "Report artifact exceeds the size limit.",
-        );
-      }
-    }
-    await writeTextAtomic(this.reportPath(runId, "impact"), impactJson);
-    await writeTextAtomic(this.reportPath(runId, "change"), changeJson);
+    await this.artifacts.saveReports(runId, impactJson, changeJson);
   }
 
   async loadReportText(
     runId: string,
     kind: "impact" | "change",
   ): Promise<string | null> {
-    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(runId)) {
-      return null;
-    }
+    if (!UUID_SHAPE.test(runId)) return null;
     if (!this.initialized) await this.init();
-    const file = this.reportPath(runId, kind);
-    const stat = await fs.stat(file).catch((error: unknown) => {
-      if ((error as { code?: unknown }).code === "ENOENT") return null;
-      throw corruptError();
-    });
-    if (stat === null) return null;
-    if (!stat.isFile() || stat.size > MAX_REPORT_BYTES) throw corruptError();
-    const text = await fs.readFile(file, "utf8").catch(() => {
-      throw corruptError();
-    });
-    if (Buffer.byteLength(text, "utf8") > MAX_REPORT_BYTES) {
-      throw corruptError();
-    }
-    return text;
+    return this.artifacts.loadReportText(runId, kind);
   }
 
   // --- GitHub webhook inbox + bindings (ADR-034 R-H/R-I/R-K) ---
@@ -1401,6 +1910,9 @@ export class FileServerStore {
             publishedAt: null,
             publishAttempts: 0,
             annotationsSent: 0,
+            claimedBy: null,
+            leaseExpiresAt: null,
+            fenceToken: (existing.fenceToken ?? 0) + 1,
             updatedAt: new Date().toISOString(),
           };
           await writeJsonAtomic(this.githubDeliveriesPath(), {
@@ -1627,6 +2139,122 @@ export class FileServerStore {
         ...(patch.baseSha !== undefined ? { baseSha: patch.baseSha } : {}),
         ...(patch.draft !== undefined ? { draft: patch.draft } : {}),
         updatedAt: new Date().toISOString(),
+      };
+      const nextRecords = [...records];
+      nextRecords[index] = parseStoreWrite(GitHubDeliveryRecordSchema, next);
+      await writeJsonAtomic(this.githubDeliveriesPath(), {
+        version: 1,
+        records: nextRecords,
+      });
+      return next;
+    });
+  }
+
+  /**
+   * Worker claim (ADR-035 A2/A16): eligible (queued or
+   * waiting-for-mirror) → processing with a fresh fence and lease.
+   * Same-state patches elsewhere never constitute a claim.
+   */
+  async claimDelivery(
+    deliveryId: string,
+    claimedBy: string,
+    leaseExpiresAt: string,
+  ): Promise<GitHubDeliveryRecord | null> {
+    if (!this.initialized) await this.init();
+    return withStoreLock(this.dir, async () => {
+      const records = await this.loadGitHubDeliveries();
+      const index = records.findIndex((r) => r.deliveryId === deliveryId);
+      if (index < 0) return null;
+      const current = records[index] as GitHubDeliveryRecord;
+      if (current.state !== "queued" && current.state !== "waiting-for-mirror") {
+        return null;
+      }
+      const next: GitHubDeliveryRecord = {
+        ...current,
+        state: "processing",
+        attempts: current.attempts + 1,
+        claimedBy,
+        leaseExpiresAt,
+        fenceToken: (current.fenceToken ?? 0) + 1,
+        updatedAt: new Date().toISOString(),
+      };
+      const nextRecords = [...records];
+      nextRecords[index] = parseStoreWrite(GitHubDeliveryRecordSchema, next);
+      await writeJsonAtomic(this.githubDeliveriesPath(), {
+        version: 1,
+        records: nextRecords,
+      });
+      return next;
+    });
+  }
+
+  /** Fenced delivery lease renewal (ADR-035 A16). */
+  async heartbeatDelivery(
+    deliveryId: string,
+    claimedBy: string,
+    fenceToken: number,
+    leaseExpiresAt: string,
+  ): Promise<boolean> {
+    if (!this.initialized) await this.init();
+    return withStoreLock(this.dir, async () => {
+      const records = await this.loadGitHubDeliveries();
+      const index = records.findIndex((r) => r.deliveryId === deliveryId);
+      if (index < 0) return false;
+      const current = records[index] as GitHubDeliveryRecord;
+      if (
+        current.state !== "processing" ||
+        current.claimedBy !== claimedBy ||
+        (current.fenceToken ?? 0) !== fenceToken
+      ) {
+        return false;
+      }
+      const next: GitHubDeliveryRecord = {
+        ...current,
+        leaseExpiresAt,
+        updatedAt: new Date().toISOString(),
+      };
+      const nextRecords = [...records];
+      nextRecords[index] = parseStoreWrite(GitHubDeliveryRecordSchema, next);
+      await writeJsonAtomic(this.githubDeliveriesPath(), {
+        version: 1,
+        records: nextRecords,
+      });
+      return true;
+    });
+  }
+
+  /**
+   * Privileged delivery lease expiry (ADR-035 A16): requeue to queued
+   * with a fresh fence, or fail terminally at the attempt cap.
+   */
+  async requeueExpiredDelivery(
+    deliveryId: string,
+    now: string,
+  ): Promise<GitHubDeliveryRecord | null> {
+    if (!this.initialized) await this.init();
+    return withStoreLock(this.dir, async () => {
+      const records = await this.loadGitHubDeliveries();
+      const index = records.findIndex((r) => r.deliveryId === deliveryId);
+      if (index < 0) return null;
+      const current = records[index] as GitHubDeliveryRecord;
+      if (current.state !== "processing") return null;
+      const leaseMs =
+        current.leaseExpiresAt === undefined || current.leaseExpiresAt === null
+          ? Number.NaN
+          : Date.parse(current.leaseExpiresAt);
+      const nowMs = Date.parse(now);
+      if (!Number.isFinite(leaseMs) || !Number.isFinite(nowMs) || leaseMs > nowMs) {
+        return null;
+      }
+      const exhausted = current.attempts >= MAX_GITHUB_ATTEMPTS;
+      const next: GitHubDeliveryRecord = {
+        ...current,
+        state: exhausted ? "failed" : "queued",
+        ...(exhausted ? { lastErrorCode: "interrupted-exhausted" } : {}),
+        claimedBy: null,
+        leaseExpiresAt: null,
+        fenceToken: (current.fenceToken ?? 0) + 1,
+        updatedAt: now,
       };
       const nextRecords = [...records];
       nextRecords[index] = parseStoreWrite(GitHubDeliveryRecordSchema, next);
