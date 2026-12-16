@@ -16,6 +16,12 @@ import {
   PostgresServerStore,
   createRedisConnection,
 } from "@changeimpact/postgres-store";
+import {
+  createAuditEmitter,
+  createLogger,
+  createMetrics,
+  metricsAuthorized,
+} from "@changeimpact/observability";
 import { Queue, Worker } from "bullmq";
 
 /**
@@ -89,9 +95,9 @@ export async function main(): Promise<number> {
   // slots — the analysis > github rule is unnecessary here.
   const workerHost = process.env["WORKER_HOST"] ?? "127.0.0.1";
   const workerId = `worker-${process.pid}-${randomUUID().slice(0, 8)}`;
-  const audit = (event: Record<string, unknown>): void => {
-    process.stdout.write(`${JSON.stringify(event)}\n`);
-  };
+  const logger = createLogger({ name: "worker", bindings: { workerId } });
+  const audit = createAuditEmitter(logger);
+  const metrics = createMetrics("worker");
 
   const store = new PostgresServerStore({
     connectionString: config.databaseUrl,
@@ -163,6 +169,16 @@ export async function main(): Promise<number> {
   const githubWorker = new Worker(
     GITHUB_QUEUE,
     async (job) => {
+      if (job.name === "retention") {
+        // Retention cleanup (A12): single PostgreSQL authority,
+        // batched deletes; dry-run via CHANGEIMPACT_RETENTION_DRY_RUN=1.
+        const report = await store.runRetention({
+          dryRun: process.env["CHANGEIMPACT_RETENTION_DRY_RUN"] === "1",
+        });
+        audit({ event: "retention.completed", ...report });
+        metrics.jobs.inc({ queue: "retention", outcome: "completed" });
+        return;
+      }
       if (job.name === "scanner") {
         const nowIso = new Date().toISOString();
         for (const expired of await store.listExpiredRuns(20)) {
@@ -247,7 +263,18 @@ export async function main(): Promise<number> {
     },
   );
   for (const worker of [analysisWorker, githubWorker]) {
+    worker.on("completed", (job) => {
+      metrics.jobs.inc({
+        queue: job?.queueName ?? "unknown",
+        outcome: "completed",
+      });
+    });
     worker.on("failed", (job, error) => {
+      metrics.jobs.inc({
+        queue: job?.queueName ?? "unknown",
+        outcome: "failed",
+      });
+      metrics.errors.inc({ category: "job_failed" });
       audit({
         event: "worker.job_failed",
         queue: job?.queueName ?? "unknown",
@@ -269,6 +296,21 @@ export async function main(): Promise<number> {
       if (url === "/healthz") {
         response.writeHead(200, { "content-type": "application/json" });
         response.end(JSON.stringify({ status: "ok" }));
+        return;
+      }
+      if (url === "/metrics") {
+        if (
+          !metricsAuthorized(
+            request.headers.authorization,
+            config.metricsToken,
+          )
+        ) {
+          response.writeHead(401, { "content-type": "application/json" });
+          response.end(JSON.stringify({ status: "unauthorized" }));
+          return;
+        }
+        response.writeHead(200, { "content-type": metrics.contentType });
+        response.end(await metrics.render());
         return;
       }
       if (url === "/readyz") {
@@ -322,6 +364,20 @@ export async function main(): Promise<number> {
         opts: {
           removeOnComplete: { count: 100 },
           removeOnFail: { count: 1000 },
+        },
+      },
+    );
+    // Daily retention cleanup (R-F/A12): single PG retention
+    // authority; dry-run switchable via env.
+    await githubQueue.upsertJobScheduler(
+      "retention",
+      { every: 24 * 60 * 60 * 1000 },
+      {
+        name: "retention",
+        data: {},
+        opts: {
+          removeOnComplete: { count: 10 },
+          removeOnFail: { count: 20 },
         },
       },
     );

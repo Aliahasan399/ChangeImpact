@@ -63,6 +63,11 @@ export type GitHubBinding = Prisma.GitHubBindingModel
  */
 export type PublicationClaim = Prisma.PublicationClaimModel
 /**
+ * Model AuditEvent
+ * 
+ */
+export type AuditEvent = Prisma.AuditEventModel
+/**
  * Model OutboxEvent
  * 
  */

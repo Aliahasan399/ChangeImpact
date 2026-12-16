@@ -53,6 +53,8 @@ export interface ApiConfig {
   databaseUrl?: string;
   /** Redis for the outbox relay in postgres mode (ADR-035 R-D). */
   redisUrl?: string;
+  /** Optional bearer protecting /metrics when published (A11). */
+  metricsToken?: string;
   host: string;
   port: number;
   maxConcurrentAnalyses: number;
@@ -216,6 +218,10 @@ export function loadApiConfig(
       env["CHANGEIMPACT_REDIS_URL"].trim().length > 0
         ? env["CHANGEIMPACT_REDIS_URL"]
         : "redis://127.0.0.1:6379",
+    ...(env["CHANGEIMPACT_METRICS_TOKEN"] !== undefined &&
+    env["CHANGEIMPACT_METRICS_TOKEN"].trim().length > 0
+      ? { metricsToken: env["CHANGEIMPACT_METRICS_TOKEN"] }
+      : {}),
     host: env["CHANGEIMPACT_SERVER_HOST"] ?? "127.0.0.1",
     port: parsePort(env["CHANGEIMPACT_SERVER_PORT"]),
     maxConcurrentAnalyses,

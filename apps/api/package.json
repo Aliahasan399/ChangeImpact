@@ -23,6 +23,7 @@
     "@changeimpact/core": "workspace:*",
     "@changeimpact/engine": "workspace:*",
     "@changeimpact/git-intel": "workspace:*",
+    "@changeimpact/observability": "workspace:*",
     "@changeimpact/postgres-store": "workspace:*",
     "@changeimpact/report": "workspace:*",
     "@changeimpact/server-store": "workspace:*",

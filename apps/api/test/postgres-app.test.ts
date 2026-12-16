@@ -62,6 +62,29 @@ describePg("buildApp on PostgresServerStore", () => {
       });
       expect(unauthenticated.statusCode).toBe(401);
 
+      // Dual-sink audit (A12): a failed token verification
+      // (bogus bearer) lands in AuditEvent.
+      const bogus = await app.inject({
+        method: "GET",
+        url: "/v1/auth/me",
+        headers: { authorization: "Bearer ci_bogus.token" },
+      });
+      expect(bogus.statusCode).toBe(401);
+      let auditSeen = false;
+      for (let i = 0; i < 50 && !auditSeen; i += 1) {
+        const auditEvents = await store.listAuditEvents(20);
+        auditSeen = auditEvents.some((e) => e.event === "auth.failure");
+        if (!auditSeen) {
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        }
+      }
+      expect(auditSeen).toBe(true);
+
+      // Metrics endpoint is served on the API as well.
+      const metricsRes = await app.inject({ method: "GET", url: "/metrics" });
+      expect(metricsRes.statusCode).toBe(200);
+      expect(metricsRes.body).toContain("changeimpact_http_requests_total");
+
       const me = await app.inject({
         method: "GET",
         url: "/v1/auth/me",

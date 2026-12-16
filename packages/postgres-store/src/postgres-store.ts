@@ -19,6 +19,8 @@ import {
   TokenRecordSchema,
   GITHUB_DELIVERY_TRANSITIONS,
   type ArtifactStore,
+  type AuditEventInput,
+  type AuditEventRecord,
   type CreatedToken,
   type GitHubBinding,
   type LeaseFence,
@@ -29,6 +31,8 @@ import {
   type ListRunsPageResult,
   type NewGitHubDelivery,
   type RepositoryRecord,
+  type RetentionOptions,
+  type RetentionReport,
   type RunIndexEntry,
   type RunRecord,
   type RunStatus,
@@ -60,6 +64,9 @@ const MAX_RETAINED_EVENTS = 500;
 const MAX_RETAINED_EVENT_BYTES = 256 * 1024;
 const MAX_REPORT_BYTES = 64 * 1024 * 1024;
 const DELIVERY_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+const RETENTION_DELIVERY_DAYS = 30;
+const RETENTION_OUTBOX_DAYS = 7;
+const RETENTION_AUDIT_DAYS = 90;
 const UUID_SHAPE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 
@@ -2148,6 +2155,162 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
         data: { attempts: { increment: 1 } },
       })
       .catch(() => undefined);
+  }
+
+  // --- Audit trail + retention cleanup (ADR-035 R-F/A12) ---
+
+  async recordAuditEvent(input: AuditEventInput): Promise<void> {
+    if (!this.initialized) await this.init();
+    await this.prisma.auditEvent.create({
+      data: {
+        event: input.event,
+        workspaceId: input.workspaceId ?? null,
+        tokenId: input.tokenId ?? null,
+        actor: input.actor ?? null,
+        subjectId: input.subjectId ?? null,
+        ...(input.data !== undefined && input.data !== null
+          ? {
+              data: input.data as unknown as Prisma.InputJsonObject,
+            }
+          : {}),
+      },
+    });
+  }
+
+  async listAuditEvents(limit: number): Promise<AuditEventRecord[]> {
+    if (!this.initialized) await this.init();
+    const rows = await this.prisma.auditEvent.findMany({
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: Math.max(1, Math.min(limit, 1000)),
+      select: {
+        id: true,
+        event: true,
+        workspaceId: true,
+        tokenId: true,
+        actor: true,
+        subjectId: true,
+        createdAt: true,
+      },
+    });
+    return rows.map((row) => ({
+      id: row.id,
+      event: row.event,
+      workspaceId: row.workspaceId,
+      tokenId: row.tokenId,
+      actor: row.actor,
+      subjectId: row.subjectId,
+      createdAt: row.createdAt.toISOString(),
+    }));
+  }
+
+  /**
+   * Single PostgreSQL retention authority (A12): terminal GitHub
+   * deliveries older than 30d (updatedAt), published outbox rows
+   * older than 7d, audit events older than 90d. Dry-run reports
+   * counts without deleting; real runs delete in bounded batches.
+   */
+  async runRetention(options: RetentionOptions = {}): Promise<RetentionReport> {
+    if (!this.initialized) await this.init();
+    const now = options.now !== undefined ? new Date(options.now) : new Date();
+    const batchSize = Math.max(1, Math.min(options.batchSize ?? 500, 5000));
+    const dryRun = options.dryRun === true;
+    const deliveryCutoff = new Date(
+      now.getTime() - RETENTION_DELIVERY_DAYS * 24 * 60 * 60 * 1000,
+    );
+    const outboxCutoff = new Date(
+      now.getTime() - RETENTION_OUTBOX_DAYS * 24 * 60 * 60 * 1000,
+    );
+    const auditCutoff = new Date(
+      now.getTime() - RETENTION_AUDIT_DAYS * 24 * 60 * 60 * 1000,
+    );
+    const deliveryWhere: Prisma.GitHubDeliveryWhereInput = {
+      state: { in: ["completed", "failed", "superseded", "held"] },
+      updatedAt: { lt: deliveryCutoff },
+    };
+    const outboxWhere: Prisma.OutboxEventWhereInput = {
+      publishedAt: { lt: outboxCutoff, not: null },
+    };
+    const auditWhere: Prisma.AuditEventWhereInput = {
+      createdAt: { lt: auditCutoff },
+    };
+    if (dryRun) {
+      const [deliveries, outboxRows, auditEvents] = await Promise.all([
+        this.prisma.gitHubDelivery.count({ where: deliveryWhere }),
+        this.prisma.outboxEvent.count({ where: outboxWhere }),
+        this.prisma.auditEvent.count({ where: auditWhere }),
+      ]);
+      return {
+        dryRun: true,
+        githubDeliveries: deliveries,
+        outboxRows,
+        auditEvents,
+      };
+    }
+    const deleteBatched = async (
+      selectIds: () => Promise<string[]>,
+      deleteIds: (ids: string[]) => Promise<number>,
+    ): Promise<number> => {
+      let total = 0;
+      for (let round = 0; round < 10_000; round += 1) {
+        const ids = await selectIds();
+        if (ids.length === 0) break;
+        total += await deleteIds(ids);
+        if (ids.length < batchSize) break;
+      }
+      return total;
+    };
+    const deliveries = await deleteBatched(
+      async () =>
+        (
+          await this.prisma.gitHubDelivery.findMany({
+            where: deliveryWhere,
+            orderBy: [{ updatedAt: "asc" }, { deliveryId: "asc" }],
+            take: batchSize,
+            select: { deliveryId: true },
+          })
+        ).map((row) => row.deliveryId),
+      async (ids) =>
+        (
+          await this.prisma.gitHubDelivery.deleteMany({
+            where: { deliveryId: { in: ids } },
+          })
+        ).count,
+    );
+    const outboxRows = await deleteBatched(
+      async () =>
+        (
+          await this.prisma.outboxEvent.findMany({
+            where: outboxWhere,
+            orderBy: [{ publishedAt: "asc" }, { id: "asc" }],
+            take: batchSize,
+            select: { id: true },
+          })
+        ).map((row) => row.id),
+      async (ids) =>
+        (
+          await this.prisma.outboxEvent.deleteMany({
+            where: { id: { in: ids } },
+          })
+        ).count,
+    );
+    const auditEvents = await deleteBatched(
+      async () =>
+        (
+          await this.prisma.auditEvent.findMany({
+            where: auditWhere,
+            orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+            take: batchSize,
+            select: { id: true },
+          })
+        ).map((row) => row.id),
+      async (ids) =>
+        (
+          await this.prisma.auditEvent.deleteMany({
+            where: { id: { in: ids } },
+          })
+        ).count,
+    );
+    return { dryRun: false, githubDeliveries: deliveries, outboxRows, auditEvents };
   }
 
   // --- Recovery (ADR-035 A3: Postgres boot recovery is a no-op) ---

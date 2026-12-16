@@ -81,6 +81,14 @@ import Fastify, {
 } from "fastify";
 import { AnalysisService } from "./analysis-service.js";
 import { buildEffectiveConfig, GitHubDispatcher } from "./github-dispatcher.js";
+import {
+  createAuditEmitter,
+  createLogger,
+  createMetrics,
+  metricsAuthorized,
+  routeTemplate,
+  statusClass,
+} from "@changeimpact/observability";
 import { decodeCursor, encodeCursor } from "./cursor.js";
 import {
   FixedWindowRateLimiter,
@@ -418,9 +426,18 @@ function projectGraph(
   };
 }
 
-function defaultAudit(event: Record<string, unknown>): void {
-  process.stdout.write(`${JSON.stringify(event)}\n`);
-}
+/** Security-relevant audit events dual-written to PostgreSQL (A12). */
+const SECURITY_AUDIT_EVENTS = new Set<string>([
+  "auth.failure",
+  "token.created",
+  "token.revoked",
+  "ai.consent.granted",
+  "ai.consent.revoked",
+  "github.binding.created",
+  "github.binding.deleted",
+  "github.publish_failed",
+  "analysis.retry_manual",
+]);
 
 async function canonicalizePath(target: string): Promise<string> {
   const absolute = path.resolve(target);
@@ -484,7 +501,49 @@ function toRepositoryResponse(record: RepositoryRecord) {
 
 export function buildApp(options: BuildAppOptions): FastifyInstance {
   const { store, config } = options;
-  const audit = options.audit ?? defaultAudit;
+  const logger = createLogger({ name: "api" });
+  const metrics = createMetrics("api");
+  const baseAudit =
+    options.audit ?? createAuditEmitter(logger);
+  // Dual-sink audit (A12): security-relevant events go to the
+  // queryable AuditEvent table in PostgreSQL as well as Pino stdout.
+  // Field extraction is explicit — never copies arbitrary payloads.
+  const audit = (event: Record<string, unknown>): void => {
+    baseAudit(event);
+    const name = typeof event["event"] === "string" ? event["event"] : "";
+    if (
+      SECURITY_AUDIT_EVENTS.has(name) &&
+      typeof store.recordAuditEvent === "function"
+    ) {
+      void store
+        .recordAuditEvent({
+          event: name,
+          workspaceId:
+            typeof event["workspaceId"] === "string"
+              ? event["workspaceId"]
+              : null,
+          tokenId:
+            typeof event["tokenId"] === "string"
+              ? event["tokenId"]
+              : null,
+          actor: "api",
+          subjectId:
+            typeof event["runId"] === "string"
+              ? event["runId"]
+              : typeof event["deliveryId"] === "string"
+                ? event["deliveryId"]
+                : typeof event["githubRepositoryId"] === "number"
+                  ? String(event["githubRepositoryId"])
+                  : typeof event["repositoryId"] === "string"
+                    ? event["repositoryId"]
+                    : null,
+          ...(typeof event["code"] === "string"
+            ? { data: { code: event["code"] } }
+            : {}),
+        })
+        .catch(() => undefined);
+    }
+  };
   const analysisService =
     options.analysisService ??
     new AnalysisService(store, config.maxConcurrentAnalyses, audit, {
@@ -514,6 +573,24 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
   }
 
   // CORS allowlist + security headers (ADR-033 §3). Never wildcard.
+  // Low-cardinality HTTP metrics (A11): route templates only, never
+  // raw URLs; recorded for every response including 4xx/5xx.
+  app.addHook("onResponse", async (request, reply) => {
+    const route = routeTemplate(request.routeOptions?.url ?? undefined);
+    const method = request.method;
+    metrics.httpRequests.inc({
+      method,
+      route,
+      status_class: statusClass(reply.statusCode),
+    });
+    metrics.httpDuration.observe(
+      { method, route },
+      reply.elapsedTime / 1000,
+    );
+    if (reply.statusCode >= 500) {
+      metrics.errors.inc({ category: "http_5xx" });
+    }
+  });
   app.addHook("onRequest", async (request, reply) => {
     reply.header("x-content-type-options", "nosniff");
     reply.header("cache-control", "no-store");
@@ -678,6 +755,20 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
   app.setNotFoundHandler((request, reply) => {
     sendProblem(reply, 404, "not_found", "Not Found", "Resource not found.");
     void request;
+  });
+
+  app.get("/metrics", async (request, reply) => {
+    if (
+      !metricsAuthorized(
+        request.headers.authorization,
+        config.metricsToken,
+      )
+    ) {
+      return sendProblem(reply, 401, "unauthorized", "Unauthorized", "Metrics require a bearer token.");
+    }
+    return reply
+      .header("content-type", metrics.contentType)
+      .send(await metrics.render());
   });
 
   app.get("/health", async (_request, reply) => {

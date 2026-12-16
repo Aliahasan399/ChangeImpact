@@ -60,6 +60,7 @@ export const ModelName = {
   GitHubDelivery: 'GitHubDelivery',
   GitHubBinding: 'GitHubBinding',
   PublicationClaim: 'PublicationClaim',
+  AuditEvent: 'AuditEvent',
   OutboxEvent: 'OutboxEvent'
 } as const
 
@@ -235,6 +236,20 @@ export const PublicationClaimScalarFieldEnum = {
 } as const
 
 export type PublicationClaimScalarFieldEnum = (typeof PublicationClaimScalarFieldEnum)[keyof typeof PublicationClaimScalarFieldEnum]
+
+
+export const AuditEventScalarFieldEnum = {
+  id: 'id',
+  event: 'event',
+  workspaceId: 'workspaceId',
+  tokenId: 'tokenId',
+  actor: 'actor',
+  subjectId: 'subjectId',
+  data: 'data',
+  createdAt: 'createdAt'
+} as const
+
+export type AuditEventScalarFieldEnum = (typeof AuditEventScalarFieldEnum)[keyof typeof AuditEventScalarFieldEnum]
 
 
 export const OutboxEventScalarFieldEnum = {

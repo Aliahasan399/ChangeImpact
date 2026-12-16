@@ -1022,6 +1022,148 @@ describePg("PostgresServerStore (disposable PostgreSQL)", () => {
     expect(events.some((e) => e.code === "cancelled")).toBe(true);
   });
 
+  it("records and lists security audit events", async () => {
+    const marker = `audit-test-${randomUUID()}`;
+    await store.recordAuditEvent({
+      event: marker,
+      workspaceId,
+      tokenId: "tok-1",
+      actor: "api",
+      subjectId: "subj-1",
+      data: { code: "test-code" },
+    });
+    const events = await store.listAuditEvents(50);
+    const found = events.find((e) => e.event === marker);
+    expect(found).toBeDefined();
+    expect(found?.tokenId).toBe("tok-1");
+    expect(found?.workspaceId).toBe(workspaceId);
+    expect(found?.subjectId).toBe("subj-1");
+  });
+
+  it("runRetention respects dry-run and enforces age cutoffs", async () => {
+    const now = new Date("2026-06-01T00:00:00.000Z");
+    const daysAgo = (days: number): Date =>
+      new Date(now.getTime() - days * 24 * 60 * 60 * 1000);
+    const pool = new pg.Pool({
+      connectionString: DATABASE_URL as string,
+    });
+    // Old delivery (terminal, updated 40d ago) and fresh one.
+    const oldDelivery = randomUUID();
+    const freshDelivery = randomUUID();
+    // Insert both first, THEN backdate: recording a later delivery
+    // triggers the in-band prune for terminal rows older than 30d.
+    for (const [deliveryId, repoId] of [
+      [oldDelivery, 9500],
+      [freshDelivery, 9501],
+    ] as const) {
+      await store.recordGitHubDelivery({
+        deliveryId,
+        workspaceId,
+        installationId: 42,
+        repositoryId: repoId + Math.floor(Math.random() * 1000),
+        pullNumber: 1,
+        action: "opened",
+        draft: false,
+        baseSha: "a".repeat(40),
+        headSha: "b".repeat(40),
+        baseRepositoryId: repoId,
+        headRepositoryId: null,
+      });
+    }
+    for (const [deliveryId, ageDays] of [
+      [oldDelivery, 40],
+      [freshDelivery, 2],
+    ] as const) {
+      await pool.query(
+        `UPDATE github_deliveries SET state = 'completed', "updatedAt" = $1 WHERE "deliveryId" = $2`,
+        [daysAgo(ageDays), deliveryId],
+      );
+    }
+    // Old published outbox row + fresh published row + unpublished row.
+    const oldOutboxId = randomUUID();
+    const freshOutboxId = randomUUID();
+    const pendingOutboxId = randomUUID();
+    await pool.query(
+      `INSERT INTO outbox_events ("id","workspaceId","aggregateType","aggregateId","jobKind","payload","publishedAt","createdAt")
+       VALUES ($1,$2,'analysis-run','old-agg','analysis','{}'::jsonb,$3,$3),
+              ($4,$2,'analysis-run','fresh-agg','analysis','{}'::jsonb,$5,$5),
+              ($6,$2,'analysis-run','pending-agg','analysis','{}'::jsonb,NULL,$5)`,
+      [
+        oldOutboxId,
+        workspaceId,
+        daysAgo(10),
+        freshOutboxId,
+        daysAgo(1),
+        pendingOutboxId,
+      ],
+    );
+    // Old audit event (100d) + fresh audit marker.
+    const oldAuditEvent = `old-audit-${randomUUID()}`;
+    const freshAuditEvent = `fresh-audit-${randomUUID()}`;
+    await store.recordAuditEvent({ event: oldAuditEvent });
+    await store.recordAuditEvent({ event: freshAuditEvent });
+    await pool.query(
+      `UPDATE audit_events SET "createdAt" = $1 WHERE event = $2`,
+      [daysAgo(100), oldAuditEvent],
+    );
+    try {
+      const dry = await store.runRetention({ dryRun: true, now: now.toISOString() });
+      expect(dry.dryRun).toBe(true);
+      expect(dry.githubDeliveries).toBeGreaterThanOrEqual(1);
+      expect(dry.outboxRows).toBeGreaterThanOrEqual(1);
+      expect(dry.auditEvents).toBeGreaterThanOrEqual(1);
+      // Dry-run deleted nothing.
+      const dryCheck = await pool.query(
+        'SELECT COUNT(*)::int AS n FROM github_deliveries WHERE "deliveryId" = $1',
+        [oldDelivery],
+      );
+      expect(dryCheck.rows[0]?.n).toBe(1);
+
+      const real = await store.runRetention({
+        dryRun: false,
+        now: now.toISOString(),
+        batchSize: 1,
+      });
+      expect(real.dryRun).toBe(false);
+      const deliveriesLeft = await pool.query(
+        'SELECT "deliveryId" FROM github_deliveries WHERE "deliveryId" = ANY($1)',
+        [[oldDelivery, freshDelivery]],
+      );
+      expect(
+        deliveriesLeft.rows.map((r: { deliveryId: string }) => r.deliveryId),
+      ).toEqual([freshDelivery]);
+      const outboxLeft = await pool.query(
+        'SELECT id FROM outbox_events WHERE id = ANY($1)',
+        [[oldOutboxId, freshOutboxId, pendingOutboxId]],
+      );
+      const outboxIds = outboxLeft.rows.map((r: { id: string }) => r.id);
+      expect(outboxIds).not.toContain(oldOutboxId);
+      expect(outboxIds).toContain(freshOutboxId);
+      expect(outboxIds).toContain(pendingOutboxId);
+      const auditLeft = await pool.query(
+        'SELECT event FROM audit_events WHERE event = ANY($1)',
+        [[oldAuditEvent, freshAuditEvent]],
+      );
+      const auditEvents = auditLeft.rows.map((r: { event: string }) => r.event);
+      expect(auditEvents).not.toContain(oldAuditEvent);
+      expect(auditEvents).toContain(freshAuditEvent);
+    } finally {
+      await pool.query(
+        'DELETE FROM github_deliveries WHERE "deliveryId" = ANY($1)',
+        [[oldDelivery, freshDelivery]],
+      );
+      await pool.query(
+        'DELETE FROM outbox_events WHERE id = ANY($1)',
+        [[oldOutboxId, freshOutboxId, pendingOutboxId]],
+      );
+      await pool.query(
+        'DELETE FROM audit_events WHERE event = ANY($1)',
+        [[oldAuditEvent, freshAuditEvent]],
+      );
+      await pool.end();
+    }
+  });
+
   it("requestCancellation flags queued/running exactly once", async () => {
     const queuedRun = await createRun("cancel-flag-q");
     expect(

@@ -9,17 +9,17 @@ never assume a command succeeded or failed.
 | --- | --- |
 | Phase | 8 — Production hardening, PostgreSQL, workers, supply chain, v1 |
 | Starting commit | `e43793e` (verified = origin/main at P8-0 start) |
-| Current milestone | P8-4 reliability (fences, cancel, retry) |
-| Current branch | `feat/phase8-p8-4-reliability` |
-| Base commit | `0f75b0e` (P8-3 merge; exact-head CI 12/12, post-merge CI 6/6) |
-| Last verified task | P8-4 implemented + review fix pass (`7cce357`): LeaseFence CAS on transitionRun/appendEvent (seq-allocation CAS)/saveReports (row-locked tx + file lock)/updateGitHubDelivery; running→cancelled transition + requestCancellation + worker stage-boundary/cancel-before-start/reconciler cancel handling; manual dead-letter retry (worktree + missing-repo guards); STORE_CONFLICT→lease_lost; cancelRequestedAt in run summary |
-| Uncommitted changes | ledger (this commit) |
-| Tests last run | forced tsc + lint clean; serial PG suites 33/33 (incl. TOCTOU stale-fence/steal, fenced delivery update, reconciler cancel, stage-barrier worker cancel); lifecycle 6/6 (retry incl. worktree/missing-repo) |
-| Last passing commit | `0f75b0e` (P8-3 merge) |
-| Reviewer status | P8-4 review CHANGES REQUIRED → fix pass `7cce357` → confirmation pending |
-| PR status | #54 open |
-| CI status | pending for `7cce357` |
-| Next exact action | Confirmation approval + exact-head CI → merge PR #54 → post-merge CI → P8-5 (observability/retention) |
+| Current milestone | P8-5 observability, metrics, audit, retention |
+| Current branch | `feat/phase8-p8-5-observability` |
+| Base commit | `cbe2400` (P8-4 merge; exact-head CI 12/12, post-merge CI 6/6) |
+| Last verified task | P8-5 implemented: @changeimpact/observability (pino 10.4.0 with root+nested redaction, prom-client 15.1.3 registry, route-template/metrics helpers), API pino audit + dual-sink AuditEvent writes + `/metrics` (optional bearer) + HTTP hooks, worker pino audit + `/metrics` + job counters + daily retention scheduler, AuditEvent table + migration, PG `recordAuditEvent`/`listAuditEvents`/`runRetention` (batched, dry-run) |
+| Uncommitted changes | P8-5 implementation (this commit) |
+| Tests last run | observability unit + API metrics 8/8; PG audit/retention + API dual-sink pending clean rerun |
+| Last passing commit | `cbe2400` (P8-4 merge) |
+| Reviewer status | P8-5 pending |
+| PR status | P8-5 pending |
+| CI status | pending |
+| Next exact action | PG tests green → commit/push → independent review → fix → PR → CI → merge → P8-6 (Docker/Compose) |
 | Known blockers | No npm ownership/trusted-publisher config (publication step may remain operator prerequisite); local Node 26 vs CI Node 24 (CI authoritative) |
 
 ## Milestone log
@@ -93,5 +93,18 @@ never assume a command succeeded or failed.
   writes; cancelRequestedAt flow end-to-end; retry endpoint for
   dead-lettered runs; appendEvent tx timeout + P2028/P2034 retry.
   Review: CHANGES REQUIRED (H1 appendEvent TOCTOU, H2 saveReports
-  fence race, M1–M6) → fix pass `7cce357` → confirmation.
+  fence race, M1–M6) → fix pass `7cce357` → confirmation APPROVE.
+- P8-4 closed: PR #54 merged `cbe2400`; exact-head CI 12/12 +
+  post-merge CI 6/6. PG post-append hardening: appendEvent retry on
+  P2028/P2034, count-threshold retention; TOCTOU fences moved onto
+  row locks (seq CAS, SELECT FOR UPDATE in saveReports /
+  updateGitHubDelivery).
+- P8-5 observability (branch `feat/phase8-p8-5-observability`, base
+  `cbe2400`): new package @changeimpact/observability; pino 10.4.0,
+  prom-client 15.1.3 added (lockfile updated). AuditEvent table
+  migration `20261216110343_audit_retention`; API dual-sink audit
+  for security-relevant events; `/metrics` on api+worker with
+  optional CHANGEIMPACT_METRICS_TOKEN; worker daily retention job
+  (CHANGEIMPACT_RETENTION_DRY_RUN=1 for dry-run); telemetry remains
+  off (no external sink).
 - (entries appended per milestone with PR/merge/CI evidence)
