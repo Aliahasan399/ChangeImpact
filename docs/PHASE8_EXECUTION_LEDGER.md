@@ -9,17 +9,17 @@ never assume a command succeeded or failed.
 | --- | --- |
 | Phase | 8 — Production hardening, PostgreSQL, workers, supply chain, v1 |
 | Starting commit | `e43793e` (verified = origin/main at P8-0 start) |
-| Current milestone | P8-7 CLI npm packaging + single-binary evaluation |
-| Current branch | `feat/phase8-p8-7-cli-packaging` |
-| Base commit | `1d4cdc2` (P8-6 follow-up merge; exact-head CI 12/12; post-merge CI 6/6) |
-| Last verified task | P8-7 implementation + review/CI fixes: tool-version constants 1.0.0 + goldens + report assertion; POSIX bin symlink guard; smoke arg/cleanup; macOS clean-install skips unsupported Git analyze (scan/Prisma runtime still verified; Windows/Linux run analyze); clean-install macOS leg switched to `macos-15-intel` after arm64 runner acquisition failures; docs/README updated |
-| Uncommitted changes | P8-7 runner-availability + docs count follow-up (this commit) |
-| Tests last run | P8-7 `c96de94`: CI 14/18 (4 Unix clean-install symlink failures). `c2eeb68`: report test assertion + macOS analyze failures; Linux clean-install passed. `ac09564`: 17/18 green (all test/Windows/Linux/e2e/postgres/Windows+Linux clean-install); macos arm64 job cancelled before acquisition twice (infra capacity). Local: report 27 + packaging 5 = 32 passed; fixture-c/d/e + repo-intel scan + packaging 30 passed +1 skipped; CLI+closure 17 passed; engine 123 passed + 1 flaky timeout (passed isolated 8/8); lint/typecheck clean; node --check scripts; pack 10 tarballs (362,883 B), verify + local smoke green |
-| Last passing commit | `1d4cdc2` (P8-6 follow-up merge; CI 12/12 + post-merge 6/6) |
-| Reviewer status | P8-7 first review CHANGES REQUIRED → fixes → confirmation APPROVE on `ac09564` (one Low doc count fixed in this commit) |
-| PR status | #58 open |
-| CI status | `ac09564` 17/18 green; macos arm64 runner never acquired; `macos-15-intel` follow-up commit CI pending |
-| Next exact action | Push `macos-15-intel` follow-up → exact-head 18-check CI green → merge → P8-8 |
+| Current milestone | P8-8 Supply chain: pinned actions, license audit, SBOM, provenance, release workflow |
+| Current branch | `feat/phase8-p8-8-supply-chain` |
+| Base commit | `c7dac9d` (P8-7 merge; exact-head CI 18/18; post-merge CI 9/9) |
+| Last verified task | P8-8 implementation: SHA-pinned actions in ci+release workflows; release workflow with tag+manual dry-run, provenance attestations, OIDC trusted publishing gated by repo variable, idempotent GitHub Release; audit-licenses, CycloneDX 1.6 SBOM, checksums, tag check, publish-cli scripts; `effect` override 3.22.1 (audit clean); CI supply-chain job; docs/PACKAGING + report + ADR A21. Local: frozen install, audit clean, Prisma generate/migrate deploy ok, license audit 139/0 failures/1 exception, SBOM 62 comps/10 workspace, publish dry-run 10/10 |
+| Uncommitted changes | P8-8 files (this commit) |
+| Tests last run | P8-7 closed: `f7d3f58` exact-head CI 18/18 (after Windows timeout rerun), confirmation APPROVE, PR #58 merged `c7dac9d`, post-merge CI 9/9 green. P8-8 local: install frozen offline green; `pnpm audit --prod` clean; Prisma generate + migrate deploy green; license audit 139/0 failures/1 exception; SBOM 62 comps/10 workspace; full asset sequence pack→verify→license→SBOM→smoke (18.3s)→checksums 13 files→verify green; typecheck 30/30; lint clean; contract tests 7/7; YAML parse ok |
+| Last passing commit | `c7dac9d` (P8-7 merge; CI 18/18 + post-merge 9/9) |
+| Reviewer status | P8-8 review pending |
+| PR status | Not yet opened |
+| CI status | P8-8 commit pending; new supply-chain job adds 1 check per event (expect 20 on PR) |
+| Next exact action | Commit/push P8-8 → PR + independent review + exact-head CI (20 checks) → merge → dispatch release dry-run → P8-9 |
 | Known blockers | npm `@changeimpact` scope ownership/trusted-publisher config unavailable (no publication attempted); local Node 26 vs CI Node 24 (CI authoritative) |
 
 ## Milestone log
@@ -133,4 +133,10 @@ never assume a command succeeded or failed.
   single-binary SEA prototype evaluated and rejected (loses type edges and
   breaks Prisma dynamic path) → npm primary; docs/PACKAGING.md + Phase 8
   report + ADR A20.
+- P8-7 closed: PR #58 merged `c7dac9d`; exact-head CI 18/18 on `f7d3f58`
+  (after one Windows timeout rerun); confirmation APPROVE; post-merge CI 9/9.
+  Fixes during review/CI: emitted tool-version constants bumped to 1.0.0 +
+  goldens; POSIX npm bin symlink realpath guard; macOS clean-install skips
+  unsupported Git analyze (ADR-030) while checking scan/Prisma; clean-install
+  macOS leg uses `macos-15-intel` after arm64 runner acquisition failures.
 - (entries appended per milestone with PR/merge/CI evidence)

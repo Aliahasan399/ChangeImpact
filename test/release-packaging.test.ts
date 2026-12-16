@@ -1,5 +1,9 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import {
+  existsSync,
+  readFileSync,
+  readdirSync,
+} from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -132,5 +136,63 @@ describe("P8-7 CLI npm packaging contract (ADR-035 R-H/A13)", () => {
       const match = new RegExp(`export const ${constant} = "([^"]+)";`, "u").exec(source);
       expect(match?.[1], `${file} ${constant}`).toBe(RELEASE_VERSION);
     }
+  });
+
+  it("pins every third-party GitHub Action in workflows to a full commit SHA", () => {
+    const workflowDir = path.join(root, ".github/workflows");
+    const files = readdirSync(workflowDir).filter(
+      (file) => file.endsWith(".yml") || file.endsWith(".yaml"),
+    );
+    expect(files.length).toBeGreaterThanOrEqual(2);
+    let actionRefs = 0;
+    for (const file of files) {
+      const text = readFileSync(path.join(workflowDir, file), "utf8");
+      for (const line of text.split(/\r?\n/u)) {
+        const match = /^\s*(?:-\s*)?uses:\s*([^\s#]+)/u.exec(line);
+        if (match === null) continue;
+        const ref = match[1] ?? "";
+        if (ref.startsWith("./")) continue;
+        actionRefs += 1;
+        expect(ref, `${file}: ${ref}`).toMatch(/^[^@\s]+@[0-9a-f]{40}$/u);
+      }
+    }
+    expect(actionRefs).toBeGreaterThanOrEqual(10);
+  });
+
+  it("keeps release publishing OIDC-only, least-privilege, and supply-chain gated", () => {
+    const release = readFileSync(
+      path.join(root, ".github/workflows/release.yml"),
+      "utf8",
+    ).replaceAll("\r\n", "\n");
+    expect(release).toContain('tags:\n      - "v*.*.*"');
+    expect(release).toContain("workflow_dispatch:");
+    // OIDC token minting appears only in the publish job.
+    expect(release.match(/id-token: write/gu)?.length).toBe(1);
+    const publishStart = release.indexOf("\n  publish:\n");
+    const releaseStart = release.indexOf("\n  github-release:\n");
+    const oidcIndex = release.indexOf("id-token: write");
+    expect(publishStart).toBeGreaterThan(-1);
+    expect(releaseStart).toBeGreaterThan(publishStart);
+    expect(oidcIndex).toBeGreaterThan(publishStart);
+    expect(oidcIndex).toBeLessThan(releaseStart);
+    expect(release.slice(releaseStart)).not.toContain("id-token: write");
+    expect(release.slice(0, publishStart)).not.toContain("id-token: write");
+    // No long-lived npm token, and publication is gated by an explicit variable.
+    expect(release).not.toMatch(/NPM_TOKEN|NODE_AUTH_TOKEN:/u);
+    expect(release).toContain("vars.NPM_TRUSTED_PUBLISHING_ENABLED == 'true'");
+    expect(release).toContain("node scripts/release/publish-cli.mjs release-artifacts");
+    expect(release).toContain("actions/attest-build-provenance@");
+    expect(release).toContain("node scripts/release/audit-licenses.mjs");
+    expect(release).toContain("node scripts/release/generate-sbom.mjs");
+    expect(release).toContain("node scripts/release/generate-checksums.mjs");
+    // Publish/github-release jobs never run on the manual dry-run dispatch.
+    expect(release).toContain("github.event_name == 'push'");
+
+    const ci = readFileSync(path.join(root, ".github/workflows/ci.yml"), "utf8");
+    expect(ci).toContain("supply-chain:");
+    expect(ci).toContain("pnpm audit --prod --audit-level high");
+    expect(ci).toContain("node scripts/release/audit-licenses.mjs");
+    expect(ci).toContain("node scripts/release/generate-sbom.mjs");
+    expect(ci).toContain("node scripts/release/generate-checksums.mjs");
   });
 });

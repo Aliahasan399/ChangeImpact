@@ -21,9 +21,11 @@
     "bench:impact": "node scripts/bench/impact-bench.mjs",
     "pack:cli": "node scripts/release/pack-cli.mjs",
     "verify:cli-packages": "node scripts/release/verify-cli-packages.mjs",
-    "smoke:clean-install": "node scripts/release/smoke-install-cli.mjs"
+    "smoke:clean-install": "node scripts/release/smoke-install-cli.mjs",
+    "audit:licenses": "node scripts/release/audit-licenses.mjs"
   },
   "devDependencies": {
+    "@cyclonedx/cyclonedx-npm": "7.0.1",
     "@eslint/js": "10.0.1",
     "@types/node": "26.6.11",
     "@types/picomatch": "4.0.3",

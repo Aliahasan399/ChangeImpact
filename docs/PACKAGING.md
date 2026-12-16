@@ -74,18 +74,86 @@ evidence, not a substitute for CI.
 ## Versioning and release flow
 
 - Bump together: root `package.json`, all 15 workspace `package.json` files,
-  `CLI_VERSION` in `apps/cli/src/index.ts`, and `RELEASE_VERSION` in
-  `scripts/release/cli-closure.mjs`.
-- Publish flow (implemented in P8-8): npm publication uses **trusted
-  publishing (OIDC)** from the tag-triggered GitHub Actions release workflow.
-  No long-lived npm token is stored in the repository. Workflow, SBOM,
-  checksums, and provenance details are added with P8-8.
-- **External prerequisite:** the `@changeimpact` npm scope ownership and the
-  trusted-publisher configuration for each of the ten package names must be
-  set up by an operator with npm account access before a real publish can
-  succeed. No npm account, token, or scope registration is performed by this
-  repository or its local verification. Until that exists, publication is
-  reported as an outstanding external prerequisite rather than claimed.
+  `CLI_VERSION` in `apps/cli/src/index.ts`, `RELEASE_VERSION` in
+  `scripts/release/cli-closure.mjs`, and the emitted `TOOL_VERSION` /
+  `ANALYZER_TS_VERSION` / `REPO_INTEL_VERSION` / `GIT_INTEL_VERSION`
+  constants (enforced by `test/release-packaging.test.ts`).
+- The tag-triggered workflow [`.github/workflows/release.yml`](../.github/workflows/release.yml)
+  runs on `v*.*.*` tags:
+  1. `build-release` (Ubuntu, Node 24, Node/pnpm setup, `contents: read`):
+     frozen install, production advisory audit, full build, generated Prisma
+     client freshness check, lint/typecheck, tag↔version check, pack + verify
+     of the ten tarballs, license audit report, CycloneDX 1.6 SBOM, clean-room
+     install smoke, SHA256SUMS generation + verification, and artifact upload.
+  2. `publish` (the only job with `id-token: write`, plus
+     `attestations: write`; `contents: read`): verifies downloaded checksums,
+     generates GitHub artifact provenance attestations with
+     `actions/attest-build-provenance` (pinned by SHA) for the tarballs, SBOM,
+     manifest, license report, and checksums, then publishes the verified
+     tarballs in dependency order with `pnpm publish --provenance` via npm
+     **trusted publishing (OIDC)**. No long-lived npm token is stored in the
+     repository.
+  3. `github-release` (`contents: write` only): downloads the artifacts,
+     re-checks `SHA256SUMS`, and creates (or idempotently updates on a rerun)
+     the GitHub Release with the tarballs, SBOM, license report, manifest, and
+     checksums. `--generate-notes` fills release notes.
+- **Manual dry run:** the workflow also accepts `workflow_dispatch` with a
+  `tag` input (default `v1.0.0`). Only `build-release` runs on a manual
+  dispatch; `publish` and `github-release` are restricted to tag pushes, so a
+  dispatch never publishes npm packages or creates a GitHub Release.
+- **Operator prerequisites for npm publication (external):**
+  1. Own/control the `@changeimpact` npm scope and the ten package names, and
+     configure a trusted publisher for each package pointing at GitHub repo
+     `Aliahasan399/ChangeImpact`, workflow filename `release.yml` (no
+     environment required). This cannot be done from this repository.
+  2. Set the GitHub repository Actions variable
+     `NPM_TRUSTED_PUBLISHING_ENABLED=true` (Settings → Secrets and variables →
+     Actions → Variables) when publication should occur. Until it is set, the
+     publish step is skipped with a job-summary note while attestations and
+     the GitHub Release still run.
+  3. Re-run the tag workflow after enabling the variable for an existing tag
+     if that tag's release was created while publication was disabled.
+  No npm account, token, or scope registration is performed by this
+  repository or its local verification. Until the prerequisite exists,
+  publication is reported as outstanding rather than claimed.
+
+## Supply chain gates (P8-8)
+
+- **SHA-pinned actions:** every third-party `uses:` entry in
+  `.github/workflows/*.yml` is pinned to a full 40-hex commit SHA (with a
+  human-readable version comment); enforced by
+  `test/release-packaging.test.ts`.
+- **License audit:** `scripts/release/audit-licenses.mjs` walks production
+  (`dependencies` + installed `optionalDependencies`) of every workspace
+  package through installed `node_modules`, fails on missing required
+  packages, missing/unparseable licenses, or disallowed SPDX expressions,
+  and writes `license-report.json` with no host paths or timestamps. Allowlist:
+  `0BSD`, `Apache-2.0`, `BSD-2-Clause`, `BSD-3-Clause`, `CC-BY-4.0`, `ISC`,
+  `MIT`. Documented exception: optional Next.js `@img/sharp-*` platform
+  binaries carrying libvips under `LGPL-3.0-or-later`
+  (`Apache-2.0 AND LGPL-3.0-or-later` on some platforms); they are not in the
+  CLI npm closure and are unmodified separate dependencies.
+- **Advisory audit / override:** CI and release run
+  `pnpm audit --prod --audit-level high`. `@prisma/config@7.10.1` pins
+  `effect@3.20.0`, which is affected by GHSA-7589-6fvf-x4pw;
+  `pnpm-workspace.yaml` overrides `effect` to the patched `3.22.1`. Prisma
+  generate/migrate deploy were re-verified with the override.
+- **CycloneDX SBOM:** `scripts/release/generate-sbom.mjs` resolves an npm
+  lockfile from the verified tarballs in an isolated temp directory and runs
+  the pinned `@cyclonedx/cyclonedx-npm@7.0.1` generator (CycloneDX 1.6 JSON).
+  It attaches SHA-256 hashes of the ten release tarballs (from the closure
+  manifest) plus `cdx:changeimpact:tarball` and closure-manifest-hash
+  properties. SPDX is not emitted; CycloneDX 1.6 is the SBOM format selected
+  by ADR-035 R-H.
+- **Checksums:** `scripts/release/generate-checksums.mjs` writes and verifies
+  `SHA256SUMS` (`sha256sum`-compatible) for all release files; the publish
+  job re-verifies after artifact download and `publish-cli.mjs` re-hashes
+  every tarball against `cli-packages-manifest.json` before the first publish.
+- **Tag validation:** `scripts/release/check-release-tag.mjs` requires
+  `v1.0.0` (or the current `RELEASE_VERSION`) exactly; mismatch fails before
+  packaging.
+- **CI job:** `supply-chain` runs the advisory audit, build, tag check, pack,
+  verification, license audit, SBOM, and checksums on every push/PR.
 
 ## Single-binary evaluation (decision: npm remains primary)
 
