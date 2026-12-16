@@ -468,6 +468,8 @@ Make ChangeImpact a CI gate and a PR reviewer.
 
 ## Phase 8 — Production hardening and release
 
+**Status: in progress (P8-0 design under ADR-035).** PostgreSQL 17 + Prisma 7.10.1 persistence behind the server-store interface (file adapter retained for local/CLI token mode), Redis + BullMQ workers with transactional outbox, Pino observability + metrics, Docker/Compose, npm CLI packaging, SBOM/provenance, backup/restore, load verification (p95 < 300 ms @ 50 RPS reads), and a v1.0.0 release. Single-tenant default; local-first CLI unchanged.
+
 ### Objectives
 Ship a reliable, observable, secure v1 with server mode and documentation.
 
@@ -486,7 +488,7 @@ Ship a reliable, observable, secure v1 with server mode and documentation.
 - Implement retention/cleanup jobs.
 - Add load tests for API and worker.
 - Add backup/restore docs and migration rollback.
-- Add telemetry **off by default** with explicit opt-in.
+- Telemetry **off by default**: v1 ships log/metric export surfaces only, no external telemetry sink (ADR-035 A14).
 - Publish signed packages with provenance.
 
 ### Dependencies
@@ -501,7 +503,7 @@ Ship a reliable, observable, secure v1 with server mode and documentation.
 - Release includes SBOM and provenance attestations.
 
 ### Required tests
-- Migration up/down tests on a disposable Postgres.
+- Migration up tests on a disposable Postgres + tested restore-to-previous-version drill (ADR-035 A14: Prisma has no automatic down migrations; backup restore is the authoritative rollback).
 - Queue retry/cancel/dead-letter tests.
 - Load test for reads and run creation.
 - Disaster recovery: restore backup and verify a report.
