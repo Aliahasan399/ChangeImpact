@@ -6,7 +6,8 @@ migration task:
 | Service | Image target | Purpose |
 | --- | --- | --- |
 | `api` | `api` | Fastify HTTP API (runs, reports, query API, AI consent routes, webhook intake) |
-| `worker` | `worker` | BullMQ workers: `analysis`, `github`, 60 s scanner/reconciler, daily retention job |
+| `worker` | `worker` | BullMQ workers: `analysis` queue, 60 s scanner/reconciler, daily retention job, scheduler queue (never the GitHub queue unless GitHub env is configured) |
+| `worker-github` | `worker` | Profile `github` only: consumes the `github` delivery/publish queue (egress to api.github.com) |
 | `web` | `web` | Next.js dashboard |
 | `migrate` | `migrate` | One-shot `prisma migrate deploy` (never auto-migrates from the services) |
 | `postgres` | `postgres:17-alpine` | Durable metadata (runs, reports metadata, audit events, outbox, inbox) |
@@ -143,34 +144,49 @@ Migrations are forward-only (Prisma has no automatic down migrations).
 Rollback hierarchy:
 
 - **Application rollback** while the schema is still compatible: set
-  `CHANGEIMPACT_VERSION` to the previous tag and `docker compose up -d` (or
-  `git checkout <previous release>` and rebuild).
+  `CHANGEIMPACT_VERSION` to the previous tag and `docker compose up -d`
+  (add `--profile github` when the GitHub profile is enabled, so
+  `worker-github` is rolled back too), or `git checkout <previous release>`
+  and rebuild.
 - **Authoritative rollback**: stop the writers, restore the database dump and
   artifact snapshot taken before the upgrade, then start the previous image tag.
 
 ## Backup and restore
 
-Consistent backup (stop the writers first — `api`, `worker`, and
-`worker-github` when the profile is active):
+Consistent backup (stop the writers first). Core stack:
 
 ```sh
-docker compose --profile github stop api worker worker-github
+docker compose stop api worker
 docker compose exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" -Fc "$POSTGRES_DB"' > changeimpact.dump
 docker run --rm -v changeimpact_artifacts:/data -v "$PWD":/backup alpine \
   tar czf /backup/artifacts.tgz -C /data .
-docker compose --profile github start api worker worker-github
+docker compose start api worker
 ```
 
-Restore (into a NEW database first, verify, then switch):
+With the GitHub profile enabled, include `worker-github` and the profile flag
+(`stop` fails if `worker-github` has no container in a core-only stack):
 
 ```sh
 docker compose --profile github stop api worker worker-github
+# ... same pg_dump + artifacts tar as above ...
+docker compose --profile github start api worker worker-github
+```
+
+Restore (into a NEW database first, verify, then switch). Core stack:
+
+```sh
+docker compose stop api worker
 docker compose exec -T postgres sh -c 'createdb -U "$POSTGRES_USER" "${POSTGRES_DB}_restore"'
 docker compose exec -T postgres sh -c 'pg_restore -U "$POSTGRES_USER" -d "${POSTGRES_DB}_restore" --no-owner' < changeimpact.dump
 docker run --rm -v changeimpact_artifacts:/data -v "$PWD":/backup alpine \
   sh -c 'rm -rf /data/* && tar xzf /backup/artifacts.tgz -C /data'
 # point POSTGRES_DB at the restored database (or rename via ALTER DATABASE) and start services
+docker compose start api worker
 ```
+
+With the GitHub profile, use `docker compose --profile github stop api worker worker-github`
+before the restore and `docker compose --profile github start api worker worker-github` after.
+The volume names assume the default Compose project name `changeimpact`.
 
 A dedicated backup/restore runbook with a manifest, hash verification and
 restore drills is delivered in P8-9.
@@ -184,8 +200,10 @@ restore drills is delivered in P8-9.
 - Secrets are supplied at runtime via `.env`/Compose interpolation; `.env` is
   git-ignored. The migrate image contains the Prisma CLI and is never the image
   used for serving the API.
-- `worker-github` is the only service with outbound internet access in
-  addition to the API (needed for GitHub webhooks/auth and AI providers).
+- `api`, `web` and `worker-github` sit on the `edge` network (the web server,
+  GitHub API access and AI providers need egress); the core `worker`,
+  PostgreSQL and Redis stay on the internal-only network. `worker-github`
+  publishes no ports (metrics/health remain container-internal at `:9091`).
 - Token revocation, scope enforcement, single-workspace isolation, webhook HMAC
   verification before parsing, and AI consent are enforced server-side.
 - Runtime images currently include the built workspace (including
