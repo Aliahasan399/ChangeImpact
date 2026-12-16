@@ -28,8 +28,10 @@ import {
 } from "./cli-closure.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-const tarDir = path.resolve(root, process.argv[2] ?? "release-artifacts/cli");
-const keep = process.argv.includes("--keep");
+const cliArgs = process.argv.slice(2);
+const keep = cliArgs.includes("--keep");
+const positionalArgs = cliArgs.filter((arg) => !arg.startsWith("--"));
+const tarDir = path.resolve(root, positionalArgs[0] ?? "release-artifacts/cli");
 
 function run(command, args, options = {}) {
   const result = spawnSync(command, args, {
@@ -80,7 +82,6 @@ function cli(args, cwd) {
 }
 
 const tempRoot = mkdtempSync(path.join(os.tmpdir(), "changeimpact-clean-install-"));
-let succeeded = false;
 try {
   mkdirSync(path.join(tempRoot, "tarballs"), { recursive: true });
   writeFileSync(
@@ -225,7 +226,6 @@ try {
     throw new Error(`dynamic PostgreSQL store import failed: ${dynamicImport}`);
   }
 
-  succeeded = true;
   process.stdout.write(
     `${JSON.stringify(
       {
@@ -248,7 +248,7 @@ try {
   );
   process.exitCode = 1;
 } finally {
-  if (succeeded && !keep) {
+  if (!keep) {
     rmSync(tempRoot, { recursive: true, force: true });
   } else {
     process.stderr.write(`smoke-install-cli: kept temp directory ${tempRoot}\n`);

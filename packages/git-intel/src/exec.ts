@@ -34,7 +34,7 @@ export const GLOBAL_GIT_CONFIG = [
 export const GLOBAL_GIT_FLAGS = ["--no-pager", "--no-optional-locks"] as const;
 
 /** Mirrors `package.json` version; hashed into `analysisId` (ADR-025). */
-export const GIT_INTEL_VERSION = "0.1.0";
+export const GIT_INTEL_VERSION = "1.0.0";
 
 /** Environment variables that must never reach a Git child process (ADR-024, layer 2). */
 export const UNSET_ENV_KEYS = [

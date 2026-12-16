@@ -74,10 +74,10 @@ not a substitute for CI.
 - Bump together: root `package.json`, all 15 workspace `package.json` files,
   `CLI_VERSION` in `apps/cli/src/index.ts`, and `RELEASE_VERSION` in
   `scripts/release/cli-closure.mjs`.
-- npm publication uses **trusted publishing (OIDC)** from the tag-triggered
-  GitHub Actions release workflow. No long-lived npm token is stored in the
-  repository. Workflow, SBOM, checksums, and provenance details live in the
-  Phase 8 implementation report and `.github/workflows/`.
+- Publish flow (implemented in P8-8): npm publication uses **trusted
+  publishing (OIDC)** from the tag-triggered GitHub Actions release workflow.
+  No long-lived npm token is stored in the repository. Workflow, SBOM,
+  checksums, and provenance details are added with P8-8.
 - **External prerequisite:** the `@changeimpact` npm scope ownership and the
   trusted-publisher configuration for each of the ten package names must be
   set up by an operator with npm account access before a real publish can
@@ -99,7 +99,7 @@ Application (SEA).
 
 | Measurement | Result |
 | --- | --- |
-| `@changeimpact/cli` npm tarball (before its external dependencies) | 28,390 bytes (closure total 362,770 bytes across 10 tarballs) |
+| `@changeimpact/cli` npm tarball (before its external dependencies) | 28,517 bytes (closure total 362,883 bytes across 10 tarballs; local run after P8-7 review fixes) |
 | esbuild single-file JS bundle | 19,283,613 bytes |
 | Node SEA executable | 123,479,880 bytes |
 | `--version` | `1.0.0` (works) |

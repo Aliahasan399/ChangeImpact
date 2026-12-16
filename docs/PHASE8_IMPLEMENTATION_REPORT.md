@@ -45,16 +45,37 @@ Local Windows (`Node v26.5.0`, pnpm 11.9.0; CI Node 24 is authoritative):
 
 - `pnpm build`: 15/15 tasks successful.
 - `node scripts/release/pack-cli.mjs release-artifacts/cli`: 10 tarballs,
-  total 362,770 bytes; manifest SHA-256 recorded.
+  total 362,883 bytes (CLI tarball 28,517 bytes); manifest SHA-256 recorded.
 - `node scripts/release/verify-cli-packages.mjs release-artifacts/cli`:
-  verified (`totalBytes: 362770`); LICENSE present in every tarball, no
-  workspace ranges, no maps/tsbuildinfo/sources/tests.
+  verified; LICENSE present in every tarball, no workspace ranges, no
+  maps/tsbuildinfo/sources/tests.
 - `node scripts/release/smoke-install-cli.mjs release-artifacts/cli`: clean
-  npm install (~42 s), `--version` `1.0.0`, deterministic scan (2 files,
+  npm install (~31 s), `--version` `1.0.0`, deterministic scan (2 files,
   3,417 bytes), git-backed `analyze --worktree` produced 1 finding, dynamic
   `@changeimpact/postgres-store` import ok, no private packages installed.
 - Targeted Vitest + lint/typecheck/CI evidence recorded in the execution
   ledger after the commit.
+
+### First independent review (CHANGES REQUIRED → fixed)
+
+- **Medium — emitted report tool versions:** `TOOL_VERSION`,
+  `ANALYZER_TS_VERSION`, `REPO_INTEL_VERSION`, and `GIT_INTEL_VERSION` were
+  still `0.1.0` even though packages/CLI were `1.0.0`. All four constants are
+  now `1.0.0`; golden scan/change/impact fixtures were updated, and the
+  contract test asserts all four constants against `RELEASE_VERSION`.
+- **High (found by first CI run) — POSIX npm bin symlink:** executing
+  `node_modules/.bin/changeimpact` printed nothing on Ubuntu/macOS because
+  the direct-invocation guard compared `import.meta.url` with the unresolved
+  symlink path. The guard now resolves `realpath` before comparing; the
+  clean-install smoke on all three OSes exercises the installed bin.
+- **Low — script/docs hygiene:** smoke script now separates positional/flag
+  parsing (works with bare `--keep`), `--keep` alone against failure retention
+  was removed in favor of always cleaning up unless `--keep`; docs avoid
+  claiming the P8-8 release workflow already exists; tarball sizes refreshed.
+- Re-verified locally: affected golden tests
+  (`fixture-c`/`fixture-d`/`fixture-e`, `repo-intel/scan`,
+  `release-packaging`) 30 passed + 1 skipped; pack/verify/clean-room smoke
+  green.
 
 ### Single-binary evaluation (measured; decision: npm primary)
 
@@ -63,7 +84,7 @@ dependency) and Node `v26.5.0` `--build-sea`:
 
 | Check | Normal npm CLI | Single executable (SEA) |
 | --- | --- | --- |
-| Artifact size | 28,390 B CLI tarball (362,770 B closure before external deps) | 19,283,613 B JS bundle; 123,479,880 B executable |
+| Artifact size | 28,517 B CLI tarball (362,883 B closure before external deps) | 19,283,613 B JS bundle; 123,479,880 B executable |
 | `--version` | `1.0.0` | `1.0.0` |
 | Cold start (15 runs, spawn-to-exit, local Windows, noisy) | median 833.4 ms, p95 2057.1 ms | median 611.2 ms, p95 1002.2 ms |
 | `scan` on typed fixture (`Map`, interfaces, async functions, type refs) | 9 edges | **7 edges** — missing `symbol-reference`/`type-reference` edges |

@@ -119,4 +119,18 @@ describe("P8-7 CLI npm packaging contract (ADR-035 R-H/A13)", () => {
     expect(match?.[1]).toBe(RELEASE_VERSION);
     expect(existsSync(path.join(root, "apps/cli/README.md"))).toBe(true);
   });
+
+  it("emits the release version in every report and analysis tool-version constant", () => {
+    const constants = [
+      ["packages/report/src/build.ts", "TOOL_VERSION"],
+      ["packages/analyzer-ts/src/analyze.ts", "ANALYZER_TS_VERSION"],
+      ["packages/repo-intel/src/scan.ts", "REPO_INTEL_VERSION"],
+      ["packages/git-intel/src/exec.ts", "GIT_INTEL_VERSION"],
+    ];
+    for (const [file, constant] of constants) {
+      const source = readFileSync(path.join(root, file), "utf8");
+      const match = new RegExp(`export const ${constant} = "([^"]+)";`, "u").exec(source);
+      expect(match?.[1], `${file} ${constant}`).toBe(RELEASE_VERSION);
+    }
+  });
 });

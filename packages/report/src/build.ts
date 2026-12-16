@@ -14,7 +14,7 @@ import {
 } from "./schema.js";
 import { stableStringify } from "./stable-json.js";
 
-export const TOOL_VERSION = "0.1.0";
+export const TOOL_VERSION = "1.0.0";
 
 function compareCodeUnits(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;

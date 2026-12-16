@@ -12,14 +12,14 @@ never assume a command succeeded or failed.
 | Current milestone | P8-7 CLI npm packaging + single-binary evaluation |
 | Current branch | `feat/phase8-p8-7-cli-packaging` |
 | Base commit | `1d4cdc2` (P8-6 follow-up merge; exact-head CI 12/12; post-merge CI 6/6) |
-| Last verified task | P8-7 implementation: root MIT LICENSE; all packages/root 1.0.0; ten-package CLI closure un-privatized + metadata; CLI README; pack/verify/clean-room scripts; CI clean-install matrix; docs/PACKAGING + report + ADR A20; single-binary SEA prototype rejected (parity failure, Prisma dynamic import failure). Local: build 15/15, pack+verify+clean-room smoke green |
-| Uncommitted changes | P8-7 files (this commit) |
-| Tests last run | P8-6: exact-head CI 12/12; post-merge CI 6/6; smoke 5 healthy. P8-7 local: build 15/15; typecheck 30/30; lint clean; closure contract tests 4/4; CLI suites 80 passed + 1 skipped (10 files); pack 10 tarballs + verify green; clean-room npm install smoke green (version 1.0.0, deterministic scan 2 files, analyze 1 finding, dynamic postgres import ok, no private packages) |
+| Last verified task | P8-7 implementation + first review/CI fix pass: report/analyzer/scanner/git tool-version constants bumped to 1.0.0 + goldens updated; POSIX npm bin symlink direct-invocation fix (realpath guard); smoke arg/cleanup fixes; docs/size refresh. Local: affected goldens 30 passed +1 skipped, closure+CLI 17 passed, lint/typecheck clean, pack/verify/clean-room smoke green |
+| Uncommitted changes | P8-7 review-fix files (this commit) |
+| Tests last run | P8-7 initial commit `c96de94`: build 15/15, typecheck 30/30, lint clean, CLI+closure 80 pass/1 skip; CI 14/18 green (4 clean-install Unix legs failed on bin symlink stdout empty; all other checks green). Fix pass local: fixture-c/d/e + repo-intel scan + closure + CLI 47 passed + 1 skipped; lint clean; rebuild closure 10/10; pack 10 tarballs (362,883 B), verify + smoke green |
 | Last passing commit | `1d4cdc2` (P8-6 follow-up merge; CI 12/12 + post-merge 6/6) |
-| Reviewer status | P8-7 review pending |
-| PR status | Not yet opened |
-| CI status | P8-7 commit pending; clean-install job adds 3 OS legs |
-| Next exact action | Commit/push P8-7 → open PR + independent review + exact-head CI → merge → P8-8 |
+| Reviewer status | P8-7 first review CHANGES REQUIRED (Medium version constants, Low docs/sizes/args, High symlink found by CI) → fix pass → confirmation pending |
+| PR status | #58 open |
+| CI status | c96de94: 14/18 green, 4 clean-install Unix legs failed → fix commit CI pending |
+| Next exact action | Push P8-7 fix commit → confirmation + exact-head CI (18 checks) → merge → P8-8 |
 | Known blockers | npm `@changeimpact` scope ownership/trusted-publisher config unavailable (no publication attempted); local Node 26 vs CI Node 24 (CI authoritative) |
 
 ## Milestone log
