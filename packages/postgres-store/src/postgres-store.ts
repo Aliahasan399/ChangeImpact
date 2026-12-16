@@ -1770,7 +1770,7 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
     const lockPath = path.join(sourceDir, "store.lock");
     const lockStat = await fs.stat(lockPath).catch(() => null);
     if (lockStat !== null && lockStat.isFile()) {
-      let inUse = true;
+      let inUse: boolean;
       try {
         const lock = JSON.parse(
           await fs.readFile(lockPath, "utf8"),
@@ -1783,6 +1783,9 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
           inUse = migrationPidAlive(lock.pid)
             ? Date.now() - lockStat.mtimeMs <= 30_000
             : false;
+        } else {
+          // Parseable JSON without a usable pid: stale by age only.
+          inUse = Date.now() - lockStat.mtimeMs <= 30_000;
         }
       } catch {
         inUse = Date.now() - lockStat.mtimeMs <= 30_000;
@@ -1920,10 +1923,17 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
       "repository",
       reposFile.repositories.map((r) => r.id),
     );
-    seenKeys(
-      "repository",
-      reposFile.repositories.map((r) => r.canonicalKey),
-    );
+    // Duplicate canonicalKey check keys by repo id, never the key
+    // itself: the canonical key is a filesystem path and paths must
+    // not leak into the manifest (R1).
+    const seenCanonicalKeys = new Map<string, string>();
+    for (const repo of reposFile.repositories) {
+      if (seenCanonicalKeys.has(repo.canonicalKey)) {
+        fail("repository", repo.id, "duplicate-source-record");
+      } else {
+        seenCanonicalKeys.set(repo.canonicalKey, repo.id);
+      }
+    }
     seenKeys(
       "run",
       runRecords.map((r) => r.id),
@@ -2310,7 +2320,8 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
       );
       if (
         existing !== undefined &&
-        existing.apiRepositoryId !== binding.apiRepositoryId
+        migrationStableJson(this.toBinding(existing)) !==
+          migrationStableJson(binding)
       ) {
         fail(
           "binding",
@@ -2729,10 +2740,13 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
         },
         { timeout: 120_000, maxWait: 5_000 },
       );
-    } catch {
+    } catch (error) {
       // The transaction rolled back; artifacts published so far are
-      // inert and will be hash-verified again on rerun (M6).
-      fail("migration", "tx", "tx-failed");
+      // inert and will be hash-verified again on rerun (M6). The
+      // Prisma error code (never its message) aids diagnosis.
+      const code =
+        (error as { code?: unknown } | null)?.code ?? "unknown";
+      fail("migration", "tx", `tx-failed:${String(code)}`);
       return manifest(false, false, null);
     }
 

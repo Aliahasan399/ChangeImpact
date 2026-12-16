@@ -350,6 +350,22 @@ describePg("migrateFromFileStore (P8-2)", () => {
         key: "store.lock",
         reason: "source-in-use",
       });
+
+      // Parseable lock with an unusable pid goes stale by age (R2):
+      // backdate it past the 30s stale window and the probe passes.
+      await fs.writeFile(
+        lockPath,
+        JSON.stringify({ pid: "garbage", createdAt: "2020-01-01" }),
+        "utf8",
+      );
+      const old = new Date(Date.now() - 60_000);
+      await fs.utimes(lockPath, old, old);
+      const stale = await store.migrateFromFileStore(sourceDir, {
+        dryRun: true,
+      });
+      expect(
+        stale.conflicts.some((c) => c.reason === "source-in-use"),
+      ).toBe(false);
     } finally {
       await fs.rm(lockPath, { force: true });
     }
