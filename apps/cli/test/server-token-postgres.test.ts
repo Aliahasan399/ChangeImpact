@@ -4,6 +4,7 @@ import path from "node:path";
 import { PostgresServerStore } from "@changeimpact/postgres-store";
 import { afterAll, describe, expect, it } from "vitest";
 import {
+  executeServerMigrateStorage,
   executeServerTokenCreate,
   executeServerTokenList,
   executeServerTokenRevoke,
@@ -105,6 +106,41 @@ describe("server token storage selection", () => {
       executeServerTokenCreate({
         scopes: "admin",
         env: { CHANGEIMPACT_STORAGE: "postgre" },
+        print: () => undefined,
+      }),
+    ).rejects.toMatchObject({ code: "E_USAGE" });
+  });
+
+  it("migrate-storage requires exactly one of --dry-run/--apply", async () => {
+    await expect(
+      executeServerMigrateStorage({ print: () => undefined }),
+    ).rejects.toMatchObject({ code: "E_USAGE" });
+    await expect(
+      executeServerMigrateStorage({
+        dryRun: true,
+        apply: true,
+        print: () => undefined,
+      }),
+    ).rejects.toMatchObject({ code: "E_USAGE" });
+  });
+
+  it("migrate-storage rejects a relative --source", async () => {
+    await expect(
+      executeServerMigrateStorage({
+        dryRun: true,
+        source: "relative/path",
+        databaseUrl: "postgresql://unused",
+        print: () => undefined,
+      }),
+    ).rejects.toMatchObject({ code: "E_USAGE" });
+  });
+
+  it("migrate-storage requires PostgreSQL selection", async () => {
+    await expect(
+      executeServerMigrateStorage({
+        dryRun: true,
+        source: path.join(os.tmpdir(), "changeimpact-mig-cli-test-none"),
+        env: {},
         print: () => undefined,
       }),
     ).rejects.toMatchObject({ code: "E_USAGE" });

@@ -1,14 +1,22 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { promises as fs } from "node:fs";
+import path from "node:path";
 import pg from "pg";
 import { PrismaPg } from "@prisma/adapter-pg";
+import { z } from "zod";
 import {
   FileArtifactStore,
+  GitHubBindingSchema,
   GitHubDeliveryRecordSchema,
+  RepositoryRecordSchema,
   RUN_STATUSES,
   RUN_TRANSITIONS,
+  RunIndexEntrySchema,
   RunRecordSchema,
+  ServerMetaSchema,
   ServerStoreError,
   TOKEN_SCOPES_SET,
+  TokenRecordSchema,
   GITHUB_DELIVERY_TRANSITIONS,
   type ArtifactStore,
   type CreatedToken,
@@ -1701,4 +1709,1165 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
   }> {
     return { recovered: 0, pruned: 0, exhausted: 0 };
   }
+
+  // --- File-store migration (ADR-035 R-C/A5) ---
+
+  /**
+   * One-way, restart-safe import of a quiesced file store (P8-2).
+   * The caller must have stopped the API/worker against the source
+   * (authoritative precondition); the store.lock probe below is only
+   * a race guard. Dry-run performs no writes on either side (and
+   * never calls init(), which would mint a random workspace).
+   * Conflicts/corruption abort before any write with a manifest
+   * conflict list; artifact bytes are hash-verified at the source,
+   * published wx-style, and re-verified at the destination before
+   * any database row is written. Re-runs converge idempotently, but
+   * only before the PostgreSQL server serves traffic: after cutover
+   * the target may legitimately diverge from the source, and a
+   * re-import then conflict-aborts by design (full-field compare).
+   */
+  async migrateFromFileStore(
+    sourceDir: string,
+    options: { dryRun: boolean },
+  ): Promise<FileStoreMigrationManifest> {
+    const dryRun = options.dryRun;
+    const conflicts: MigrationConflict[] = [];
+    const fail = (entity: string, key: string, reason: string): void => {
+      conflicts.push({ entity, key, reason });
+    };
+    const counts: FileStoreMigrationCounts = {
+      tokens: 0,
+      repositories: 0,
+      runs: 0,
+      runEvents: 0,
+      artifacts: 0,
+      deliveries: 0,
+      bindings: 0,
+      outboxSeeded: 0,
+    };
+    const manifest = (
+      applied: boolean,
+      verified: boolean,
+      targetCountsAfter: FileStoreMigrationCounts | null,
+    ): FileStoreMigrationManifest => ({
+      dryRun,
+      applied,
+      verified,
+      counts: { ...counts },
+      targetCountsAfter,
+      conflicts: [...conflicts],
+    });
+
+    if (!(this.artifacts instanceof FileArtifactStore)) {
+      fail("artifact", "store", "file-artifact-store-required");
+      return manifest(false, false, null);
+    }
+
+    // Race-guard lock probe (M8): a present lock counts as in-use
+    // unless its holder pid is provably dead or the lock is stale
+    // (>30s, mirroring the file store's stale-steal window).
+    // Present-but-unparseable locks count as in-use while fresh.
+    const lockPath = path.join(sourceDir, "store.lock");
+    const lockStat = await fs.stat(lockPath).catch(() => null);
+    if (lockStat !== null && lockStat.isFile()) {
+      let inUse: boolean;
+      try {
+        const lock = JSON.parse(
+          await fs.readFile(lockPath, "utf8"),
+        ) as { pid?: unknown };
+        if (
+          typeof lock.pid === "number" &&
+          Number.isSafeInteger(lock.pid) &&
+          lock.pid > 0
+        ) {
+          inUse = migrationPidAlive(lock.pid)
+            ? Date.now() - lockStat.mtimeMs <= 30_000
+            : false;
+        } else {
+          // Parseable JSON without a usable pid: stale by age only.
+          inUse = Date.now() - lockStat.mtimeMs <= 30_000;
+        }
+      } catch {
+        inUse = Date.now() - lockStat.mtimeMs <= 30_000;
+      }
+      if (inUse) {
+        fail("source", "store.lock", "source-in-use");
+        return manifest(false, false, null);
+      }
+    }
+
+    const readJson = async <T>(
+      rel: string,
+      schema: z.ZodType<T>,
+    ): Promise<T | null> => {
+      try {
+        const file = path.join(sourceDir, rel);
+        const stat = await fs.stat(file);
+        if (!stat.isFile() || stat.size > MIGRATION_FILE_CAP_BYTES) {
+          throw new Error("cap");
+        }
+        const text = await fs.readFile(file, "utf8");
+        return schema.parse(JSON.parse(text) as unknown);
+      } catch {
+        fail("source", rel, "corrupt-source-record");
+        return null;
+      }
+    };
+
+    const meta = await readJson("server.json", ServerMetaSchema);
+    const tokensFile = await readJson("tokens.json", TokensFileSchema);
+    const reposFile = await readJson(
+      "repositories.json",
+      RepositoriesFileSchema,
+    );
+    const deliveriesFile = await readJson(
+      "github-deliveries.json",
+      DeliveriesFileSchema,
+    );
+    const bindingsFile = await readJson(
+      "github-bindings.json",
+      BindingsFileSchema,
+    );
+    const runsIndexFile = await readJson(
+      "runs-index.json",
+      RunsIndexFileSchema,
+    );
+    let cursorKey: string | null = null;
+    try {
+      const text = (
+        await fs.readFile(path.join(sourceDir, "cursor.key"), "utf8")
+      ).trim();
+      if (!/^[a-f0-9]{64}$/u.test(text)) throw new Error("cursor");
+      cursorKey = text;
+    } catch {
+      fail("source", "cursor.key", "corrupt-source-record");
+    }
+
+    const runRecords: RunRecord[] = [];
+    let runFiles: string[];
+    try {
+      runFiles = (await fs.readdir(path.join(sourceDir, "runs")))
+        .filter((name) => name.endsWith(".json"))
+        .sort();
+    } catch (error) {
+      // A missing runs/ directory is only legitimate for a store
+      // with an empty index (checked below); any other failure —
+      // or entries pointing at absent files — is corruption.
+      if ((error as { code?: unknown }).code === "ENOENT") {
+        runFiles = [];
+      } else {
+        fail("source", "runs", "corrupt-source-record");
+        runFiles = [];
+      }
+    }
+    for (const file of runFiles) {
+      const record = await readJson(path.join("runs", file), RunRecordSchema);
+      if (record !== null) runRecords.push(record);
+    }
+
+    if (
+      meta === null ||
+      tokensFile === null ||
+      reposFile === null ||
+      deliveriesFile === null ||
+      bindingsFile === null ||
+      runsIndexFile === null ||
+      cursorKey === null ||
+      conflicts.length > 0
+    ) {
+      return manifest(false, false, null);
+    }
+    const sourceWorkspaceId = meta.workspaceId;
+    const checkWorkspace = (
+      entity: string,
+      records: ReadonlyArray<{ workspaceId: string }>,
+    ): void => {
+      for (const record of records) {
+        if (record.workspaceId !== sourceWorkspaceId) {
+          fail(entity, "workspace", "workspace-mismatch");
+        }
+      }
+    };
+    checkWorkspace("token", tokensFile.tokens);
+    checkWorkspace("repository", reposFile.repositories);
+    checkWorkspace("run", runRecords);
+    checkWorkspace("delivery", deliveriesFile.records);
+    checkWorkspace("binding", bindingsFile.bindings);
+
+    // Index↔files correspondence (M4): every indexed run must have
+    // its record file; orphan files beyond the index are adopted.
+    const runFileSet = new Set(runFiles);
+    for (const entry of runsIndexFile.entries) {
+      if (!runFileSet.has(`${entry.runId}.json`)) {
+        fail(
+          "source",
+          `runs/${entry.runId}.json`,
+          "missing-run-record",
+        );
+      }
+    }
+
+    // Source-internal validation (M7): duplicates, dates, events.
+    const seenKeys = (entity: string, keys: string[]): void => {
+      const seen = new Set<string>();
+      for (const key of keys) {
+        if (seen.has(key)) fail(entity, key, "duplicate-source-record");
+        seen.add(key);
+      }
+    };
+    seenKeys(
+      "token",
+      tokensFile.tokens.map((t) => t.tokenId),
+    );
+    seenKeys(
+      "repository",
+      reposFile.repositories.map((r) => r.id),
+    );
+    // Duplicate canonicalKey check keys by repo id, never the key
+    // itself: the canonical key is a filesystem path and paths must
+    // not leak into the manifest (R1).
+    const seenCanonicalKeys = new Map<string, string>();
+    for (const repo of reposFile.repositories) {
+      if (seenCanonicalKeys.has(repo.canonicalKey)) {
+        fail("repository", repo.id, "duplicate-source-record");
+      } else {
+        seenCanonicalKeys.set(repo.canonicalKey, repo.id);
+      }
+    }
+    seenKeys(
+      "run",
+      runRecords.map((r) => r.id),
+    );
+    seenKeys(
+      "run",
+      runRecords.map((r) => r.idempotencyKeyHash),
+    );
+    seenKeys(
+      "delivery",
+      deliveriesFile.records.map((d) => d.deliveryId),
+    );
+    seenKeys(
+      "binding",
+      bindingsFile.bindings.map(
+        (b) => `${b.workspaceId}:${b.githubRepositoryId}`,
+      ),
+    );
+    const badDate = (
+      entity: string,
+      key: string,
+      values: ReadonlyArray<string | null | undefined>,
+    ): void => {
+      for (const value of values) {
+        if (
+          value !== undefined &&
+          value !== null &&
+          Number.isNaN(Date.parse(value))
+        ) {
+          fail(entity, key, "invalid-date");
+        }
+      }
+    };
+    for (const token of tokensFile.tokens) {
+      badDate("token", token.tokenId, [
+        token.createdAt,
+        token.expiresAt,
+        token.revokedAt,
+      ]);
+    }
+    for (const repo of reposFile.repositories) {
+      badDate("repository", repo.id, [repo.createdAt]);
+    }
+    for (const binding of bindingsFile.bindings) {
+      badDate(
+        "binding",
+        `${binding.workspaceId}:${binding.githubRepositoryId}`,
+        [binding.createdAt],
+      );
+    }
+    for (const delivery of deliveriesFile.records) {
+      badDate("delivery", delivery.deliveryId, [
+        delivery.receivedAt,
+        delivery.updatedAt,
+        delivery.publishedAt,
+        delivery.leaseExpiresAt,
+        delivery.nextRetryAt,
+      ]);
+    }
+    for (const run of runRecords) {
+      badDate("run", run.id, [
+        run.createdAt,
+        run.startedAt,
+        run.completedAt,
+        run.cancelRequestedAt,
+        run.deadLetterAt,
+        run.leaseExpiresAt,
+      ]);
+      let prevSeq = 0;
+      const seqs = new Set<number>();
+      for (const event of run.events) {
+        if (event.runId !== run.id) {
+          fail("run", run.id, "event-run-mismatch");
+        }
+        if (seqs.has(event.seq)) {
+          fail("run", run.id, "duplicate-event-seq");
+        }
+        seqs.add(event.seq);
+        if (event.seq <= prevSeq) {
+          fail("run", run.id, "event-seq-not-ascending");
+        }
+        prevSeq = event.seq;
+        badDate("run", run.id, [event.timestamp]);
+      }
+      const lastSeq = run.events[run.events.length - 1]?.seq ?? 0;
+      if (run.events.length > 0 && run.nextEventSeq <= lastSeq) {
+        fail("run", run.id, "event-seq-conflict");
+      }
+    }
+    if (conflicts.length > 0) return manifest(false, false, null);
+
+    counts.tokens = tokensFile.tokens.length;
+    counts.repositories = reposFile.repositories.length;
+    counts.runs = runRecords.length;
+    counts.runEvents = runRecords.reduce(
+      (sum, record) => sum + record.events.length,
+      0,
+    );
+    counts.deliveries = deliveriesFile.records.length;
+    counts.bindings = bindingsFile.bindings.length;
+
+    const artifactRefs: Array<{
+      runId: string;
+      kind: "impact" | "change";
+    }> = [];
+    for (const run of runRecords) {
+      for (const kind of ["impact", "change"] as const) {
+        const rel = path.join("reports", run.id, `${kind}.json`);
+        const exists = await fs
+          .stat(path.join(sourceDir, rel))
+          .then((stat) => stat.isFile())
+          .catch(() => false);
+        if (exists) {
+          artifactRefs.push({ runId: run.id, kind });
+        } else if (run.status === "completed") {
+          fail("artifact", `${run.id}/${kind}`, "missing-completed-artifact");
+        }
+      }
+    }
+    counts.artifacts = artifactRefs.length;
+    const runSeedIds = runRecords
+      .filter(
+        (record) =>
+          record.status === "queued" || record.status === "running",
+      )
+      .map((record) => record.id);
+    const deliverySeedIds = deliveriesFile.records
+      .filter(
+        (record) =>
+          record.state === "queued" ||
+          record.state === "processing" ||
+          record.state === "waiting-for-mirror" ||
+          record.state === "held",
+      )
+      .map((record) => record.deliveryId);
+    counts.outboxSeeded = runSeedIds.length + deliverySeedIds.length;
+    if (conflicts.length > 0) return manifest(false, false, null);
+
+    // --- Target preconditions + content-conflict scan (read-only) ---
+    const targetMeta = await this.prisma.serverMeta.findUnique({
+      where: { id: 1 },
+    });
+    if (
+      targetMeta !== null &&
+      targetMeta.workspaceId !== sourceWorkspaceId
+    ) {
+      fail("workspace", "target", "target-workspace-mismatch");
+    }
+    if (
+      targetMeta !== null &&
+      targetMeta.workspaceId === sourceWorkspaceId &&
+      targetMeta.cursorKey !== cursorKey
+    ) {
+      fail("workspace", "cursor-key", "cursor-key-mismatch");
+    }
+
+    const targetTokens = await this.prisma.tokenRecord.findMany({
+      where: { workspaceId: sourceWorkspaceId },
+    });
+    const targetRepos = await this.prisma.repositoryRecord.findMany({
+      where: { workspaceId: sourceWorkspaceId },
+    });
+    const targetRuns = await this.prisma.analysisRun.findMany({
+      where: { id: { in: runRecords.map((r) => r.id) } },
+      include: { events: { orderBy: { seq: "asc" } } },
+    });
+    const targetRunsByIdem = await this.prisma.analysisRun.findMany({
+      where: {
+        workspaceId: sourceWorkspaceId,
+        idempotencyKeyHash: {
+          in: runRecords.map((r) => r.idempotencyKeyHash),
+        },
+      },
+      select: { id: true, idempotencyKeyHash: true, requestHash: true },
+    });
+    const targetAllRunIds = await this.prisma.analysisRun.findMany({
+      where: { workspaceId: sourceWorkspaceId },
+      select: { id: true },
+    });
+    const targetDeliveries = await this.prisma.gitHubDelivery.findMany({
+      where: {
+        deliveryId: {
+          in: deliveriesFile.records.map((d) => d.deliveryId),
+        },
+      },
+    });
+    const targetAllDeliveryIds = await this.prisma.gitHubDelivery.findMany(
+      {
+        where: { workspaceId: sourceWorkspaceId },
+        select: { deliveryId: true },
+      },
+    );
+    const targetBindings = await this.prisma.gitHubBinding.findMany({
+      where: { workspaceId: sourceWorkspaceId },
+    });
+    const targetArtifacts = await this.prisma.artifactRecord.findMany({
+      where: { runId: { in: runRecords.map((r) => r.id) } },
+      select: { runId: true, kind: true },
+    });
+    const targetOutbox = await this.prisma.outboxEvent.findMany({
+      where: { workspaceId: sourceWorkspaceId },
+      select: { aggregateType: true, aggregateId: true, jobKind: true },
+    });
+
+    const tokenById = new Map(
+      targetTokens.map((row) => [row.tokenId, row]),
+    );
+    for (const token of tokensFile.tokens) {
+      const existing = tokenById.get(token.tokenId);
+      if (
+        existing !== undefined &&
+        migrationStableJson(this.toTokenRecord(existing)) !==
+          migrationStableJson(token)
+      ) {
+        fail("token", token.tokenId, "content-conflict");
+      }
+    }
+    const sourceTokenIds = new Set(
+      tokensFile.tokens.map((t) => t.tokenId),
+    );
+    if (targetTokens.some((row) => !sourceTokenIds.has(row.tokenId))) {
+      fail("token", "target", "target-superset");
+    }
+    const repoById = new Map(targetRepos.map((row) => [row.id, row]));
+    const repoByKey = new Map(
+      targetRepos.map((row) => [row.canonicalKey, row]),
+    );
+    for (const repo of reposFile.repositories) {
+      const byId = repoById.get(repo.id);
+      if (
+        byId !== undefined &&
+        migrationStableJson(this.toRepositoryRecord(byId)) !==
+          migrationStableJson(repo)
+      ) {
+        fail("repository", repo.id, "content-conflict");
+      }
+      const byKey = repoByKey.get(repo.canonicalKey);
+      if (byKey !== undefined && byKey.id !== repo.id) {
+        // Key by id, never the canonical key itself: it is a path
+        // and paths must not leak into the manifest (M1).
+        fail("repository", repo.id, "key-conflict");
+      }
+    }
+    const sourceRepoIds = new Set(reposFile.repositories.map((r) => r.id));
+    if (targetRepos.some((row) => !sourceRepoIds.has(row.id))) {
+      fail("repository", "target", "target-superset");
+    }
+
+    const normalizeRun = (run: RunRecord): RunRecord => ({
+      ...run,
+      status: run.status === "running" ? "queued" : run.status,
+      startedAt:
+        run.status === "running" ? null : (run.startedAt ?? null),
+      claimedBy:
+        run.status === "running" ? null : (run.claimedBy ?? null),
+      leaseExpiresAt:
+        run.status === "running"
+          ? null
+          : (run.leaseExpiresAt ?? null),
+      effectiveScanConfig: run.effectiveScanConfig ?? null,
+      fenceToken: run.fenceToken ?? 0,
+      attempts: run.attempts ?? 0,
+      cancelRequestedAt: run.cancelRequestedAt ?? null,
+      deadLetterAt: run.deadLetterAt ?? null,
+    });
+    const runById = new Map(targetRuns.map((row) => [row.id, row]));
+    for (const run of runRecords) {
+      const existingRow = runById.get(run.id);
+      if (existingRow === undefined) continue;
+      const existing = this.toRunRecord(existingRow);
+      const { events: _existingEvents, ...existingRest } = existing;
+      const { events: _sourceEvents, ...sourceRest } = normalizeRun(run);
+      if (
+        migrationStableJson(existingRest) !==
+        migrationStableJson(sourceRest)
+      ) {
+        fail("run", run.id, "content-conflict");
+      }
+      const sourceEvents = new Map(
+        run.events.map((event) => [event.seq, event]),
+      );
+      const targetEvents = new Map(
+        existing.events.map((event) => [event.seq, event]),
+      );
+      for (const [seq, sourceEvent] of sourceEvents) {
+        const targetEvent = targetEvents.get(seq);
+        if (
+          targetEvent === undefined ||
+          migrationStableJson(targetEvent) !==
+            migrationStableJson(sourceEvent)
+        ) {
+          fail("run", run.id, "event-content-conflict");
+          break;
+        }
+      }
+      if (
+        [...targetEvents.keys()].some((seq) => !sourceEvents.has(seq))
+      ) {
+        fail("run", run.id, "event-superset");
+      }
+    }
+    const runByIdem = new Map(
+      targetRunsByIdem.map((row) => [row.idempotencyKeyHash, row]),
+    );
+    for (const run of runRecords) {
+      const existing = runByIdem.get(run.idempotencyKeyHash);
+      if (existing !== undefined && existing.id !== run.id) {
+        fail(
+          "run",
+          run.idempotencyKeyHash,
+          existing.requestHash !== run.requestHash
+            ? "content-conflict"
+            : "idempotency-conflict",
+        );
+      }
+    }
+    const sourceRunIds = new Set(runRecords.map((r) => r.id));
+    if (targetAllRunIds.some((row) => !sourceRunIds.has(row.id))) {
+      fail("run", "target", "target-superset");
+    }
+
+    const normalizeDelivery = (
+      delivery: GitHubDeliveryRecord,
+    ): GitHubDeliveryRecord => ({
+      ...delivery,
+      state:
+        delivery.state === "processing" ? "queued" : delivery.state,
+      claimedBy:
+        delivery.state === "processing"
+          ? null
+          : (delivery.claimedBy ?? null),
+      leaseExpiresAt:
+        delivery.state === "processing"
+          ? null
+          : (delivery.leaseExpiresAt ?? null),
+      outcome: delivery.outcome ?? null,
+      checkRunId: delivery.checkRunId ?? null,
+      commentId: delivery.commentId ?? null,
+      publishedAt: delivery.publishedAt ?? null,
+      publishAttempts: delivery.publishAttempts ?? 0,
+      annotationsSent: delivery.annotationsSent ?? 0,
+      fenceToken: delivery.fenceToken ?? 0,
+      nextRetryAt: delivery.nextRetryAt ?? null,
+      effectiveConfig: delivery.effectiveConfig ?? null,
+    });
+    const deliveryById = new Map(
+      targetDeliveries.map((row) => [row.deliveryId, row]),
+    );
+    for (const delivery of deliveriesFile.records) {
+      const existingRow = deliveryById.get(delivery.deliveryId);
+      if (existingRow === undefined) continue;
+      // updatedAt is bookkeeping (@updatedAt rewrites it), excluded.
+      const { updatedAt: _existingUpdated, ...existingRest } =
+        this.toDeliveryRecord(existingRow);
+      const { updatedAt: _sourceUpdated, ...sourceRest } =
+        normalizeDelivery(delivery);
+      if (
+        migrationStableJson(existingRest) !==
+        migrationStableJson(sourceRest)
+      ) {
+        fail("delivery", delivery.deliveryId, "content-conflict");
+      }
+    }
+    const sourceDeliveryIds = new Set(
+      deliveriesFile.records.map((d) => d.deliveryId),
+    );
+    if (
+      targetAllDeliveryIds.some(
+        (row) => !sourceDeliveryIds.has(row.deliveryId),
+      )
+    ) {
+      fail("delivery", "target", "target-superset");
+    }
+
+    const bindingByKey = new Map(
+      targetBindings.map((row) => [
+        `${row.workspaceId}:${row.githubRepositoryId}`,
+        row,
+      ]),
+    );
+    for (const binding of bindingsFile.bindings) {
+      const existing = bindingByKey.get(
+        `${binding.workspaceId}:${binding.githubRepositoryId}`,
+      );
+      if (
+        existing !== undefined &&
+        migrationStableJson(this.toBinding(existing)) !==
+          migrationStableJson(binding)
+      ) {
+        fail(
+          "binding",
+          `${binding.workspaceId}:${binding.githubRepositoryId}`,
+          "content-conflict",
+        );
+      }
+    }
+    const sourceBindingKeys = new Set(
+      bindingsFile.bindings.map(
+        (b) => `${b.workspaceId}:${b.githubRepositoryId}`,
+      ),
+    );
+    if (
+      targetBindings.some(
+        (row) =>
+          !sourceBindingKeys.has(
+            `${row.workspaceId}:${row.githubRepositoryId}`,
+          ),
+      )
+    ) {
+      fail("binding", "target", "target-superset");
+    }
+    const sourceArtifactKeys = new Set(
+      artifactRefs.map((a) => `${a.runId}:${a.kind}`),
+    );
+    if (
+      targetArtifacts.some(
+        (row) => !sourceArtifactKeys.has(`${row.runId}:${row.kind}`),
+      )
+    ) {
+      fail("artifact", "target", "target-superset");
+    }
+    const seedTriples = new Set<string>([
+      ...runSeedIds.map((id) => `analysis-run:${id}:analysis`),
+      ...deliverySeedIds.map((id) => `github-delivery:${id}:github`),
+    ]);
+    if (
+      targetOutbox.some(
+        (row) =>
+          !seedTriples.has(
+            `${row.aggregateType}:${row.aggregateId}:${row.jobKind}`,
+          ),
+      )
+    ) {
+      fail("outbox", "target", "target-superset");
+    }
+    if (conflicts.length > 0) return manifest(false, false, null);
+
+    // --- Artifact publish + destination verification ---
+    // Atomic temp-file + link publish (M5): a crash mid-write can
+    // never leave a truncated destination that wedges reruns, and a
+    // concurrent migrator's EEXIST is verified instead of crashing.
+    const artifactDir = this.artifacts.dir;
+    const published: Array<{
+      runId: string;
+      kind: "impact" | "change";
+      sha256: string;
+      byteLength: number;
+    }> = [];
+    for (const ref of artifactRefs) {
+      const sourceFile = path.join(
+        sourceDir,
+        "reports",
+        ref.runId,
+        `${ref.kind}.json`,
+      );
+      let bytes: Buffer;
+      try {
+        const stat = await fs.stat(sourceFile);
+        if (!stat.isFile() || stat.size > MAX_REPORT_BYTES) {
+          throw new Error("cap");
+        }
+        bytes = await fs.readFile(sourceFile);
+      } catch {
+        fail("artifact", `${ref.runId}/${ref.kind}`, "corrupt-source-record");
+        return manifest(false, false, null);
+      }
+      const hash = createHash("sha256").update(bytes).digest("hex");
+      const destFile = path.join(
+        artifactDir,
+        "reports",
+        ref.runId,
+        `${ref.kind}.json`,
+      );
+      const destHashMismatch = (): boolean => {
+        fail(
+          "artifact",
+          `${ref.runId}/${ref.kind}`,
+          "destination-hash-mismatch",
+        );
+        return true;
+      };
+      if (dryRun) {
+        // Read-only destination check (L1): a pre-seeded wrong-hash
+        // destination must surface in dry-run, not only at apply.
+        const destBytes = await fs.readFile(destFile).catch(() => null);
+        if (
+          destBytes !== null &&
+          createHash("sha256").update(destBytes).digest("hex") !== hash
+        ) {
+          destHashMismatch();
+          return manifest(false, false, null);
+        }
+        published.push({
+          runId: ref.runId,
+          kind: ref.kind,
+          sha256: hash,
+          byteLength: bytes.byteLength,
+        });
+        continue;
+      }
+      try {
+        const destDir = path.dirname(destFile);
+        await fs.mkdir(destDir, { recursive: true, mode: 0o700 });
+        const existingBytes = await fs.readFile(destFile).catch(() => null);
+        if (existingBytes !== null) {
+          if (
+            createHash("sha256").update(existingBytes).digest("hex") !==
+            hash
+          ) {
+            destHashMismatch();
+            return manifest(false, false, null);
+          }
+          // Already published with identical bytes: verified below.
+        } else {
+          const tempFile = `${destFile}.${process.pid}.${randomUUID()}.tmp`;
+          try {
+            const handle = await fs.open(tempFile, "wx", 0o600);
+            try {
+              await handle.writeFile(bytes);
+              await handle.sync();
+            } finally {
+              await handle.close();
+            }
+            try {
+              await fs.link(tempFile, destFile);
+            } catch (linkError) {
+              const code = (linkError as { code?: unknown }).code;
+              if (code === "EEXIST") {
+                // Concurrent publish won atomically; verify below.
+              } else if (
+                code === "EPERM" ||
+                code === "EXDEV" ||
+                code === "ENOTSUP" ||
+                code === "ENOSYS"
+              ) {
+                const nowExists = await fs
+                  .stat(destFile)
+                  .then(() => true)
+                  .catch(() => false);
+                if (!nowExists) await fs.rename(tempFile, destFile);
+              } else {
+                throw linkError;
+              }
+            }
+          } finally {
+            await fs.unlink(tempFile).catch(() => undefined);
+          }
+        }
+        const destNow = await fs.readFile(destFile).catch(() => null);
+        if (
+          destNow === null ||
+          createHash("sha256").update(destNow).digest("hex") !== hash
+        ) {
+          destHashMismatch();
+          return manifest(false, false, null);
+        }
+      } catch {
+        if (conflicts.length > 0) return manifest(false, false, null);
+        fail("artifact", `${ref.runId}/${ref.kind}`, "publish-failed");
+        return manifest(false, false, null);
+      }
+      published.push({
+        runId: ref.runId,
+        kind: ref.kind,
+        sha256: hash,
+        byteLength: bytes.byteLength,
+      });
+    }
+    if (dryRun) return manifest(false, true, null);
+
+    // --- Database writes (single transaction) ---
+    try {
+      await this.prisma.$transaction(
+        async (txRaw) => {
+      const tx = txRaw as unknown as PrismaClient;
+      await tx.serverMeta.upsert({
+        where: { id: 1 },
+        create: {
+          id: 1,
+          workspaceId: sourceWorkspaceId,
+          cursorKey: cursorKey as string,
+        },
+        update: {
+          workspaceId: sourceWorkspaceId,
+          cursorKey: cursorKey as string,
+        },
+      });
+      for (const token of tokensFile.tokens) {
+        const data = {
+          workspaceId: token.workspaceId,
+          secretHash: token.secretHash,
+          scopes: [...token.scopes],
+          label: token.label,
+          createdAt: new Date(token.createdAt),
+          expiresAt: dateOrNull(token.expiresAt),
+          revokedAt: dateOrNull(token.revokedAt),
+        };
+        await tx.tokenRecord.upsert({
+          where: { tokenId: token.tokenId },
+          create: { tokenId: token.tokenId, ...data },
+          update: data,
+        });
+      }
+      for (const repo of reposFile.repositories) {
+        const data = {
+          workspaceId: repo.workspaceId,
+          canonicalPath: repo.canonicalPath,
+          canonicalKey: repo.canonicalKey,
+          gitRepositoryId: repo.gitRepositoryId,
+          displayName: repo.displayName,
+          createdAt: new Date(repo.createdAt),
+        };
+        await tx.repositoryRecord.upsert({
+          where: { id: repo.id },
+          create: { id: repo.id, ...data },
+          update: data,
+        });
+      }
+      for (const run of runRecords) {
+        const remapRunning = run.status === "running";
+        const data = {
+          workspaceId: run.workspaceId,
+          apiRepositoryId: run.apiRepositoryId,
+          gitRepositoryId: run.gitRepositoryId,
+          status: remapRunning ? "queued" : run.status,
+          base: run.base,
+          head: run.head,
+          worktree: run.worktree,
+          comparison: run.comparison,
+          includeUntracked: run.includeUntracked,
+          requestHash: run.requestHash,
+          idempotencyKeyHash: run.idempotencyKeyHash,
+          createdAt: new Date(run.createdAt),
+          startedAt: remapRunning ? null : dateOrNull(run.startedAt),
+          completedAt: dateOrNull(run.completedAt),
+          analysisId: run.analysisId,
+          errorCode: run.errorCode,
+          partial: run.partial,
+          summary: run.summary ?? Prisma.DbNull,
+          effectiveScanConfig:
+            run.effectiveScanConfig == null
+              ? Prisma.DbNull
+              : run.effectiveScanConfig,
+          claimedBy: remapRunning ? null : (run.claimedBy ?? null),
+          leaseExpiresAt: remapRunning
+            ? null
+            : dateOrNull(run.leaseExpiresAt),
+          fenceToken: run.fenceToken ?? 0,
+          attempts: run.attempts ?? 0,
+          cancelRequestedAt: dateOrNull(run.cancelRequestedAt),
+          deadLetterAt: dateOrNull(run.deadLetterAt),
+          nextEventSeq: Math.max(
+            run.nextEventSeq,
+            (run.events[run.events.length - 1]?.seq ?? 0) + 1,
+          ),
+        };
+        await tx.analysisRun.upsert({
+          where: { id: run.id },
+          create: { id: run.id, ...data },
+          update: data,
+        });
+      }
+      const eventRows = runRecords.flatMap((run) =>
+        run.events.map((event) => ({
+          runId: run.id,
+          seq: event.seq,
+          type: event.type,
+          timestamp: new Date(event.timestamp),
+          stage: event.stage ?? null,
+          stageIndex: event.stageIndex ?? null,
+          stageCount: event.stageCount ?? null,
+          code: event.code ?? null,
+        })),
+      );
+      if (eventRows.length > 0) {
+        await tx.runEvent.createMany({
+          data: eventRows,
+          skipDuplicates: true,
+        });
+      }
+      for (const artifact of published) {
+        const data = {
+          storageKey: `reports/${artifact.runId}/${artifact.kind}.json`,
+          sha256: artifact.sha256,
+          byteLength: artifact.byteLength,
+          schemaVersion: 1,
+        };
+        await tx.artifactRecord.upsert({
+          where: {
+            runId_kind: { runId: artifact.runId, kind: artifact.kind },
+          },
+          create: {
+            runId: artifact.runId,
+            kind: artifact.kind,
+            ...data,
+          },
+          update: data,
+        });
+      }
+      for (const delivery of deliveriesFile.records) {
+        const remapProcessing = delivery.state === "processing";
+        const data = {
+          workspaceId: delivery.workspaceId,
+          installationId: delivery.installationId,
+          repositoryId: delivery.repositoryId,
+          pullNumber: delivery.pullNumber,
+          action: delivery.action,
+          draft: delivery.draft,
+          baseSha: delivery.baseSha,
+          headSha: delivery.headSha,
+          baseRepositoryId: delivery.baseRepositoryId,
+          headRepositoryId: delivery.headRepositoryId,
+          state: remapProcessing ? "queued" : delivery.state,
+          attempts: delivery.attempts,
+          lastErrorCode: delivery.lastErrorCode,
+          runId: delivery.runId,
+          semanticKey: delivery.semanticKey,
+          effectiveConfig:
+            delivery.effectiveConfig == null
+              ? Prisma.DbNull
+              : delivery.effectiveConfig,
+          outcome:
+            delivery.outcome == null ? Prisma.DbNull : delivery.outcome,
+          checkRunId: delivery.checkRunId ?? null,
+          commentId: delivery.commentId ?? null,
+          publishedAt: dateOrNull(delivery.publishedAt),
+          publishAttempts: delivery.publishAttempts ?? 0,
+          annotationsSent: delivery.annotationsSent ?? 0,
+          claimedBy: remapProcessing
+            ? null
+            : (delivery.claimedBy ?? null),
+          leaseExpiresAt: remapProcessing
+            ? null
+            : dateOrNull(delivery.leaseExpiresAt),
+          fenceToken: delivery.fenceToken ?? 0,
+          nextRetryAt: dateOrNull(delivery.nextRetryAt),
+          receivedAt: new Date(delivery.receivedAt),
+          updatedAt: new Date(delivery.updatedAt),
+        };
+        await tx.gitHubDelivery.upsert({
+          where: { deliveryId: delivery.deliveryId },
+          create: { deliveryId: delivery.deliveryId, ...data },
+          update: data,
+        });
+      }
+      for (const binding of bindingsFile.bindings) {
+        await tx.gitHubBinding.upsert({
+          where: {
+            workspaceId_githubRepositoryId: {
+              workspaceId: binding.workspaceId,
+              githubRepositoryId: binding.githubRepositoryId,
+            },
+          },
+          create: {
+            workspaceId: binding.workspaceId,
+            githubRepositoryId: binding.githubRepositoryId,
+            apiRepositoryId: binding.apiRepositoryId,
+            createdAt: new Date(binding.createdAt),
+          },
+          update: {
+            apiRepositoryId: binding.apiRepositoryId,
+            createdAt: new Date(binding.createdAt),
+          },
+        });
+      }
+      for (const runId of runSeedIds) {
+        await tx.outboxEvent.upsert({
+          where: {
+            aggregateType_aggregateId_jobKind: {
+              aggregateType: "analysis-run",
+              aggregateId: runId,
+              jobKind: "analysis",
+            },
+          },
+          create: {
+            workspaceId: sourceWorkspaceId,
+            aggregateType: "analysis-run",
+            aggregateId: runId,
+            jobKind: "analysis",
+            payload: { runId, workspaceId: sourceWorkspaceId },
+          },
+          update: {},
+        });
+      }
+      for (const deliveryId of deliverySeedIds) {
+        await tx.outboxEvent.upsert({
+          where: {
+            aggregateType_aggregateId_jobKind: {
+              aggregateType: "github-delivery",
+              aggregateId: deliveryId,
+              jobKind: "github",
+            },
+          },
+          create: {
+            workspaceId: sourceWorkspaceId,
+            aggregateType: "github-delivery",
+            aggregateId: deliveryId,
+            jobKind: "github",
+            payload: { deliveryId, workspaceId: sourceWorkspaceId },
+          },
+          update: {},
+        });
+      }
+        },
+        { timeout: 120_000, maxWait: 5_000 },
+      );
+    } catch (error) {
+      // The transaction rolled back; artifacts published so far are
+      // inert and will be hash-verified again on rerun (M6). The
+      // Prisma error code (never its message) aids diagnosis.
+      const code =
+        (error as { code?: unknown } | null)?.code ?? "unknown";
+      fail("migration", "tx", `tx-failed:${String(code)}`);
+      return manifest(false, false, null);
+    }
+
+    const runIds = runRecords.map((r) => r.id);
+    const targetCountsAfter: FileStoreMigrationCounts = {
+      tokens: await this.prisma.tokenRecord.count({
+        where: { workspaceId: sourceWorkspaceId },
+      }),
+      repositories: await this.prisma.repositoryRecord.count({
+        where: { workspaceId: sourceWorkspaceId },
+      }),
+      runs: await this.prisma.analysisRun.count({
+        where: { workspaceId: sourceWorkspaceId },
+      }),
+      runEvents: await this.prisma.runEvent.count({
+        where: { runId: { in: runIds } },
+      }),
+      artifacts: await this.prisma.artifactRecord.count({
+        where: { runId: { in: runIds } },
+      }),
+      deliveries: await this.prisma.gitHubDelivery.count({
+        where: { workspaceId: sourceWorkspaceId },
+      }),
+      bindings: await this.prisma.gitHubBinding.count({
+        where: { workspaceId: sourceWorkspaceId },
+      }),
+      outboxSeeded: await this.prisma.outboxEvent.count({
+        where: { workspaceId: sourceWorkspaceId },
+      }),
+    };
+    const verified =
+      targetCountsAfter.tokens === counts.tokens &&
+      targetCountsAfter.repositories === counts.repositories &&
+      targetCountsAfter.runs === counts.runs &&
+      targetCountsAfter.runEvents === counts.runEvents &&
+      targetCountsAfter.artifacts === counts.artifacts &&
+      targetCountsAfter.deliveries === counts.deliveries &&
+      targetCountsAfter.bindings === counts.bindings &&
+      targetCountsAfter.outboxSeeded === counts.outboxSeeded;
+    if (!verified) {
+      fail("verification", "counts", "count-mismatch");
+    }
+    return manifest(true, verified, targetCountsAfter);
+  }
+}
+
+export interface MigrationConflict {
+  entity: string;
+  key: string;
+  reason: string;
+}
+
+export interface FileStoreMigrationCounts {
+  tokens: number;
+  repositories: number;
+  runs: number;
+  runEvents: number;
+  artifacts: number;
+  deliveries: number;
+  bindings: number;
+  outboxSeeded: number;
+}
+
+export interface FileStoreMigrationManifest {
+  dryRun: boolean;
+  applied: boolean;
+  verified: boolean;
+  counts: FileStoreMigrationCounts;
+  targetCountsAfter: FileStoreMigrationCounts | null;
+  conflicts: MigrationConflict[];
+}
+
+const MIGRATION_FILE_CAP_BYTES = 16 * 1024 * 1024;
+
+const TokensFileSchema = z.strictObject({
+  version: z.literal(1),
+  tokens: z.array(TokenRecordSchema).max(1000),
+});
+
+const RepositoriesFileSchema = z.strictObject({
+  version: z.literal(1),
+  repositories: z.array(RepositoryRecordSchema).max(10_000),
+});
+
+const DeliveriesFileSchema = z.strictObject({
+  version: z.literal(1),
+  records: z.array(GitHubDeliveryRecordSchema).max(10_000),
+});
+
+const BindingsFileSchema = z.strictObject({
+  version: z.literal(1),
+  bindings: z.array(GitHubBindingSchema).max(10_000),
+});
+
+const RunsIndexFileSchema = z.strictObject({
+  version: z.literal(1),
+  entries: z.array(RunIndexEntrySchema).max(10_000),
+});
+
+/** Mirrors the file store's pidAlive: only ESRCH means dead. */
+function migrationPidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as { code?: unknown }).code !== "ESRCH";
+  }
+}
+
+/** Deterministic JSON for migration content comparison (M3). */
+function migrationStableJson(value: unknown): string {
+  if (value === null || typeof value !== "object") {
+    return JSON.stringify(value) ?? "null";
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((entry) => migrationStableJson(entry)).join(",")}]`;
+  }
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, entry]) => entry !== undefined)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  return `{${entries
+    .map(([key, entry]) => `${JSON.stringify(key)}:${migrationStableJson(entry)}`)
+    .join(",")}}`;
 }

@@ -392,7 +392,7 @@ export const TOKEN_SCOPES_SET = new Set<string>([
   "admin",
 ]);
 
-const TokenRecordSchema = z.strictObject({
+export const TokenRecordSchema = z.strictObject({
   tokenId: z.string().uuid(),
   workspaceId: z.string().min(1),
   secretHash: z.string().regex(/^[a-f0-9]{64}$/u),
@@ -409,7 +409,7 @@ const TokenFileSchema = z.strictObject({
   tokens: z.array(TokenRecordSchema).max(1000),
 });
 
-const RepositoryRecordSchema = z.strictObject({
+export const RepositoryRecordSchema = z.strictObject({
   id: z.string().uuid(),
   workspaceId: z.string().min(1),
   canonicalPath: z.string().min(1),
@@ -492,7 +492,7 @@ export const RunRecordSchema = z.strictObject({
 });
 export type RunRecord = z.infer<typeof RunRecordSchema>;
 
-const RunIndexEntrySchema = z.strictObject({
+export const RunIndexEntrySchema = z.strictObject({
   runId: z.string().uuid(),
   workspaceId: z.string().min(1),
   apiRepositoryId: z.string().uuid(),
@@ -651,7 +651,7 @@ const MAX_RETAINED_EVENTS = 500;
 const MAX_RETAINED_EVENT_BYTES = 256 * 1024;
 const MAX_REPORT_BYTES = 64 * 1024 * 1024;
 
-const ServerMetaSchema = z.strictObject({
+export const ServerMetaSchema = z.strictObject({
   version: z.literal(1),
   workspaceId: z.string().uuid(),
 });

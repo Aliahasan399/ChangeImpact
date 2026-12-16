@@ -51,6 +51,7 @@ import {
   type ServerStore,
   type TokenAdminStore,
 } from "@changeimpact/server-store";
+import type { FileStoreMigrationManifest } from "@changeimpact/postgres-store";
 import {
   buildChangeReport,
   parseImpactReport,
@@ -1231,6 +1232,46 @@ type TokenStoreHandle = TokenAdminStore &
  * adapter is imported lazily so ordinary standalone CLI use never
  * loads Prisma/pg.
  */
+/**
+ * Shared PostgreSQL selection for server administration commands:
+ * explicit `--database-url`, else CHANGEIMPACT_STORAGE=postgres +
+ * DATABASE_URL. Unknown storage values fail closed (a typo must
+ * never silently fall back to the file store).
+ */
+function resolvePostgresUrl(
+  options: { databaseUrl?: string },
+  env: NodeJS.ProcessEnv,
+): string | undefined {
+  const storageEnv = env["CHANGEIMPACT_STORAGE"] ?? "";
+  if (
+    storageEnv.length > 0 &&
+    storageEnv !== "file" &&
+    storageEnv !== "postgres"
+  ) {
+    throw new ChangeImpactError(
+      "E_USAGE",
+      "CHANGEIMPACT_STORAGE must be \"file\" or \"postgres\".",
+    );
+  }
+  if (
+    options.databaseUrl !== undefined &&
+    options.databaseUrl.trim().length > 0
+  ) {
+    return options.databaseUrl;
+  }
+  if (storageEnv === "postgres") {
+    const url = env["DATABASE_URL"];
+    if (url === undefined || url.trim().length === 0) {
+      throw new ChangeImpactError(
+        "E_USAGE",
+        "DATABASE_URL is required for PostgreSQL storage.",
+      );
+    }
+    return url;
+  }
+  return undefined;
+}
+
 async function serverStoreFor(options: {
   dataDir?: string;
   databaseUrl?: string;
@@ -1247,35 +1288,8 @@ async function serverStoreFor(options: {
     }
     dataDir = options.dataDir;
   }
-  const storageEnv = env["CHANGEIMPACT_STORAGE"] ?? "";
-  if (
-    storageEnv.length > 0 &&
-    storageEnv !== "file" &&
-    storageEnv !== "postgres"
-  ) {
-    // Fail closed like the API (MEDIUM-LOW-6 review): a typo must
-    // never silently mint tokens into the file store.
-    throw new ChangeImpactError(
-      "E_USAGE",
-      "CHANGEIMPACT_STORAGE must be \"file\" or \"postgres\".",
-    );
-  }
-  const wantsPostgres =
-    (options.databaseUrl !== undefined &&
-      options.databaseUrl.trim().length > 0) ||
-    storageEnv === "postgres";
-  if (wantsPostgres) {
-    const url =
-      options.databaseUrl !== undefined &&
-      options.databaseUrl.trim().length > 0
-        ? options.databaseUrl
-        : env["DATABASE_URL"];
-    if (url === undefined || url.trim().length === 0) {
-      throw new ChangeImpactError(
-        "E_USAGE",
-        "DATABASE_URL is required for PostgreSQL token administration.",
-      );
-    }
+  const url = resolvePostgresUrl(options, env);
+  if (url !== undefined) {
     const { PostgresServerStore } =
       await import("@changeimpact/postgres-store");
     return new PostgresServerStore({
@@ -1444,6 +1458,89 @@ export async function executeServerTokenRevoke(
     );
     return 0;
   });
+}
+
+export interface ServerMigrateStorageOptions {
+  /** File store data directory (default: resolved server data dir). */
+  source?: string;
+  databaseUrl?: string;
+  dryRun?: boolean;
+  apply?: boolean;
+  manifest?: string;
+  env?: NodeJS.ProcessEnv;
+  print?: (text: string) => void;
+}
+
+/**
+ * `server migrate-storage` (ADR-035 R-C/A5): import a quiesced file
+ * store into PostgreSQL. The source is never modified; artifacts are
+ * published into the same data-dir tree the PostgreSQL server will
+ * serve (hash-verified in place), so point the target server at the
+ * same data directory. Prints the JSON manifest (counts and
+ * conflicts only — no paths, secrets, or record content).
+ */
+export async function executeServerMigrateStorage(
+  options: ServerMigrateStorageOptions = {},
+): Promise<FileStoreMigrationManifest> {
+  const print =
+    options.print ?? ((text: string) => process.stdout.write(text));
+  if (options.dryRun === true && options.apply === true) {
+    throw new ChangeImpactError(
+      "E_USAGE",
+      "The --dry-run and --apply options are mutually exclusive.",
+    );
+  }
+  if (options.dryRun !== true && options.apply !== true) {
+    throw new ChangeImpactError(
+      "E_USAGE",
+      "One of --dry-run or --apply is required.",
+    );
+  }
+  const env = options.env ?? process.env;
+  let sourceDir: string;
+  if (options.source !== undefined && options.source.length > 0) {
+    if (!path.isAbsolute(options.source)) {
+      throw new ChangeImpactError(
+        "E_USAGE",
+        "The --source value must be an absolute path.",
+      );
+    }
+    sourceDir = options.source;
+  } else {
+    sourceDir = resolveServerDataDir(env);
+  }
+  const url = resolvePostgresUrl(options, env);
+  if (url === undefined) {
+    throw new ChangeImpactError(
+      "E_USAGE",
+      "server migrate-storage requires PostgreSQL: pass --database-url or set CHANGEIMPACT_STORAGE=postgres with DATABASE_URL.",
+    );
+  }
+  const { PostgresServerStore } =
+    await import("@changeimpact/postgres-store");
+  const store = new PostgresServerStore({
+    connectionString: url,
+    dataDir: sourceDir,
+  });
+  try {
+    const manifest = await store.migrateFromFileStore(sourceDir, {
+      dryRun: options.dryRun === true,
+    });
+    const text = `${JSON.stringify(manifest, null, 2)}\n`;
+    // Print first (LOW-2 review): a manifest-file write failure must
+    // never suppress the stdout manifest after a successful apply.
+    print(text);
+    if (options.manifest !== undefined && options.manifest.length > 0) {
+      await fs.writeFile(options.manifest, text, "utf8").catch(() => {
+        process.stderr.write(
+          `${JSON.stringify({ event: "migrate.manifest_write_failed" })}\n`,
+        );
+      });
+    }
+    return manifest;
+  } finally {
+    await store.close().catch(() => undefined);
+  }
 }
 
 const AI_USAGE_CODES = new Set([
@@ -1740,6 +1837,31 @@ export async function main(
     )
     .action(async (options: ServerTokenRevokeOptions) => {
       await executeServerTokenRevoke(options);
+    });
+  serverCommand
+    .command("migrate-storage")
+    .description(
+      "Import a file-backed server store into PostgreSQL (idempotent; stop the API first, rerun only before PostgreSQL serves traffic, then serve it with the same data directory so artifacts resolve)",
+    )
+    .option("--source <path>", "file store data directory (default: resolved)")
+    .option(
+      "--database-url <url>",
+      "PostgreSQL connection string (or CHANGEIMPACT_STORAGE=postgres + DATABASE_URL)",
+    )
+    .option("--dry-run", "validate and report only; write nothing")
+    .option("--apply", "perform the import")
+    .option("--manifest <path>", "also write the JSON manifest to this file")
+    .action(async (options: ServerMigrateStorageOptions) => {
+      const manifest = await executeServerMigrateStorage(options);
+      if (
+        manifest.conflicts.length > 0 ||
+        (options.apply === true && !manifest.verified)
+      ) {
+        throw new ChangeImpactError(
+          "E_USAGE",
+          "Storage migration did not apply cleanly; see the manifest above.",
+        );
+      }
     });
 
   try {
