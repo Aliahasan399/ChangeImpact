@@ -3,6 +3,10 @@ packages:
   - "apps/*"
   - "integrations/*"
 
+allowBuilds:
+  '@prisma/engines': true
+  prisma: true
+
 minimumReleaseAgeExclude:
   - '@types/react@19.3.4'
 

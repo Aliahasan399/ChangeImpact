@@ -1,0 +1,168 @@
+// PostgreSQL schema for @changeimpact/postgres-store (ADR-035 R-B/A9).
+// Report bytes are never stored here — ArtifactRecord keeps only the
+// SHA-256, length, and storage key of the verified artifact files.
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/client"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model ServerMeta {
+  id          Int      @id @default(1)
+  workspaceId String   @unique
+  cursorKey   String
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@map("server_meta")
+}
+
+model TokenRecord {
+  tokenId    String    @id
+  workspaceId String
+  secretHash String
+  scopes     String[]
+  label      String?
+  createdAt  DateTime  @default(now())
+  expiresAt  DateTime?
+  revokedAt  DateTime?
+
+  @@index([workspaceId])
+  @@map("token_records")
+}
+
+model RepositoryRecord {
+  id             String   @id
+  workspaceId    String
+  canonicalPath  String
+  canonicalKey   String
+  gitRepositoryId String
+  displayName    String
+  createdAt      DateTime @default(now())
+  runs           AnalysisRun[]
+
+  @@unique([workspaceId, canonicalKey])
+  @@unique([workspaceId, id])
+  @@index([workspaceId])
+  @@map("repository_records")
+}
+
+model AnalysisRun {
+  id                  String    @id
+  workspaceId         String
+  apiRepositoryId     String
+  gitRepositoryId     String
+  status              String
+  base                String
+  head                String?
+  worktree            Boolean
+  comparison          String
+  includeUntracked    Boolean
+  requestHash         String
+  idempotencyKeyHash  String
+  createdAt           DateTime  @default(now())
+  startedAt           DateTime?
+  completedAt         DateTime?
+  analysisId          String?
+  errorCode           String?
+  partial             Boolean?
+  summary             Json?
+  effectiveScanConfig Json?
+  nextEventSeq        Int       @default(1)
+  fenceToken          Int       @default(0)
+  attempts            Int       @default(0)
+  claimedBy           String?
+  leaseExpiresAt      DateTime?
+  cancelRequestedAt   DateTime?
+  deadLetterAt        DateTime?
+  repository          RepositoryRecord @relation(fields: [workspaceId, apiRepositoryId], references: [workspaceId, id])
+  events              RunEvent[]
+  artifacts           ArtifactRecord[]
+
+  @@unique([workspaceId, idempotencyKeyHash])
+  @@index([workspaceId, createdAt(sort: Desc), id(sort: Desc)])
+  @@index([workspaceId, status])
+  @@map("analysis_runs")
+}
+
+model RunEvent {
+  id         BigInt   @id @default(autoincrement())
+  runId      String
+  seq        Int
+  type       String
+  timestamp  DateTime @default(now())
+  stage      String?
+  stageIndex Int?
+  stageCount Int?
+  code       String?
+  run        AnalysisRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+
+  @@unique([runId, seq])
+  @@index([runId, seq])
+  @@map("run_events")
+}
+
+model ArtifactRecord {
+  id            String   @id @default(uuid())
+  runId         String
+  kind          String
+  storageKey    String
+  sha256        String
+  byteLength    Int
+  schemaVersion Int      @default(1)
+  createdAt     DateTime @default(now())
+  run           AnalysisRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+
+  @@unique([runId, kind])
+  @@map("artifact_records")
+}
+
+model GitHubDelivery {
+  deliveryId          String    @id
+  workspaceId         String
+  installationId      Int?
+  repositoryId        Int
+  pullNumber          Int
+  action              String
+  draft               Boolean
+  baseSha             String
+  headSha             String
+  baseRepositoryId    Int
+  headRepositoryId    Int?
+  state               String
+  attempts            Int       @default(0)
+  lastErrorCode       String?
+  runId               String?
+  semanticKey         String?
+  effectiveConfig     Json?
+  outcome             Json?
+  checkRunId          Int?
+  commentId           Int?
+  publishedAt         DateTime?
+  publishAttempts     Int       @default(0)
+  annotationsSent     Int       @default(0)
+  claimedBy           String?
+  leaseExpiresAt      DateTime?
+  fenceToken          Int       @default(0)
+  nextRetryAt         DateTime?
+  receivedAt          DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+  @@index([state, receivedAt])
+  @@index([workspaceId, repositoryId, pullNumber])
+
+  @@map("github_deliveries")
+}
+
+model GitHubBinding {
+  workspaceId        String
+  githubRepositoryId Int
+  apiRepositoryId    String
+  createdAt          DateTime  @default(now())
+
+  @@id([workspaceId, githubRepositoryId])
+  @@map("github_bindings")
+}

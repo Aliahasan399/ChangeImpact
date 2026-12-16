@@ -43,7 +43,7 @@ import {
   type ConsentExpectation,
   type ExplanationProvider,
 } from "@changeimpact/ai";
-import { isChangeImpactError } from "@changeimpact/core";
+import { isChangeImpactError, resolveScanConfig } from "@changeimpact/core";
 import {
   classifyWebhookDelivery,
   isValidDeliveryId,
@@ -69,8 +69,8 @@ import {
   ServerStoreError,
   canonicalKeyFor,
   displayNameForPath,
-  type FileServerStore,
   type RepositoryRecord,
+  type ServerStore,
   type RunRecord,
   type SseEventRecord,
 } from "@changeimpact/server-store";
@@ -97,7 +97,7 @@ import {
 } from "./problem.js";
 
 export interface BuildAppOptions {
-  store: FileServerStore;
+  store: ServerStore;
   config: ApiConfig;
   /** Structured audit sink (token ids only — never secrets). */
   audit?: (event: Record<string, unknown>) => void;
@@ -879,6 +879,7 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
           includeUntracked: canonical.includeUntracked,
           requestHash: sha256Hex(stableStringify(canonical)),
           idempotencyKeyHash: sha256Hex(idempotencyKey),
+          effectiveScanConfig: resolveScanConfig({}),
         });
       } catch (error) {
         if (error instanceof ServerStoreError && error.code === "STORE_CONFLICT") {
@@ -1231,63 +1232,39 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
           return;
         }
       }
-      const entries = (await store.listRunIndex(principal.workspaceId)).filter(
-        (entry) =>
-          (query.repositoryId === undefined ||
-            entry.apiRepositoryId === query.repositoryId) &&
-          (query.status === undefined || entry.status === query.status),
-      );
-      let startIndex = 0;
-      if (cursor !== null) {
-        const found = entries.findIndex(
-          (entry) =>
-            entry.createdAt === cursor?.lastCreatedAt &&
-            entry.runId === cursor.lastRunId,
-        );
-        if (found < 0) {
-          validationFailed(reply, "Cursor is stale for this query.");
-          return;
-        }
-        startIndex = found + 1;
-      }
       const limit = query.limit ?? 50;
-      const runs: RunSummaryResponse[] = [];
-      let corruptRunCount = 0;
-      let lastEntry: (typeof entries)[number] | undefined;
-      let index = startIndex;
-      while (runs.length < limit && index < entries.length) {
-        const entry = entries[index];
-        index += 1;
-        if (entry === undefined) continue;
-        try {
-          const record = await store.getRun(principal.workspaceId, entry.runId);
-          if (record === null) {
-            corruptRunCount += 1;
-            continue;
-          }
-          runs.push(toRunSummary(record));
-          lastEntry = entry;
-        } catch {
-          corruptRunCount += 1;
-        }
-      }
+      const page = await store.listRunsPage(principal.workspaceId, {
+        limit,
+        ...(cursor !== null
+          ? {
+              cursor: {
+                createdAt: cursor.lastCreatedAt,
+                runId: cursor.lastRunId,
+              },
+            }
+          : {}),
+        ...(query.status !== undefined ? { status: query.status } : {}),
+        ...(query.repositoryId !== undefined
+          ? { repositoryId: query.repositoryId }
+          : {}),
+      });
       const nextCursor =
-        index < entries.length && lastEntry !== undefined
+        page.nextCursor !== null
           ? encodeCursor(
               {
                 v: 1,
                 filtersHash,
-                lastCreatedAt: lastEntry.createdAt,
-                lastRunId: lastEntry.runId,
+                lastCreatedAt: page.nextCursor.createdAt,
+                lastRunId: page.nextCursor.runId,
               },
               key,
             )
           : null;
       return reply.send(
         AnalysisListResponseSchema.parse({
-          runs,
+          runs: page.runs.map(toRunSummary),
           nextCursor,
-          corruptRunCount,
+          corruptRunCount: page.corruptRunCount,
         }),
       );
     },
@@ -2262,7 +2239,7 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
 
 /** Boot-time containment: data dir must not live inside a registered repo. */
 export async function assertDataDirOutsideRepositories(
-  store: FileServerStore,
+  store: ServerStore,
   dataDir: string,
 ): Promise<void> {
   const workspaceId = await store.workspaceId();

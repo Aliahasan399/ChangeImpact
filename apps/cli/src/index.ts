@@ -48,6 +48,8 @@ import {
 import {
   FileServerStore,
   resolveServerDataDir,
+  type ServerStore,
+  type TokenAdminStore,
 } from "@changeimpact/server-store";
 import {
   buildChangeReport,
@@ -1196,6 +1198,7 @@ export interface ServerTokenCreateOptions {
   label?: string;
   expiresDays?: number;
   dataDir?: string;
+  databaseUrl?: string;
   env?: NodeJS.ProcessEnv;
   print?: (text: string) => void;
   audit?: (line: string) => void;
@@ -1203,6 +1206,7 @@ export interface ServerTokenCreateOptions {
 
 export interface ServerTokenListOptions {
   dataDir?: string;
+  databaseUrl?: string;
   env?: NodeJS.ProcessEnv;
   print?: (text: string) => void;
 }
@@ -1210,15 +1214,30 @@ export interface ServerTokenListOptions {
 export interface ServerTokenRevokeOptions {
   tokenId?: string;
   dataDir?: string;
+  databaseUrl?: string;
   env?: NodeJS.ProcessEnv;
   print?: (text: string) => void;
   audit?: (line: string) => void;
 }
 
-function serverStoreFor(options: {
+type TokenStoreHandle = TokenAdminStore &
+  ServerStore & { close?: () => Promise<void> };
+
+/**
+ * Token administration store selection (ADR-035 A4): explicit
+ * `--database-url` (or CHANGEIMPACT_STORAGE=postgres + DATABASE_URL)
+ * targets PostgreSQL — the documented first-admin bootstrap against a
+ * fresh deployment; otherwise the local file store. The Postgres
+ * adapter is imported lazily so ordinary standalone CLI use never
+ * loads Prisma/pg.
+ */
+async function serverStoreFor(options: {
   dataDir?: string;
+  databaseUrl?: string;
   env?: NodeJS.ProcessEnv;
-}): FileServerStore {
+}): Promise<TokenStoreHandle> {
+  const env = options.env ?? process.env;
+  let dataDir: string | undefined;
   if (options.dataDir !== undefined && options.dataDir.length > 0) {
     if (!path.isAbsolute(options.dataDir)) {
       throw new ChangeImpactError(
@@ -1226,11 +1245,63 @@ function serverStoreFor(options: {
         "The --data-dir value must be an absolute path.",
       );
     }
-    return new FileServerStore(options.dataDir);
+    dataDir = options.dataDir;
   }
-  return new FileServerStore(
-    resolveServerDataDir(options.env ?? process.env),
-  );
+  const storageEnv = env["CHANGEIMPACT_STORAGE"] ?? "";
+  if (
+    storageEnv.length > 0 &&
+    storageEnv !== "file" &&
+    storageEnv !== "postgres"
+  ) {
+    // Fail closed like the API (MEDIUM-LOW-6 review): a typo must
+    // never silently mint tokens into the file store.
+    throw new ChangeImpactError(
+      "E_USAGE",
+      "CHANGEIMPACT_STORAGE must be \"file\" or \"postgres\".",
+    );
+  }
+  const wantsPostgres =
+    (options.databaseUrl !== undefined &&
+      options.databaseUrl.trim().length > 0) ||
+    storageEnv === "postgres";
+  if (wantsPostgres) {
+    const url =
+      options.databaseUrl !== undefined &&
+      options.databaseUrl.trim().length > 0
+        ? options.databaseUrl
+        : env["DATABASE_URL"];
+    if (url === undefined || url.trim().length === 0) {
+      throw new ChangeImpactError(
+        "E_USAGE",
+        "DATABASE_URL is required for PostgreSQL token administration.",
+      );
+    }
+    const { PostgresServerStore } =
+      await import("@changeimpact/postgres-store");
+    return new PostgresServerStore({
+      connectionString: url,
+      // Token administration never touches artifacts, so no local
+      // data dir is required (or resolved) on this path.
+      dataDir: dataDir ?? "",
+    });
+  }
+  return new FileServerStore(dataDir ?? resolveServerDataDir(env));
+}
+
+async function withTokenStore<T>(
+  options: {
+    dataDir?: string;
+    databaseUrl?: string;
+    env?: NodeJS.ProcessEnv;
+  },
+  fn: (store: TokenStoreHandle) => Promise<T>,
+): Promise<T> {
+  const store = await serverStoreFor(options);
+  try {
+    return await fn(store);
+  } finally {
+    await store.close?.().catch(() => undefined);
+  }
 }
 
 function serverAudit(
@@ -1287,35 +1358,36 @@ export async function executeServerTokenCreate(
       "The --expires-days value must be between 1 and 3650.",
     );
   }
-  const store = serverStoreFor(options);
-  const meta = await store.init();
-  const expiresAt =
-    options.expiresDays !== undefined
-      ? new Date(
-          Date.now() + options.expiresDays * 24 * 60 * 60 * 1000,
-        ).toISOString()
-      : null;
-  const created = await store.createToken({
-    workspaceId: meta.workspaceId,
-    scopes,
-    label: options.label ?? null,
-    expiresAt,
+  return withTokenStore(options, async (store) => {
+    const meta = await store.init();
+    const expiresAt =
+      options.expiresDays !== undefined
+        ? new Date(
+            Date.now() + options.expiresDays * 24 * 60 * 60 * 1000,
+          ).toISOString()
+        : null;
+    const created = await store.createToken({
+      workspaceId: meta.workspaceId,
+      scopes,
+      label: options.label ?? null,
+      expiresAt,
+    });
+    serverAudit(options, {
+      event: "token.created",
+      tokenId: created.record.tokenId,
+      workspaceId: meta.workspaceId,
+      scopes,
+    });
+    print(`Token: ${created.rawToken}\n`);
+    print(`Token ID: ${created.record.tokenId}\n`);
+    print(`Scopes: ${scopes.join(",")}\n`);
+    print("Store this token now — it will not be shown again.\n");
+    return {
+      tokenId: created.record.tokenId,
+      rawToken: created.rawToken,
+      scopes,
+    };
   });
-  serverAudit(options, {
-    event: "token.created",
-    tokenId: created.record.tokenId,
-    workspaceId: meta.workspaceId,
-    scopes,
-  });
-  print(`Token: ${created.rawToken}\n`);
-  print(`Token ID: ${created.record.tokenId}\n`);
-  print(`Scopes: ${scopes.join(",")}\n`);
-  print("Store this token now — it will not be shown again.\n");
-  return {
-    tokenId: created.record.tokenId,
-    rawToken: created.rawToken,
-    scopes,
-  };
 }
 
 export async function executeServerTokenList(
@@ -1323,19 +1395,20 @@ export async function executeServerTokenList(
 ): Promise<number> {
   const print =
     options.print ?? ((text: string) => process.stdout.write(text));
-  const store = serverStoreFor(options);
-  const meta = await store.init();
-  const tokens = await store.listTokens(meta.workspaceId);
-  if (tokens.length === 0) {
-    print("No tokens.\n");
+  return withTokenStore(options, async (store) => {
+    const meta = await store.init();
+    const tokens = await store.listTokens(meta.workspaceId);
+    if (tokens.length === 0) {
+      print("No tokens.\n");
+      return 0;
+    }
+    for (const record of tokens) {
+      print(
+        `${record.tokenId} scopes=${record.scopes.join(",")} label=${sanitizeTerminal(record.label ?? "-")} created=${record.createdAt} expires=${record.expiresAt ?? "never"} revoked=${record.revokedAt ?? "-"}\n`,
+      );
+    }
     return 0;
-  }
-  for (const record of tokens) {
-    print(
-      `${record.tokenId} scopes=${record.scopes.join(",")} label=${sanitizeTerminal(record.label ?? "-")} created=${record.createdAt} expires=${record.expiresAt ?? "never"} revoked=${record.revokedAt ?? "-"}\n`,
-    );
-  }
-  return 0;
+  });
 }
 
 export async function executeServerTokenRevoke(
@@ -1349,26 +1422,28 @@ export async function executeServerTokenRevoke(
       "The --token-id option is required for server token revoke.",
     );
   }
-  const store = serverStoreFor(options);
-  const meta = await store.init();
-  const revoked = await store.revokeToken(meta.workspaceId, options.tokenId);
-  // Echo/audit only well-formed ids: never reflect arbitrary pasted input
-  // (a mistakenly pasted raw token must not land in stdout or audit).
-  const displayId = /^[0-9a-f-]{36}$/iu.test(options.tokenId)
-    ? options.tokenId
-    : "(invalid id)";
-  serverAudit(options, {
-    event: "token.revoked",
-    tokenId: displayId,
-    workspaceId: meta.workspaceId,
-    revoked,
+  const tokenId = options.tokenId;
+  return withTokenStore(options, async (store) => {
+    const meta = await store.init();
+    const revoked = await store.revokeToken(meta.workspaceId, tokenId);
+    // Echo/audit only well-formed ids: never reflect arbitrary pasted input
+    // (a mistakenly pasted raw token must not land in stdout or audit).
+    const displayId = /^[0-9a-f-]{36}$/iu.test(tokenId)
+      ? tokenId
+      : "(invalid id)";
+    serverAudit(options, {
+      event: "token.revoked",
+      tokenId: displayId,
+      workspaceId: meta.workspaceId,
+      revoked,
+    });
+    print(
+      revoked
+        ? `Token ${displayId} revoked.\n`
+        : `No active token ${displayId} found.\n`,
+    );
+    return 0;
   });
-  print(
-    revoked
-      ? `Token ${displayId} revoked.\n`
-      : `No active token ${displayId} found.\n`,
-  );
-  return 0;
 }
 
 const AI_USAGE_CODES = new Set([
@@ -1636,6 +1711,10 @@ export async function main(
       parsePositiveInteger,
     )
     .option("--data-dir <path>", "server data directory (default: resolved)")
+    .option(
+      "--database-url <url>",
+      "PostgreSQL connection string (or CHANGEIMPACT_STORAGE=postgres + DATABASE_URL)",
+    )
     .action(async (options: ServerTokenCreateOptions) => {
       await executeServerTokenCreate(options);
     });
@@ -1643,6 +1722,10 @@ export async function main(
     .command("list")
     .description("List tokens (ids and scopes only)")
     .option("--data-dir <path>", "server data directory (default: resolved)")
+    .option(
+      "--database-url <url>",
+      "PostgreSQL connection string (or CHANGEIMPACT_STORAGE=postgres + DATABASE_URL)",
+    )
     .action(async (options: ServerTokenListOptions) => {
       await executeServerTokenList(options);
     });
@@ -1651,6 +1734,10 @@ export async function main(
     .description("Revoke a token by id")
     .requiredOption("--token-id <id>", "token id to revoke")
     .option("--data-dir <path>", "server data directory (default: resolved)")
+    .option(
+      "--database-url <url>",
+      "PostgreSQL connection string (or CHANGEIMPACT_STORAGE=postgres + DATABASE_URL)",
+    )
     .action(async (options: ServerTokenRevokeOptions) => {
       await executeServerTokenRevoke(options);
     });

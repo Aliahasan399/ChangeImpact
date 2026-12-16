@@ -1,7 +1,11 @@
 #!/usr/bin/env node
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { FileServerStore } from "@changeimpact/server-store";
+import { PostgresServerStore } from "@changeimpact/postgres-store";
+import {
+  FileServerStore,
+  type ServerStore,
+} from "@changeimpact/server-store";
 import { assertDataDirOutsideRepositories, buildApp } from "./app.js";
 import { loadApiConfig } from "./config.js";
 import type { GitHubDispatcher } from "./github-dispatcher.js";
@@ -25,10 +29,20 @@ export async function main(): Promise<number> {
       `${JSON.stringify({ event: "server.network_warning", host: config.host, message: "Non-loopback bind without TLS is unsafe for bearer tokens." })}\n`,
     );
   }
-  const store = new FileServerStore(config.dataDir);
+  const store: ServerStore =
+    config.storage === "postgres"
+      ? new PostgresServerStore({
+          connectionString: config.databaseUrl ?? "",
+          dataDir: config.dataDir,
+        })
+      : new FileServerStore(config.dataDir);
   try {
     const meta = await store.init();
-    await assertDataDirOutsideRepositories(store, config.dataDir);
+    // File-mode containment only (ADR-035 A4): the Postgres adapter has
+    // no metadata files to keep out of registered repositories.
+    if (config.storage !== "postgres") {
+      await assertDataDirOutsideRepositories(store, config.dataDir);
+    }
     const recovered = await store.recoverInterruptedRuns(meta.workspaceId);
     const githubRecovered = await store.recoverGitHubDeliveries();
     if (githubRecovered.recovered > 0 || githubRecovered.pruned > 0) {
@@ -49,23 +63,37 @@ export async function main(): Promise<number> {
     process.stderr.write(
       `Error: ${error instanceof Error ? error.message : String(error)}\n`,
     );
+    if (config.storage === "postgres") {
+      await (store as PostgresServerStore).close().catch(() => undefined);
+    }
     return 2;
   }
-  const app = buildApp({ store, config });
-  const shutdown = async (): Promise<void> => {
-    await app.close();
-  };
-  const dispatcher = (
-    app as unknown as { githubDispatcher?: GitHubDispatcher }
-  ).githubDispatcher;
-  dispatcher?.start();
-  process.once("SIGTERM", () => {
-    void shutdown();
-  });
-  process.once("SIGINT", () => {
-    void shutdown();
-  });
-  await app.listen({ host: config.host, port: config.port });
+  try {
+    const app = buildApp({ store, config });
+    const shutdown = async (): Promise<void> => {
+      await app.close();
+      if (config.storage === "postgres") {
+        await (store as PostgresServerStore).close();
+      }
+    };
+    const dispatcher = (
+      app as unknown as { githubDispatcher?: GitHubDispatcher }
+    ).githubDispatcher;
+    dispatcher?.start();
+    process.once("SIGTERM", () => {
+      void shutdown();
+    });
+    process.once("SIGINT", () => {
+      void shutdown();
+    });
+    await app.listen({ host: config.host, port: config.port });
+  } catch (error) {
+    // Never leak the PG pool on build/listen failure (LOW-7 review).
+    if (config.storage === "postgres") {
+      await (store as PostgresServerStore).close().catch(() => undefined);
+    }
+    throw error;
+  }
   process.stdout.write(
     `${JSON.stringify({ event: "server.listening", host: config.host, port: config.port })}\n`,
   );
