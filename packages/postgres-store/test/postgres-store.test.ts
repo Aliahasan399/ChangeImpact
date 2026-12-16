@@ -661,4 +661,150 @@ describePg("PostgresServerStore (disposable PostgreSQL)", () => {
       (winner.value as { status: string }).status,
     );
   });
+
+  it("writes outbox rows transactionally on run creation (not on replay)", async () => {
+    const input = {
+      workspaceId,
+      apiRepositoryId: repositoryId,
+      gitRepositoryId: sha("pg-git-repo"),
+      base: "a".repeat(40),
+      head: "b".repeat(40),
+      worktree: false,
+      comparison: "merge-base" as const,
+      includeUntracked: false,
+      requestHash: sha(`pg-outbox-req-${randomUUID()}`),
+      idempotencyKeyHash: sha(`pg-outbox-idem-${randomUUID()}`),
+    };
+    const first = await store.createRunIdempotent(input);
+    expect(first.created).toBe(true);
+    const replay = await store.createRunIdempotent(input);
+    expect(replay.created).toBe(false);
+
+    const pool = new pg.Pool({
+      connectionString: DATABASE_URL as string,
+    });
+    try {
+      const res = await pool.query(
+        'SELECT "jobKind", payload, "publishedAt" FROM outbox_events WHERE "aggregateId" = $1',
+        [first.record.id],
+      );
+      expect(res.rows).toHaveLength(1);
+      expect(res.rows[0]?.jobKind).toBe("analysis");
+      expect(res.rows[0]?.payload).toMatchObject({
+        runId: first.record.id,
+      });
+      expect(res.rows[0]?.publishedAt).toBeNull();
+    } finally {
+      await pool.end();
+    }
+
+    const unpublished = await store.fetchUnpublishedOutbox(500);
+    const row = unpublished.find(
+      (r) => r.aggregateId === first.record.id,
+    );
+    expect(row).toBeDefined();
+    expect(await store.markOutboxPublished(row?.id as string)).toBe(true);
+    expect(await store.markOutboxPublished(row?.id as string)).toBe(false);
+  });
+
+  it("writes outbox rows on delivery creation and redelivery-requeue", async () => {
+    const deliveryId = randomUUID();
+    const input = {
+      deliveryId,
+      workspaceId,
+      installationId: 42,
+      repositoryId: 9300,
+      pullNumber: 1,
+      action: "opened",
+      draft: false,
+      baseSha: "a".repeat(40),
+      headSha: "b".repeat(40),
+      baseRepositoryId: 9300,
+      headRepositoryId: null,
+    };
+    await store.recordGitHubDelivery(input);
+    const pool = new pg.Pool({
+      connectionString: DATABASE_URL as string,
+    });
+    try {
+      const countFor = async (): Promise<number> => {
+        const res = await pool.query(
+          'SELECT COUNT(*)::int AS n FROM outbox_events WHERE "aggregateId" = $1',
+          [deliveryId],
+        );
+        return res.rows[0]?.n as number;
+      };
+      expect(await countFor()).toBe(1);
+
+      // Duplicate acceptance does not add another row.
+      await store.recordGitHubDelivery(input);
+      expect(await countFor()).toBe(1);
+
+      // Fail retryably, then redelivery requeues with a fresh row
+      // once the previous row is published.
+      const lease = new Date(Date.now() + 60_000).toISOString();
+      await store.claimDelivery(deliveryId, "worker-pg", lease);
+      await store.updateGitHubDelivery(deliveryId, {
+        state: "failed",
+        lastErrorCode: "github_network",
+      });
+      const unpublished = await store.fetchUnpublishedOutbox(500);
+      const firstRow = unpublished.find(
+        (r) => r.aggregateId === deliveryId,
+      );
+      expect(firstRow).toBeDefined();
+      await store.markOutboxPublished(firstRow?.id as string);
+
+      const redelivered = await store.recordGitHubDelivery(input);
+      expect(redelivered.requeued).toBe(true);
+      expect(await countFor()).toBe(2);
+    } finally {
+      await pool.end();
+    }
+  });
+
+  it("claimPublication fences by lease and fenceToken", async () => {
+    const key = {
+      workspaceId,
+      // Per-run unique so reused databases start at fence 1.
+      repositoryId: 4000 + Math.floor(Math.random() * 1_000_000),
+      pullNumber: 9,
+    };
+    const lease = (): string =>
+      new Date(Date.now() + 60_000).toISOString();
+    const fence1 = await store.claimPublication({
+      ...key,
+      claimedBy: "worker-a",
+      leaseExpiresAt: lease(),
+    });
+    expect(fence1).toBe(1);
+    expect(
+      await store.claimPublication({
+        ...key,
+        claimedBy: "worker-b",
+        leaseExpiresAt: lease(),
+      }),
+    ).toBeNull();
+    expect(
+      await store.releasePublication({
+        ...key,
+        claimedBy: "worker-b",
+        fenceToken: fence1 as number,
+      }),
+    ).toBe(false);
+    expect(
+      await store.releasePublication({
+        ...key,
+        claimedBy: "worker-a",
+        fenceToken: fence1 as number,
+      }),
+    ).toBe(true);
+    expect(
+      await store.claimPublication({
+        ...key,
+        claimedBy: "worker-b",
+        leaseExpiresAt: lease(),
+      }),
+    ).toBe(2);
+  });
 });

@@ -198,10 +198,20 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     env:
       TURBO_TELEMETRY_DISABLED: "1"
       DATABASE_URL: postgresql://postgres:pw@localhost:5432/ci_test
       CHANGEIMPACT_TEST_DATABASE_URL: postgresql://postgres:pw@localhost:5432/ci_test
+      CHANGEIMPACT_TEST_REDIS_URL: redis://localhost:6379
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -230,4 +240,4 @@ jobs:
         run: pnpm --filter @changeimpact/postgres-store exec prisma migrate deploy
 
       - name: PostgreSQL adapter + CLI bootstrap tests
-        run: pnpm exec vitest run packages/postgres-store/test/postgres-store.test.ts packages/postgres-store/test/migrate-storage.test.ts apps/cli/test/server-token-postgres.test.ts apps/api/test/postgres-app.test.ts
+        run: pnpm exec vitest run packages/postgres-store/test/postgres-store.test.ts packages/postgres-store/test/migrate-storage.test.ts packages/postgres-store/test/outbox-relay.test.ts apps/cli/test/server-token-postgres.test.ts apps/api/test/postgres-app.test.ts apps/worker/test/postgres-worker.test.ts

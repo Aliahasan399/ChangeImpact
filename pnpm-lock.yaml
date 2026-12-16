@@ -175,6 +175,27 @@ importers:
         specifier: 6.0.3
         version: 6.0.3
 
+  apps/worker:
+    dependencies:
+      '@changeimpact/api':
+        specifier: workspace:*
+        version: link:../api
+      '@changeimpact/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@changeimpact/postgres-store':
+        specifier: workspace:*
+        version: link:../../packages/postgres-store
+      '@changeimpact/server-store':
+        specifier: workspace:*
+        version: link:../../packages/server-store
+      bullmq:
+        specifier: 6.7.15
+        version: 6.7.15(ioredis@5.11.1)(pg@8.23.1)
+      ioredis:
+        specifier: 5.11.1
+        version: 5.11.1
+
   integrations/github:
     dependencies:
       '@changeimpact/core':

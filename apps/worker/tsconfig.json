@@ -1,0 +1,15 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "src",
+    "outDir": "dist",
+    "tsBuildInfoFile": "dist/.tsbuildinfo"
+  },
+  "include": ["src/**/*.ts"],
+  "references": [
+    { "path": "../../apps/api" },
+    { "path": "../../packages/core" },
+    { "path": "../../packages/server-store" },
+    { "path": "../../packages/postgres-store" }
+  ]
+}
