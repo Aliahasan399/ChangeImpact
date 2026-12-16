@@ -191,6 +191,95 @@ describeAll("PostgreSQL API + relay + worker execution", () => {
         headers: { authorization: `Bearer ${token.rawToken}` },
       });
       expect(detail.json().summary).toBeDefined();
+
+      // SSE over HTTP in PG mode: frames replay for the completed
+      // run arrive via listRunEvents polling (cross-component).
+      await app.listen({ port: 0, host: "127.0.0.1" });
+      const address = app.server.address();
+      if (address === null || typeof address === "string") {
+        throw new Error("missing listen address");
+      }
+      const sseResponse = await fetch(
+        `http://127.0.0.1:${address.port}/v1/analyses/${runId}/events`,
+        { headers: { authorization: `Bearer ${token.rawToken}` } },
+      );
+      expect(sseResponse.status).toBe(200);
+      const reader = sseResponse.body?.getReader();
+      expect(reader).toBeDefined();
+      let sseText = "";
+      const decoder = new TextDecoder();
+      const sseDeadline = Date.now() + 30_000;
+      while (!sseText.includes('"done"') && Date.now() < sseDeadline) {
+        const chunk = await reader!.read();
+        if (chunk.done) break;
+        sseText += decoder.decode(chunk.value, { stream: true });
+      }
+      await reader!.cancel().catch(() => undefined);
+      expect(sseText).toContain('"stage"');
+      expect(sseText).toContain('"done"');
+
+      // Running cancellation: bulk-change run flagged mid-flight is
+      // observed by the worker at the next stage boundary.
+      const bulkBase = git(repoDir, ["rev-parse", "HEAD"]);
+      for (let i = 0; i < 200; i += 1) {
+        await fs.writeFile(
+          path.join(repoDir, `bulk-${i}.txt`),
+          `v2 ${i}\n`,
+          "utf8",
+        );
+      }
+      git(repoDir, ["add", "."]);
+      git(repoDir, ["commit", "-q", "-m", "bulk"]);
+      const bulkHead = git(repoDir, ["rev-parse", "HEAD"]);
+      const bulkSubmit = await app.inject({
+        method: "POST",
+        url: "/v1/analyses",
+        headers: {
+          authorization: `Bearer ${token.rawToken}`,
+          "idempotency-key": `pg-worker-cancel-${randomUUID()}`,
+        },
+        payload: {
+          repositoryId: registered.record.id,
+          base: bulkBase,
+          head: bulkHead,
+          comparison: "merge-base",
+        },
+      });
+      expect(bulkSubmit.statusCode).toBe(202);
+      const bulkRunId = bulkSubmit.json().id as string;
+      const pollStatus = async (): Promise<string> => {
+        const res = await app.inject({
+          method: "GET",
+          url: `/v1/analyses/${bulkRunId}`,
+          headers: { authorization: `Bearer ${token.rawToken}` },
+        });
+        return res.json().status as string;
+      };
+      const runningDeadline = Date.now() + 30_000;
+      let bulkStatus = await pollStatus();
+      while (bulkStatus !== "running" && Date.now() < runningDeadline) {
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        bulkStatus = await pollStatus();
+      }
+      expect(bulkStatus).toBe("running");
+      const cancelResponse = await app.inject({
+        method: "POST",
+        url: `/v1/analyses/${bulkRunId}/cancel`,
+        headers: { authorization: `Bearer ${token.rawToken}` },
+      });
+      expect(cancelResponse.statusCode).toBe(200);
+      const cancelDeadline = Date.now() + 90_000;
+      bulkStatus = await pollStatus();
+      while (
+        bulkStatus !== "cancelled" &&
+        bulkStatus !== "completed" &&
+        bulkStatus !== "failed" &&
+        Date.now() < cancelDeadline
+      ) {
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        bulkStatus = await pollStatus();
+      }
+      expect(bulkStatus).toBe("cancelled");
     } finally {
       await app.close();
     }

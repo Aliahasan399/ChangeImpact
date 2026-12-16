@@ -311,6 +311,44 @@ describe("analysis lifecycle (real Git)", () => {
     await app.close();
   });
 
+  it("retry: dead-letter only, derives a fresh queued run", { timeout: 120_000 }, async () => {
+    const app = await makeApp();
+    const repo = await registerRepo(app);
+    const seeded = await store.createRunIdempotent({
+      workspaceId,
+      apiRepositoryId: repo,
+      gitRepositoryId: "a".repeat(64),
+      base: baseSha,
+      head: headSha,
+      worktree: false,
+      comparison: "direct",
+      includeUntracked: false,
+      requestHash: "b".repeat(64),
+      idempotencyKeyHash: "e".repeat(64),
+    });
+    const early = await app.inject({
+      method: "POST",
+      url: `/v1/analyses/${seeded.record.id}/retry`,
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    expect(early.statusCode).toBe(409);
+
+    await store.transitionRun(workspaceId, seeded.record.id, "failed", {
+      completedAt: new Date().toISOString(),
+      errorCode: "dead-letter",
+      deadLetterAt: new Date().toISOString(),
+    });
+    const retried = await app.inject({
+      method: "POST",
+      url: `/v1/analyses/${seeded.record.id}/retry`,
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    expect(retried.statusCode).toBe(201);
+    expect(retried.json().id).not.toBe(seeded.record.id);
+    expect(retried.json().status).toBe("queued");
+    await app.close();
+  });
+
   it("startup recovery marks interrupted runs failed (visible via API)", { timeout: 120_000 }, async () => {
     const app = await makeApp();
     const repo = await registerRepo(app);

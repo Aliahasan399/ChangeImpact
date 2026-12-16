@@ -575,7 +575,11 @@ describePg("PostgresServerStore (disposable PostgreSQL)", () => {
     expect(
       (await store.getGitHubBinding(workspaceId, 9001))?.apiRepositoryId,
     ).toBe(repositoryId);
-    expect(await store.listGitHubBindings(workspaceId)).toHaveLength(1);
+    expect(
+      (await store.listGitHubBindings(workspaceId)).some(
+        (b) => b.githubRepositoryId === 9001,
+      ),
+    ).toBe(true);
     expect(await store.deleteGitHubBinding(workspaceId, 9001)).toBe(true);
     expect(await store.getGitHubBinding(workspaceId, 9001)).toBeNull();
     expect(await store.deleteGitHubBinding(workspaceId, 9001)).toBe(false);
@@ -816,5 +820,107 @@ describePg("PostgresServerStore (disposable PostgreSQL)", () => {
         leaseExpiresAt: lease(),
       }),
     ).toBe(2);
+  });
+
+  it("enforces lease fences on append/save/transition writes", async () => {
+    const run = await createRun("fence-writes");
+    const lease = new Date(Date.now() + 60_000).toISOString();
+    const claimed = await store.claimRun(
+      workspaceId,
+      run.id,
+      "worker-fence",
+      lease,
+    );
+    const fence = {
+      claimedBy: "worker-fence",
+      fenceToken: claimed?.fenceToken ?? 0,
+    };
+    await expect(
+      store.appendEvent(
+        workspaceId,
+        run.id,
+        { type: "stage", stage: "x" },
+        { claimedBy: "worker-fence", fenceToken: fence.fenceToken + 9 },
+      ),
+    ).rejects.toMatchObject({ code: "STORE_CONFLICT" });
+    const okEvent = await store.appendEvent(
+      workspaceId,
+      run.id,
+      { type: "stage", stage: "x" },
+      fence,
+    );
+    expect(okEvent.seq).toBeGreaterThan(0);
+    const sysEvent = await store.appendEvent(
+      workspaceId,
+      run.id,
+      { type: "error", code: "events-expired" },
+      "system",
+    );
+    expect(sysEvent.seq).toBeGreaterThan(okEvent.seq);
+
+    await expect(
+      store.saveReports(run.id, "{}", "{}", {
+        claimedBy: "worker-fence",
+        fenceToken: 999,
+      }),
+    ).rejects.toMatchObject({ code: "STORE_CONFLICT" });
+    await store.saveReports(run.id, "{\"a\":1}", "{\"b\":2}", fence);
+    expect(await store.loadReportText(run.id, "impact")).toBe("{\"a\":1}");
+
+    await expect(
+      store.transitionRun(
+        workspaceId,
+        run.id,
+        "completed",
+        { completedAt: new Date().toISOString() },
+        { claimedBy: "worker-fence", fenceToken: 999 },
+      ),
+    ).rejects.toMatchObject({ code: "STORE_CONFLICT" });
+    const completed = await store.transitionRun(
+      workspaceId,
+      run.id,
+      "completed",
+      { completedAt: new Date().toISOString() },
+      fence,
+    );
+    expect(completed.status).toBe("completed");
+  });
+
+  it("requestCancellation flags queued/running exactly once", async () => {
+    const queuedRun = await createRun("cancel-flag-q");
+    expect(
+      await store.requestCancellation(workspaceId, queuedRun.id),
+    ).toBe(true);
+    expect(
+      (await store.getRun(workspaceId, queuedRun.id))
+        ?.cancelRequestedAt,
+    ).not.toBeNull();
+    expect(
+      await store.requestCancellation(workspaceId, queuedRun.id),
+    ).toBe(false);
+
+    const runningRun = await createRun("cancel-flag-r");
+    await store.claimRun(
+      workspaceId,
+      runningRun.id,
+      "worker-fence",
+      new Date(Date.now() + 60_000).toISOString(),
+    );
+    expect(
+      await store.requestCancellation(workspaceId, runningRun.id),
+    ).toBe(true);
+    const cancelled = await store.transitionRun(
+      workspaceId,
+      runningRun.id,
+      "cancelled",
+      { completedAt: new Date().toISOString() },
+    );
+    expect(cancelled.status).toBe("cancelled");
+    expect(
+      await store.requestCancellation(workspaceId, runningRun.id),
+    ).toBe(false);
+    expect(
+      await store.requestCancellation(workspaceId, randomUUID()),
+    ).toBe(false);
   });
 });

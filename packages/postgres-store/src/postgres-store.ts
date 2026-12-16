@@ -1119,16 +1119,25 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
     fence?: LeaseFence | "system",
   ): Promise<SseEventRecord> {
     if (!this.initialized) await this.init();
-    return this.prisma.$transaction(async (txRaw) => {
-      const tx = txRaw as unknown as PrismaClient;
-      const current = await tx.analysisRun.findUnique({
-        where: { id: runId },
-        select: {
-          workspaceId: true,
-          claimedBy: true,
-          fenceToken: true,
-        },
-      });
+    // Bounded retry on transient interactive-tx failures (P2028
+    // timeout / P2034 deadlock): concurrent appends serialize on
+    // the run row lock and can outlast the default 5s tx timeout
+    // under load. Rolled-back attempts free their seq allocation,
+    // so retries stay gapless.
+    let lastError: unknown = null;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        return await this.prisma.$transaction(
+          async (txRaw) => {
+            const tx = txRaw as unknown as PrismaClient;
+            const current = await tx.analysisRun.findUnique({
+              where: { id: runId },
+              select: {
+                workspaceId: true,
+                claimedBy: true,
+                fenceToken: true,
+              },
+            });
       if (current === null || current.workspaceId !== workspaceId) {
         throw corruptError();
       }
@@ -1143,27 +1152,39 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
           "Run lease fence no longer matches.",
         );
       }
-      const allocated = await tx.analysisRun.update({
-        where: { id: runId },
-        data: { nextEventSeq: { increment: 1 } },
-        select: { nextEventSeq: true },
-      });
-      const seq = allocated.nextEventSeq - 1;
-      const stored = await tx.runEvent.create({
-        data: {
-          runId,
-          seq,
-          type: event.type,
-          timestamp: new Date(),
-          stage: event.stage ?? null,
-          stageIndex: event.stageIndex ?? null,
-          stageCount: event.stageCount ?? null,
-          code: event.code ?? null,
-        },
-      });
-      await this.trimEvents(tx, runId, seq);
-      return toSseEvent(stored);
-    });
+            const allocated = await tx.analysisRun.update({
+              where: { id: runId },
+              data: { nextEventSeq: { increment: 1 } },
+              select: { nextEventSeq: true },
+            });
+            const seq = allocated.nextEventSeq - 1;
+            const stored = await tx.runEvent.create({
+              data: {
+                runId,
+                seq,
+                type: event.type,
+                timestamp: new Date(),
+                stage: event.stage ?? null,
+                stageIndex: event.stageIndex ?? null,
+                stageCount: event.stageCount ?? null,
+                code: event.code ?? null,
+              },
+            });
+            await this.trimEvents(tx, runId, seq);
+            return toSseEvent(stored);
+          },
+          { timeout: 30_000, maxWait: 5_000 },
+        );
+      } catch (error) {
+        lastError = error;
+        const code = (error as { code?: unknown } | null)?.code;
+        if (code !== "P2028" && code !== "P2034") throw error;
+        await new Promise((resolve) =>
+          setTimeout(resolve, 25 * (attempt + 1)),
+        );
+      }
+    }
+    throw lastError;
   }
 
   async listRunEvents(
