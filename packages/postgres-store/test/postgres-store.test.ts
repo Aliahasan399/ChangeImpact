@@ -420,6 +420,21 @@ describePg("PostgresServerStore (disposable PostgreSQL)", () => {
     expect(redelivered.requeued).toBe(true);
     expect(redelivered.record.state).toBe("queued");
 
+    // effectiveConfig patch round-trips through the JSON column.
+    const withConfig = await store.updateGitHubDelivery(deliveryId, {
+      effectiveConfig: {
+        failOn: "high",
+        prCommentMaxFindings: 10,
+        scanConfig: resolveScanConfig({}),
+        policyVersion: "github-policy/1",
+      },
+    });
+    expect(withConfig?.effectiveConfig?.failOn).toBe("high");
+    expect(
+      (await store.getGitHubDelivery(deliveryId))?.effectiveConfig
+        ?.prCommentMaxFindings,
+    ).toBe(10);
+
     expect(await store.getGitHubDelivery(deliveryId, randomUUID())).toBeNull();
     const superseded = await store.supersedeOpenDeliveriesForPull(
       workspaceId,

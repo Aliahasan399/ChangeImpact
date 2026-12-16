@@ -1391,10 +1391,12 @@ export class PostgresServerStore implements ServerStore, TokenAdminStore {
         data.semanticKey = patch.semanticKey;
       }
       if (patch.effectiveConfig !== undefined) {
+        // GitHubEffectiveConfigRecord is an interface (no implicit index
+        // signature), so it needs the explicit InputJsonObject cast.
         data.effectiveConfig =
           patch.effectiveConfig === null
             ? Prisma.DbNull
-            : patch.effectiveConfig;
+            : (patch.effectiveConfig as unknown as Prisma.InputJsonObject);
       }
       if (patch.outcome !== undefined) {
         data.outcome =
