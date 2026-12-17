@@ -9,18 +9,18 @@ never assume a command succeeded or failed.
 | --- | --- |
 | Phase | 8 — Production hardening, PostgreSQL, workers, supply chain, v1 |
 | Starting commit | `e43793e` (verified = origin/main at P8-0 start) |
-| Current milestone | P8-11 v1.0.0 release, final verification, and assessment |
-| Current branch | `release/v1.0.0` |
-| Base commit | `99eb4ba` (P8-10 merge; exact-head CI 22/22 on `bcfadaf`; post-merge CI 11/11) |
-| Last verified task | P8-10 closed: PR #61 merged `99eb4ba`; exact-head CI 22/22 on `bcfadaf`; confirmation APPROVE; post-merge CI 11/11 green. P8-11 docs: README Phase 8 implementation status/install/index, roadmap updated (implementation complete; release/tag pending), report P8-11 release/assessment section, ledger. Tag/release execution next |
-| Uncommitted changes | None (P8-11 wording fixes committed at this commit) |
-| Tests last run | P8-10: `bcfadaf` CI 22/22 (incl. load job both events); post-merge `99eb4ba` CI 11/11; full local gates recorded. P8-11 docs: `3fb8712` CI 22/22; `bc115da` review-fix CI 22/22; final wording-fix commit CI pending (docs-only) |
-| Last passing commit | `99eb4ba` (P8-10 merge; CI 22/22 + post-merge 11/11) |
-| Reviewer status | P8-11 docs review CHANGES REQUIRED (overstated pre-tag state, README prereqs, wording, ledger) → fixed `bc115da`; confirmation wording nits → fixed in this commit → final confirmation pending |
-| PR status | #62 open |
-| CI status | `bc115da` 22/22 green; final wording-fix commit CI pending (22 checks expected) |
-| Next exact action | Await 22-check CI + final confirmation on this docs commit → merge → tag v1.0.0 → verify release workflow/attestations/GitHub Release → final evidence update → close Phase 8 |
-| Known blockers | npm `@changeimpact` scope ownership/trusted-publisher config unavailable (no publication attempted); local Node 26 vs CI Node 24 (CI authoritative) |
+| Current milestone | P8-11 complete - Phase 8 complete; awaiting external npm publication prerequisite |
+| Current branch | `docs/v1.0.0-release-evidence` (post-release evidence PR; release tag `v1.0.0` on `main` at `69b2e81`) |
+| Base commit | `69b2e81` (P8-11 merge; exact-head CI 22/22 on `e3c5948`; post-merge CI green; tag release workflow run `49985528305` success) |
+| Last verified task | P8-11 release executed and verified: PR #62 merged `69b2e81`; annotated tag `v1.0.0` (tag object `49ab509f033279fd8133bb29c768a5c87affc45f`) on `69b2e81`; release workflow run `49985528305` completed success (`build-release` success, `publish` success with provenance attestations and npm publish step skipped, `github-release` success); GitHub Release `485891791` at https://github.com/Aliahasan399/ChangeImpact/releases/tag/v1.0.0 with 14 assets (10 tarballs, SBOM, license report, manifest, SHA256SUMS); attestations verified via API for SHA256SUMS and CLI tarball; post-merge CI all green. This final evidence docs commit records them |
+| Uncommitted changes | None (this commit) |
+| Tests last run | P8-11 release commit `69b2e81`: release workflow `49985528305` all 3 jobs success; post-merge CI green; prior exact-head `e3c5948` CI 22/22 + confirmation APPROVE. Phase 8 final gates: P8-10 `bcfadaf` CI 22/22 incl. load (seed 4,744.3 ms; p50 3.68/p95 5.02/p99 7.94 ms; 50.04 RPS; 0 errors); P8-9 PG backup/restore 8/8; P8-7/P8-8 clean-install legs, supply-chain, license audit, SBOM, dry-run release all green. Post-release docs CI runs 22 checks |
+| Last passing commit | `69b2e81` (P8-11 merge; CI/release all green; tag `v1.0.0`) |
+| Reviewer status | P8-11 docs review CHANGES REQUIRED → fixes `bc115da`/`664e1a7`/`e3c5948` → confirmation APPROVE on `e3c5948`; post-release evidence docs review found size-range/encoding nits → fixed in this commit → confirmation pending |
+| PR status | #62 merged `69b2e81`; final evidence PR to open |
+| CI status | Release workflow `49985528305` success; post-merge CI green; final evidence docs CI pending (22 checks) |
+| Next exact action | Await 22-check CI + confirmation on this docs fix → merge → verify post-merge CI → Phase 8 closed. Operator npm step: configure `@changeimpact` scope + trusted publishers for 10 packages, set `NPM_TRUSTED_PUBLISHING_ENABLED=true`, re-run tag workflow to publish npm packages. No Phase 9 work |
+| Known blockers | External only: npm `@changeimpact` scope ownership/trusted-publisher config + `NPM_TRUSTED_PUBLISHING_ENABLED` variable (no npm publication attempted/claimed). Non-blocking follow-ups in ADR-035: runtime image slimming (devDependencies shipped), Compose secrets files/`*_FILE`, macOS Git-backed analysis unsupported (ADR-030 ABI gate), single-binary deferred, hosted arm64 macOS capacity (matrix uses `macos-15-intel`) |
 
 ## Milestone log
 
@@ -170,4 +170,14 @@ never assume a command succeeded or failed.
   complete; release/tag pending), final report/assessment, ledger; tag
   v1.0.0 and GitHub Release verification are pending and will be appended
   after merge/tag execution.
+- P8-11 closed: PR #62 merged `69b2e81`; exact-head CI 22/22 on `e3c5948`;
+  confirmation APPROVE; annotated tag `v1.0.0` pushed on `69b2e81`; release
+  workflow run `49985528305` completed success (`build-release` success,
+  `publish` success — attestations success, npm publish skipped because
+  `NPM_TRUSTED_PUBLISHING_ENABLED` unset, `github-release` success); GitHub
+  Release `485891791` created with 14 assets (10 tarballs, SBOM, license
+  report, manifest, SHA256SUMS); attestation API verified bundles for
+  SHA256SUMS and CLI tarball; post-merge CI green. Final evidence recorded in
+  `docs/v1.0.0-release-evidence` PR. Phase 8 closed; npm publication remains
+  the only external operator prerequisite; no Phase 9 work.
 - (entries appended per milestone with PR/merge/CI evidence)
