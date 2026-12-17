@@ -79,7 +79,7 @@ changeimpact server backup \
 # 3. Remove the temporary port exposure and restart the writers only after the
 # backup command succeeded.
 docker compose -f docker-compose.yml -f compose.backup.yml stop postgres
-docker compose up -d postgres
+docker compose up -d --wait postgres
 docker compose start api worker
 ```
 
