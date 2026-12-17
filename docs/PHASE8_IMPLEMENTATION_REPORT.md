@@ -397,7 +397,7 @@ method and caveats: [`docs/PACKAGING.md`](PACKAGING.md).
   (release id `485891791`, target `v1.0.0`, draft false, prerelease false) with
   **14 assets**:
   - ten CLI closure tarballs `changeimpact-{ai,analyzer-ts,cli,core,engine,git-intel,postgres-store,repo-intel,report,server-store}-1.0.0.tgz`
-    (27,927–132,651 bytes; CLI tarball 28,756 bytes, sha256
+    (8,141-132,651 bytes; CLI tarball 28,756 bytes, sha256
     `54513123d998101dc3bc2dddacffe5963c82d56a750575c85e68ce5e88ac859a`);
   - `changeimpact-cli-1.0.0.cdx.json` (29,797 bytes, SHA-256
     `6764f341518c12cc0ac654997979c354a03246a7e42100a435891e6ac0fbdd93`);
