@@ -352,3 +352,51 @@ jobs:
         run: |
           node scripts/release/generate-checksums.mjs release-artifacts/release
           node scripts/release/generate-checksums.mjs release-artifacts/release --verify
+
+  load:
+    name: load / 50 RPS mixed reads (p95 < 300 ms)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: pw
+          POSTGRES_DB: ci_load
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TURBO_TELEMETRY_DISABLED: "1"
+      DATABASE_URL: postgresql://postgres:pw@localhost:5432/ci_load
+      DIRECT_URL: postgresql://postgres:pw@localhost:5432/ci_load
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 11.9.0
+
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: Build
+        run: pnpm build
+
+      - name: Migrate benchmark database (deploy only)
+        run: pnpm --filter @changeimpact/postgres-store exec prisma migrate deploy
+
+      - name: Run 50 RPS mixed read benchmark (p95 < 300 ms gate)
+        run: node scripts/load/read-benchmark.mjs

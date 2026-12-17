@@ -22,7 +22,8 @@
     "pack:cli": "node scripts/release/pack-cli.mjs",
     "verify:cli-packages": "node scripts/release/verify-cli-packages.mjs",
     "smoke:clean-install": "node scripts/release/smoke-install-cli.mjs",
-    "audit:licenses": "node scripts/release/audit-licenses.mjs"
+    "audit:licenses": "node scripts/release/audit-licenses.mjs",
+    "bench:reads": "node scripts/load/read-benchmark.mjs"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
