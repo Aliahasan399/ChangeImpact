@@ -1,4 +1,4 @@
-﻿name: Release
+name: Release
 
 on:
   push:
@@ -52,7 +52,9 @@ jobs:
           pnpm lint
           pnpm typecheck
       - name: Verify release tag matches package version
-        run: node scripts/release/check-release-tag.mjs --tag "${{ inputs.tag || github.ref_name }}"
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: node scripts/release/check-release-tag.mjs --tag "$RELEASE_TAG"
       - name: Pack publishable CLI closure
         run: node scripts/release/pack-cli.mjs release-artifacts/release
       - name: Verify packed packages
@@ -60,7 +62,7 @@ jobs:
       - name: Audit production dependency licenses
         run: node scripts/release/audit-licenses.mjs --out release-artifacts/release/license-report.json
       - name: Generate CycloneDX 1.6 SBOM
-        run: node scripts/release/generate-sbom.mjs release-artifacts/release release-artifacts/release/changeimpact-cli-1.0.0.cdx.json
+        run: node scripts/release/generate-sbom.mjs release-artifacts/release
       - name: Clean-room install smoke
         run: node scripts/release/smoke-install-cli.mjs release-artifacts/release
       - name: Generate and verify SHA256SUMS

@@ -9,11 +9,14 @@ import { RELEASE_VERSION } from "./cli-closure.mjs";
 
 const argv = process.argv.slice(2);
 let tag;
+let expectReleaseTag = false;
 for (let i = 0; i < argv.length; i += 1) {
   if (argv[i] === "--tag") tag = argv[++i];
+  else if (argv[i] === "--expect-release-tag") expectReleaseTag = true;
 }
-tag ??= process.env.GITHUB_REF_NAME;
 const expected = `v${RELEASE_VERSION}`;
+if (expectReleaseTag) tag = expected;
+tag ??= process.env.GITHUB_REF_NAME;
 if (tag === undefined || tag.length === 0) {
   process.stderr.write("check-release-tag: no tag supplied (use --tag or GITHUB_REF_NAME)\n");
   process.exit(2);

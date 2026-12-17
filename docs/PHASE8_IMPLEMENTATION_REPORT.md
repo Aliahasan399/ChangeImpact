@@ -133,19 +133,21 @@ method and caveats: [`docs/PACKAGING.md`](PACKAGING.md).
   `NPM_TRUSTED_PUBLISHING_ENABLED`), `github-release` (contents: write only;
   re-verifies checksums; creates or idempotently updates the release assets).
   `id-token: write` exists only in the `publish` job; no long-lived npm token.
-- Scripts: `audit-licenses.mjs` (production dependency license gate with
-  documented sharp/libvips exception and deterministic report),
-  `generate-sbom.mjs` (CycloneDX 1.6 via pinned
-  `@cyclonedx/cyclonedx-npm@7.0.1`, workspace tarball SHA-256 hashes and
-  closure metadata attached), `generate-checksums.mjs` (generate + `--verify`),
-  `check-release-tag.mjs`, `publish-cli.mjs` (preflight all hashes, then
-  `pnpm publish --provenance` in dependency order).
+- Scripts: `dependency-graph.mjs` (shared installed-tree production graph
+  resolver), `audit-licenses.mjs` (production dependency license gate with
+  documented sharp/libvips exception, code-point ordering, platform-tagged
+  report), `generate-sbom.mjs` (deterministic offline CycloneDX 1.6 from the
+  pinned installed CLI closure tree, workspace tarball SHA-256 hashes and
+  closure metadata attached), `generate-checksums.mjs` (generate + `--verify`
+  with duplicate/unlisted-file rejection), `check-release-tag.mjs`,
+  `publish-cli.mjs` (preflight all hashes, then `pnpm publish --provenance`
+  in dependency order).
 - CI `supply-chain` job runs `pnpm audit --prod --audit-level high`, build,
   tag check, pack/verify, license audit, SBOM, and checksum verification on
-  every push/PR.
+  every push/PR. `ci.yml` has top-level `permissions: contents: read`.
 - `pnpm-workspace.yaml` override `effect: 3.22.1` for
   GHSA-7589-6fvf-x4pw (Prisma's `@prisma/config@7.10.1` pinned 3.20.0);
-  root devDependency `@cyclonedx/cyclonedx-npm: 7.0.1`.
+  no extra SBOM generator dependency (direct deterministic CycloneDX writer).
 - Docs: `docs/PACKAGING.md` release/supply-chain/operator-prerequisite
   section; ADR-035 A21; ledger.
 
@@ -162,16 +164,59 @@ method and caveats: [`docs/PACKAGING.md`](PACKAGING.md).
   exception (`@img/sharp-win32-x64`), 46 uninstalled optional platform
   packages skipped; licenses MIT 102, Apache-2.0 14, ISC 14, BSD-3-Clause 6,
   0BSD 1, CC-BY-4.0 1, composite LGPL sharp 1.
-- `generate-sbom.mjs`: CycloneDX 1.6, 62 components, all 10 workspace
-  tarballs matched with SHA-256 hashes and closure manifest hash.
+- `generate-sbom.mjs`: deterministic offline CycloneDX 1.6; 58 components
+  (10 workspace tarballs with SHA-256 hashes + 48 exact installed external
+  components), 59 dependency entries; byte-identical across reruns.
+  `@cyclonedx/cyclonedx-npm` removed; `pnpm audit --prod` remains clean.
 - `publish-cli.mjs --dry-run`: all 10 tarballs preflighted and accepted by
-  `pnpm publish --dry-run` in dependency order.
+  `pnpm publish --dry-run` in dependency order (run before the SBOM generator
+  swap; publish script unchanged).
+- `node_modules/.pnpm` has only `effect@3.22.1` (no `effect@3.20.0`), and
+  `@cyclonedx/cyclonedx-npm` is absent after removal; `pnpm install
+  --frozen-lockfile --offline` passes.
 - Full release-asset sequence in `release-artifacts/release`: pack (10
   tarballs) → verify → license report → SBOM → clean-room smoke (18.3 s,
   version 1.0.0, deterministic scan, analyze 1 finding, Prisma import ok) →
   `SHA256SUMS` (13 files) → `--verify`: all green.
 - `pnpm typecheck`: 30/30; `pnpm lint` clean; contract tests 7/7; both
   workflow YAML files parse.
+- **Review pass fixes (CHANGES REQUIRED → resolved):**
+  - Removed a UTF-8 BOM from `release.yml` that would make GitHub reject
+    the workflow (`Unexpected value`); both workflow files are now asserted
+    BOM-free and LF in contract tests. (Working around PowerShell's
+    `Set-Content -Encoding utf8` BOM behavior.)
+  - Added top-level `permissions: contents: read` to `ci.yml`.
+  - `release.yml` passes the tag through `env: RELEASE_TAG` instead of shell
+    interpolation of `${{ inputs.tag || github.ref_name }}`.
+  - Removed hardcoded `v1.0.0` / SBOM filename from workflows: the SBOM
+    script now uses its version-derived default filename in CI too, and
+    `check-release-tag.mjs --expect-release-tag` derives the expected tag
+    from `RELEASE_VERSION`.
+  - **SBOM fidelity/cleanup:** replaced the temp npm-lock resolution (which
+    queried the live registry and could pick versions differing from the
+    audited pnpm tree, e.g. `@types/node@26.6.12` vs pinned `26.6.11`, and
+    leaked temp dirs on `process.exit`) with a deterministic, offline
+    CycloneDX 1.6 generator built on the shared installed-tree graph module
+    (`scripts/release/dependency-graph.mjs`); removed
+    `@cyclonedx/cyclonedx-npm` and updated the lockfile. The new SBOM has 58
+    components local Windows (10 workspace + 48 external exact pinned
+    versions), 59 dependency entries, is byte-identical across reruns
+    (`sha256 c67cb051…` after repack), and matches the installed closure
+    exactly.
+  - **Checksum verifier:** `--verify` now rejects duplicate entries and
+    unlisted files using a verified-path set (tested with a forged duplicate
+    `SHA256SUMS`: rejected with duplicate + unlisted errors) and uses
+    code-point ordering.
+  - **Audit determinism:** license audit uses code-point sorting via the
+    shared graph module and records `platform: { os, arch }`; report ordering
+    no longer uses locale-sensitive `localeCompare`.
+  - **Workflow tests:** contract tests now assert BOM-free workflows,
+    `ci.yml` top-level `contents: read`, tag-push guards on both publish and
+    github-release blocks, `contents: write` only in github-release,
+    `attestations: write` only in publish, env-passed tag validation, and no
+    long-lived token references. Docs now include npm trusted-publisher
+    2-day first-publish expiry, the post-2026-09-03 staged-publishing default
+    requiring "Allow npm publish", and partial-publish recovery guidance.
 - Release-workflow `workflow_dispatch` dry run (build-release only) is run
   on `main` immediately after merge and recorded in the ledger.
 - Real npm publication is **not** attempted: `@changeimpact` scope ownership

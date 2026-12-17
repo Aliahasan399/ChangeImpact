@@ -4,6 +4,9 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   test:
     name: ${{ matrix.label }}
@@ -318,7 +321,7 @@ jobs:
         run: pnpm build
 
       - name: Verify release tag validation
-        run: node scripts/release/check-release-tag.mjs --tag v1.0.0
+        run: node scripts/release/check-release-tag.mjs --expect-release-tag
 
       - name: Pack publishable CLI closure
         run: node scripts/release/pack-cli.mjs release-artifacts/release
@@ -330,7 +333,7 @@ jobs:
         run: node scripts/release/audit-licenses.mjs --out release-artifacts/release/license-report.json
 
       - name: Generate CycloneDX 1.6 SBOM
-        run: node scripts/release/generate-sbom.mjs release-artifacts/release release-artifacts/release/changeimpact-cli-1.0.0.cdx.json
+        run: node scripts/release/generate-sbom.mjs release-artifacts/release
 
       - name: Generate and verify SHA256SUMS
         run: |

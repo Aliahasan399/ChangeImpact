@@ -24,6 +24,10 @@ const verify = argv.includes("--verify");
 const positional = argv.filter((arg) => !arg.startsWith("--"));
 const targetDir = path.resolve(positional[0] ?? "release-artifacts/release");
 
+function compareCodePoints(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
 if (!existsSync(targetDir) || !statSync(targetDir).isDirectory()) {
   process.stderr.write(`generate-checksums: not a directory: ${targetDir}\n`);
   process.exit(2);
@@ -48,7 +52,7 @@ function sha256File(filePath) {
   return createHash("sha256").update(readFileSync(filePath)).digest("hex");
 }
 
-const files = collectFiles(targetDir).sort((a, b) => a.localeCompare(b));
+const files = collectFiles(targetDir).sort(compareCodePoints);
 const checksumPath = path.join(targetDir, "SHA256SUMS");
 
 if (verify) {
@@ -60,7 +64,7 @@ if (verify) {
     .split(/\r?\n/u)
     .filter((line) => line.trim().length > 0);
   const failures = [];
-  let checked = 0;
+  const verifiedPaths = new Set();
   for (const line of entries) {
     const match = /^([0-9a-f]{64}) {2}(.+)$/u.exec(line);
     if (match === null) {
@@ -68,10 +72,15 @@ if (verify) {
       continue;
     }
     const [, expected, relative] = match;
-    if (relative.includes("..") || path.isAbsolute(relative)) {
+    if (relative.includes("..") || path.isAbsolute(relative) || relative.includes("\\")) {
       failures.push(`unsafe checksum path: ${relative}`);
       continue;
     }
+    if (verifiedPaths.has(relative)) {
+      failures.push(`duplicate checksum entry: ${relative}`);
+      continue;
+    }
+    verifiedPaths.add(relative);
     const filePath = path.join(targetDir, ...relative.split("/"));
     if (!existsSync(filePath)) {
       failures.push(`missing file: ${relative}`);
@@ -81,10 +90,11 @@ if (verify) {
     if (actual !== expected) {
       failures.push(`checksum mismatch: ${relative}`);
     }
-    checked += 1;
   }
-  if (checked !== files.length) {
-    failures.push(`checksum file lists ${checked} file(s), directory has ${files.length}`);
+  for (const relative of files) {
+    if (!verifiedPaths.has(relative)) {
+      failures.push(`unlisted file: ${relative}`);
+    }
   }
   if (failures.length > 0) {
     for (const failure of failures) {
@@ -92,7 +102,7 @@ if (verify) {
     }
     process.exit(1);
   }
-  process.stdout.write(`${JSON.stringify({ verified: true, files: checked })}\n`);
+  process.stdout.write(`${JSON.stringify({ verified: true, files: verifiedPaths.size })}\n`);
   process.exit(0);
 }
 

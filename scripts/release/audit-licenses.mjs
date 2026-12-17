@@ -3,18 +3,24 @@
 /**
  * Production dependency license audit for the ChangeImpact workspace.
  *
- * Traverses `dependencies` + `optionalDependencies` (never devDependencies)
- * of every workspace package through the installed pnpm store. Fails on any
- * missing required dependency, missing/unparseable license, or disallowed
- * license expression. Output is deterministic (sorted, no timestamps or host
- * paths). No network access is needed after `pnpm install`.
+ * Traverses `dependencies` + installed `optionalDependencies` (never
+ * devDependencies) of every workspace package through the installed pnpm
+ * tree. Fails on any missing required dependency, missing/unparseable
+ * license, or disallowed license expression. Ordering is code-point
+ * deterministic for a given installed tree/platform; the report includes the
+ * platform so optional-package differences are explicit. No network access
+ * is needed after `pnpm install`; no host paths are written.
  *
  * Usage: node scripts/release/audit-licenses.mjs [--root <dir>] [--out <file>]
  */
-import { createRequire } from "node:module";
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  compareCodePoints,
+  resolveProductionGraph,
+  workspacePackageDirs,
+} from "./dependency-graph.mjs";
 
 const scriptRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const argv = process.argv.slice(2);
@@ -57,33 +63,6 @@ const EXCEPTIONS = [
 
 const ALLOWED_SET = new Set(ALLOWED_LICENSES);
 
-function workspacePackageDirs(workspaceRoot) {
-  const dirs = [];
-  for (const parent of ["packages", "apps", "integrations"]) {
-    const parentDir = path.join(workspaceRoot, parent);
-    if (!existsSync(parentDir)) continue;
-    for (const name of readdirSync(parentDir).sort()) {
-      const dir = path.join(parentDir, name);
-      if (existsSync(path.join(dir, "package.json"))) dirs.push(dir);
-    }
-  }
-  return dirs;
-}
-
-function licenseText(pkg) {
-  if (typeof pkg.license === "string") return pkg.license.trim();
-  if (pkg.license && typeof pkg.license === "object" && typeof pkg.license.type === "string") {
-    return pkg.license.type.trim();
-  }
-  if (Array.isArray(pkg.licenses)) {
-    const values = pkg.licenses
-      .map((item) => (typeof item === "string" ? item : item?.type))
-      .filter((item) => typeof item === "string" && item.length > 0);
-    if (values.length > 0) return values.join(" OR ");
-  }
-  return "UNLICENSED";
-}
-
 function normalizedExpression(expression) {
   return expression.replaceAll("(", " ").replaceAll(")", " ").replace(/\s+/gu, " ").trim();
 }
@@ -111,154 +90,73 @@ function classify(packageName, expression) {
   return { allowed: false, exception: undefined };
 }
 
-function resolvePackageJson(name, fromDir) {
-  const require = createRequire(path.join(fromDir, "package.json"));
-  try {
-    return require.resolve(`${name}/package.json`);
-  } catch {
-    // Exports maps sometimes hide package.json; fall back to the main entry.
-  }
-  try {
-    let dir = path.dirname(require.resolve(name));
-    for (let depth = 0; depth < 12; depth += 1) {
-      const candidate = path.join(dir, "package.json");
-      if (existsSync(candidate)) return candidate;
-      const parent = path.dirname(dir);
-      if (parent === dir) break;
-      dir = parent;
-    }
-  } catch {
-    // fall through to node_modules walk
-  }
-  let dir = fromDir;
-  for (;;) {
-    const candidate = path.join(dir, "node_modules", ...name.split("/"), "package.json");
-    if (existsSync(candidate)) return candidate;
-    const parent = path.dirname(dir);
-    if (parent === dir) return undefined;
-    dir = parent;
-  }
-}
-
 const workspaceDirs = workspacePackageDirs(root);
 if (workspaceDirs.length === 0) {
   process.stderr.write(`audit-licenses: no workspace packages found under ${root}\n`);
   process.exit(2);
 }
 
-const workspacePackages = [];
-const workspaceNames = new Set();
-for (const dir of workspaceDirs) {
-  const pkg = JSON.parse(readFileSync(path.join(dir, "package.json"), "utf8"));
-  const relative = path.relative(root, dir).replaceAll("\\", "/");
-  workspacePackages.push({
-    name: pkg.name,
-    version: pkg.version,
-    license: licenseText(pkg),
-    path: relative,
-  });
-  workspaceNames.add(pkg.name);
-}
+const graph = resolveProductionGraph(root, workspaceDirs);
+const failures = [...graph.failures];
+const packages = [];
+const exceptions = [];
 
-const packages = new Map();
-const failures = [];
-const skippedOptional = [];
-const visitedContexts = new Set();
-
-function visit(name, fromDir, fromLabel, optional) {
-  if (workspaceNames.has(name) || name === "changeimpact") return;
-  const contextKey = `${fromDir}|${name}`;
-  if (visitedContexts.has(contextKey)) return;
-  visitedContexts.add(contextKey);
-  const packageJsonPath = resolvePackageJson(name, fromDir);
-  if (packageJsonPath === undefined) {
-    if (optional) {
-      skippedOptional.push({ name, from: fromLabel });
-    } else {
-      failures.push({
-        code: "missing_dependency",
-        package: name,
-        from: fromLabel,
-        reason: "required dependency could not be resolved in installed node_modules",
-      });
-    }
-    return;
-  }
-  const dir = path.dirname(packageJsonPath);
-  let pkg;
-  try {
-    pkg = JSON.parse(readFileSync(packageJsonPath, "utf8"));
-  } catch {
+for (const node of graph.nodes.values()) {
+  const verdict = classify(node.name, node.license);
+  if (!verdict.allowed) {
     failures.push({
-      code: "invalid_manifest",
-      package: name,
-      from: fromLabel,
-      reason: "dependency package.json is not valid JSON",
+      code: "disallowed_license",
+      package: node.id,
+      license: node.license,
+      reason: "license expression is not in the allowlist or documented exceptions",
     });
-    return;
   }
-  const id = `${pkg.name}@${pkg.version}`;
-  const expression = licenseText(pkg);
-  const verdict = classify(pkg.name, expression);
-  const existing = packages.get(id);
-  if (existing === undefined) {
-    packages.set(id, {
-      name: pkg.name,
-      version: pkg.version,
-      license: expression,
-      allowed: verdict.allowed,
-      ...(verdict.exception !== undefined ? { exception: verdict.exception } : {}),
+  if (node.workspace) continue;
+  packages.push({
+    name: node.name,
+    version: node.version,
+    license: node.license,
+    allowed: verdict.allowed,
+    ...(verdict.exception !== undefined ? { exception: verdict.exception } : {}),
+  });
+  if (verdict.exception !== undefined) {
+    exceptions.push({
+      name: node.name,
+      version: node.version,
+      license: node.license,
+      exception: verdict.exception,
     });
-    if (!verdict.allowed) {
-      failures.push({
-        code: "disallowed_license",
-        package: id,
-        license: expression,
-        reason: "license expression is not in the allowlist or documented exceptions",
-      });
-    }
-  }
-  const deps = Object.keys(pkg.dependencies ?? {});
-  const optionalDeps = Object.keys(pkg.optionalDependencies ?? {});
-  for (const depName of deps) {
-    visit(depName, dir, id, optionalDeps.includes(depName));
-  }
-  for (const depName of optionalDeps) {
-    if (!deps.includes(depName)) visit(depName, dir, id, true);
   }
 }
 
-for (const dir of workspaceDirs) {
-  const pkg = JSON.parse(readFileSync(path.join(dir, "package.json"), "utf8"));
-  const label = `${pkg.name}@${pkg.version}`;
-  const optionalDeps = Object.keys(pkg.optionalDependencies ?? {});
-  for (const depName of Object.keys(pkg.dependencies ?? {})) {
-    visit(depName, dir, label, optionalDeps.includes(depName));
-  }
-  for (const depName of optionalDeps) {
-    if (!(depName in (pkg.dependencies ?? {}))) visit(depName, dir, label, true);
-  }
-}
-
-const sortedPackages = [...packages.values()].sort((a, b) =>
-  a.name === b.name ? a.version.localeCompare(b.version) : a.name.localeCompare(b.name),
+packages.sort((a, b) =>
+  a.name === b.name ? compareCodePoints(a.version, b.version) : compareCodePoints(a.name, b.name),
 );
-const byLicense = {};
-for (const pkg of sortedPackages) {
-  byLicense[pkg.license] = (byLicense[pkg.license] ?? 0) + 1;
-}
-const exceptionPackages = sortedPackages
-  .filter((pkg) => pkg.exception !== undefined)
-  .map((pkg) => ({ name: pkg.name, version: pkg.version, license: pkg.license, exception: pkg.exception }));
-skippedOptional.sort((a, b) =>
-  a.name === b.name ? a.from.localeCompare(b.from) : a.name.localeCompare(b.name),
+exceptions.sort((a, b) =>
+  a.name === b.name ? compareCodePoints(a.version, b.version) : compareCodePoints(a.name, b.name),
 );
 failures.sort((a, b) =>
-  `${a.package}|${a.code}`.localeCompare(`${b.package}|${b.code}`),
+  compareCodePoints(`${a.package}|${a.code}`, `${b.package}|${b.code}`),
 );
+
+const byLicense = {};
+for (const license of [...new Set(packages.map((pkg) => pkg.license))].sort(compareCodePoints)) {
+  byLicense[license] = packages.filter((pkg) => pkg.license === license).length;
+}
+
+const workspacePackages = [...graph.nodes.values()]
+  .filter((node) => node.workspace)
+  .map((node) => ({
+    name: node.name,
+    version: node.version,
+    license: node.license,
+    path: path.relative(root, node.dir).replaceAll("\\", "/"),
+  }))
+  .sort((a, b) => compareCodePoints(a.name, b.name));
 
 const report = {
   schemaVersion: "changeimpact-license-audit@1",
+  platform: { os: process.platform, arch: process.arch },
   policy: {
     allowedLicenses: ALLOWED_LICENSES,
     exceptions: EXCEPTIONS.map((exception) => ({
@@ -270,16 +168,16 @@ const report = {
   },
   workspacePackages,
   summary: {
-    dependencies: sortedPackages.length,
+    dependencies: packages.length,
     failures: failures.length,
-    exceptions: exceptionPackages.length,
-    skippedOptional: skippedOptional.length,
+    exceptions: exceptions.length,
+    skippedOptional: graph.skippedOptional.length,
     byLicense,
   },
-  exceptions: exceptionPackages,
-  skippedOptional,
+  exceptions,
+  skippedOptional: graph.skippedOptional,
   failures,
-  packages: sortedPackages,
+  packages,
 };
 
 const text = `${JSON.stringify(report, null, 2)}\n`;

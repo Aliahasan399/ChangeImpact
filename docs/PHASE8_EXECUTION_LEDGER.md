@@ -12,14 +12,14 @@ never assume a command succeeded or failed.
 | Current milestone | P8-8 Supply chain: pinned actions, license audit, SBOM, provenance, release workflow |
 | Current branch | `feat/phase8-p8-8-supply-chain` |
 | Base commit | `c7dac9d` (P8-7 merge; exact-head CI 18/18; post-merge CI 9/9) |
-| Last verified task | P8-8 implementation: SHA-pinned actions in ci+release workflows; release workflow with tag+manual dry-run, provenance attestations, OIDC trusted publishing gated by repo variable, idempotent GitHub Release; audit-licenses, CycloneDX 1.6 SBOM, checksums, tag check, publish-cli scripts; `effect` override 3.22.1 (audit clean); CI supply-chain job; docs/PACKAGING + report + ADR A21. Local: frozen install, audit clean, Prisma generate/migrate deploy ok, license audit 139/0 failures/1 exception, SBOM 62 comps/10 workspace, publish dry-run 10/10 |
-| Uncommitted changes | P8-8 files (this commit) |
-| Tests last run | P8-7 closed: `f7d3f58` exact-head CI 18/18 (after Windows timeout rerun), confirmation APPROVE, PR #58 merged `c7dac9d`, post-merge CI 9/9 green. P8-8 local: install frozen offline green; `pnpm audit --prod` clean; Prisma generate + migrate deploy green; license audit 139/0 failures/1 exception; SBOM 62 comps/10 workspace; full asset sequence pack→verify→license→SBOM→smoke (18.3s)→checksums 13 files→verify green; typecheck 30/30; lint clean; contract tests 7/7; YAML parse ok |
+| Last verified task | P8-8 implementation + review-fix pass: SHA-pinned actions; BOM-free LF workflows; ci top-level contents: read; release workflow tag+manual dry-run with env-passed tag, provenance attestations, OIDC publish gated by repo variable, idempotent GitHub Release, only publish has id-token/attestations write, only github-release has contents write; deterministic offline CycloneDX 1.6 SBOM from installed lockfile-pinned closure (no third-party generator/temp/network); license audit with platform-tagged deterministic report + sharp exception; checksum verify rejects duplicates/unlisted; effect 3.22.1 override; docs with npm trusted-publisher expiry/staged publish + partial publish recovery |
+| Uncommitted changes | P8-8 review-fix files (this commit) |
+| Tests last run | P8-7 closed: `f7d3f58` exact-head CI 18/18, PR #58 merged `c7dac9d`, post-merge CI 9/9. P8-8 first commit `86235b9`: CI 20/20 green (incl. supply-chain job). Fix pass local: frozen offline install green; `pnpm audit --prod` clean; full asset sequence pack→verify→license→SBOM (58 comps/10 ws/48 ext, deterministic)→smoke (63.5s)→checksums 13 files→verify green; forged duplicate checksum rejected; license audit 139/0 failures/1 exception/platform recorded; lint clean; contract tests 7/7; YAML parses |
 | Last passing commit | `c7dac9d` (P8-7 merge; CI 18/18 + post-merge 9/9) |
-| Reviewer status | P8-8 review pending |
-| PR status | Not yet opened |
-| CI status | P8-8 commit pending; new supply-chain job adds 1 check per event (expect 20 on PR) |
-| Next exact action | Commit/push P8-8 → PR + independent review + exact-head CI (20 checks) → merge → dispatch release dry-run → P8-9 |
+| Reviewer status | P8-8 review found BOM/permissions/shell-interpolation/hardcoded-version/SBOM-fidelity/checksum-duplicate/comparator/docs issues → all fixed in this commit → confirmation pending on fix commit |
+| PR status | #59 open |
+| CI status | `86235b9` 20/20 green; review-fix commit CI pending |
+| Next exact action | Push P8-8 fix commit → confirmation + exact-head 20-check CI → merge → dispatch release dry-run on main → P8-9 |
 | Known blockers | npm `@changeimpact` scope ownership/trusted-publisher config unavailable (no publication attempted); local Node 26 vs CI Node 24 (CI authoritative) |
 
 ## Milestone log

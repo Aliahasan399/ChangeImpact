@@ -106,6 +106,12 @@ evidence, not a substitute for CI.
      configure a trusted publisher for each package pointing at GitHub repo
      `Aliahasan399/ChangeImpact`, workflow filename `release.yml` (no
      environment required). This cannot be done from this repository.
+     Per current npm trusted-publishing rules: a newly created trusted
+     publisher configuration must complete its first successful publish
+     within **2 days**; and configurations created after **2026-09-03**
+     default to staged publishing only, so enable **"Allow npm publish"**
+     (direct publish) in addition to staged publishing for `pnpm publish` to
+     succeed. ([npm trusted publishing docs](https://docs.npmjs.com/trusted-publishers))
   2. Set the GitHub repository Actions variable
      `NPM_TRUSTED_PUBLISHING_ENABLED=true` (Settings → Secrets and variables →
      Actions → Variables) when publication should occur. Until it is set, the
@@ -117,6 +123,17 @@ evidence, not a substitute for CI.
   repository or its local verification. Until the prerequisite exists,
   publication is reported as outstanding rather than claimed.
 
+### Partial npm publication recovery
+
+`publish-cli.mjs` verifies every tarball hash and manifest entry before
+publishing the first package, then publishes in dependency order. A network or
+registry failure at package _k_ leaves packages 1.._k_-1 published; npm
+versions are immutable, so a rerun fails on the first already-published
+package. To recover, either publish the remaining manifest tarballs manually
+in dependency order with the same `pnpm publish <tarball> --access public
+--no-git-checks --provenance --tag latest` invocation, or fix the cause and
+release a new version. Already published packages cannot be overwritten.
+
 ## Supply chain gates (P8-8)
 
 - **SHA-pinned actions:** every third-party `uses:` entry in
@@ -125,30 +142,44 @@ evidence, not a substitute for CI.
   `test/release-packaging.test.ts`.
 - **License audit:** `scripts/release/audit-licenses.mjs` walks production
   (`dependencies` + installed `optionalDependencies`) of every workspace
-  package through installed `node_modules`, fails on missing required
-  packages, missing/unparseable licenses, or disallowed SPDX expressions,
-  and writes `license-report.json` with no host paths or timestamps. Allowlist:
-  `0BSD`, `Apache-2.0`, `BSD-2-Clause`, `BSD-3-Clause`, `CC-BY-4.0`, `ISC`,
-  `MIT`. Documented exception: optional Next.js `@img/sharp-*` platform
-  binaries carrying libvips under `LGPL-3.0-or-later`
-  (`Apache-2.0 AND LGPL-3.0-or-later` on some platforms); they are not in the
-  CLI npm closure and are unmodified separate dependencies.
+  package through installed `node_modules` via
+  `scripts/release/dependency-graph.mjs`, fails on missing required packages,
+  missing/unparseable licenses, or disallowed SPDX expressions, and writes
+  `license-report.json` with no host paths or timestamps. Allowlist: `0BSD`,
+  `Apache-2.0`, `BSD-2-Clause`, `BSD-3-Clause`, `CC-BY-4.0`, `ISC`, `MIT`.
+  Documented exception: optional Next.js `@img/sharp-*` platform binaries
+  carrying libvips under `LGPL-3.0-or-later` (`Apache-2.0 AND
+  LGPL-3.0-or-later` on some platforms); they are not in the CLI npm closure
+  and are unmodified separate dependencies. Ordering is code-point
+  deterministic; the report records `platform: { os, arch }` and skipped
+  uninstalled optional packages, so reports from different platforms are
+  explicitly platform-specific.
 - **Advisory audit / override:** CI and release run
   `pnpm audit --prod --audit-level high`. `@prisma/config@7.10.1` pins
   `effect@3.20.0`, which is affected by GHSA-7589-6fvf-x4pw;
   `pnpm-workspace.yaml` overrides `effect` to the patched `3.22.1`. Prisma
   generate/migrate deploy were re-verified with the override.
-- **CycloneDX SBOM:** `scripts/release/generate-sbom.mjs` resolves an npm
-  lockfile from the verified tarballs in an isolated temp directory and runs
-  the pinned `@cyclonedx/cyclonedx-npm@7.0.1` generator (CycloneDX 1.6 JSON).
-  It attaches SHA-256 hashes of the ten release tarballs (from the closure
-  manifest) plus `cdx:changeimpact:tarball` and closure-manifest-hash
-  properties. SPDX is not emitted; CycloneDX 1.6 is the SBOM format selected
-  by ADR-035 R-H.
+- **SBOM:** `scripts/release/generate-sbom.mjs` builds a CycloneDX 1.6 JSON
+  document directly from the installed pnpm-lock-pinned CLI closure graph
+  (`scripts/release/dependency-graph.mjs`) — no network access, no live npm
+  resolution, no third-party SBOM generator dependency. Workspace components
+  are the ten tarballs with SHA-256 hashes from the closure manifest, tarball
+  properties, and closure metadata; external components use the exact
+  installed versions and licenses traversed from `node_modules` (matching the
+  audited tree), with optional platform packages as installed on the build
+  platform recorded in `cdx:changeimpact:build-platform`; dependency edges
+  mirror installed resolution. Ordering and `serialNumber` are content-derived
+  so the same installed tree yields byte-identical output (verified locally).
+  SPDX is not emitted; CycloneDX 1.6 is the SBOM format selected by ADR-035
+  R-H.
 - **Checksums:** `scripts/release/generate-checksums.mjs` writes and verifies
-  `SHA256SUMS` (`sha256sum`-compatible) for all release files; the publish
-  job re-verifies after artifact download and `publish-cli.mjs` re-hashes
-  every tarball against `cli-packages-manifest.json` before the first publish.
+  `SHA256SUMS` (`sha256sum`-compatible) for all release files; `--verify`
+  rejects malformed/unsafe paths, duplicate entries, mismatches, and
+  unlisted files. The publish job re-verifies after artifact download and
+  `publish-cli.mjs` re-hashes every tarball against
+  `cli-packages-manifest.json` before the first publish. `SHA256SUMS` is
+  generated after the SBOM and license report (13 files locally: 10 tarballs,
+  manifest, license report, SBOM).
 - **Tag validation:** `scripts/release/check-release-tag.mjs` requires
   `v1.0.0` (or the current `RELEASE_VERSION`) exactly; mismatch fails before
   packaging.

@@ -146,8 +146,10 @@ describe("P8-7 CLI npm packaging contract (ADR-035 R-H/A13)", () => {
     expect(files.length).toBeGreaterThanOrEqual(2);
     let actionRefs = 0;
     for (const file of files) {
-      const text = readFileSync(path.join(workflowDir, file), "utf8");
-      for (const line of text.split(/\r?\n/u)) {
+      const raw = readFileSync(path.join(workflowDir, file), "utf8");
+      expect(raw.startsWith("\uFEFF"), `${file} must not start with a UTF-8 BOM`).toBe(false);
+      const text = raw.replaceAll("\r\n", "\n");
+      for (const line of text.split("\n")) {
         const match = /^\s*(?:-\s*)?uses:\s*([^\s#]+)/u.exec(line);
         if (match === null) continue;
         const ref = match[1] ?? "";
@@ -178,18 +180,38 @@ describe("P8-7 CLI npm packaging contract (ADR-035 R-H/A13)", () => {
     expect(release.slice(releaseStart)).not.toContain("id-token: write");
     expect(release.slice(0, publishStart)).not.toContain("id-token: write");
     // No long-lived npm token, and publication is gated by an explicit variable.
-    expect(release).not.toMatch(/NPM_TOKEN|NODE_AUTH_TOKEN:/u);
+    expect(release).not.toMatch(/NPM_TOKEN|NODE_AUTH_TOKEN/u);
     expect(release).toContain("vars.NPM_TRUSTED_PUBLISHING_ENABLED == 'true'");
+    expect(release).toContain("RELEASE_TAG: ${{ inputs.tag || github.ref_name }}");
+    expect(release).toContain('--tag "$RELEASE_TAG"');
+    expect(release).not.toContain('--tag "${{');
+    expect(release).not.toContain("changeimpact-cli-1.0.0.cdx.json");
     expect(release).toContain("node scripts/release/publish-cli.mjs release-artifacts");
     expect(release).toContain("actions/attest-build-provenance@");
     expect(release).toContain("node scripts/release/audit-licenses.mjs");
     expect(release).toContain("node scripts/release/generate-sbom.mjs");
     expect(release).toContain("node scripts/release/generate-checksums.mjs");
-    // Publish/github-release jobs never run on the manual dry-run dispatch.
-    expect(release).toContain("github.event_name == 'push'");
+    const publishBlock = release.slice(publishStart, releaseStart);
+    const releaseBlock = release.slice(releaseStart);
+    // Both publish and github-release are tag-push only (never dispatch).
+    expect(publishBlock).toContain("github.event_name == 'push'");
+    expect(publishBlock).toContain("startsWith(github.ref, 'refs/tags/')");
+    expect(releaseBlock).toContain("github.event_name == 'push'");
+    expect(releaseBlock).toContain("startsWith(github.ref, 'refs/tags/')");
+    // Write scopes exist only in their intended jobs.
+    expect(release.match(/attestations: write/gu)?.length).toBe(1);
+    expect(publishBlock).toContain("attestations: write");
+    expect(release.match(/contents: write/gu)?.length).toBe(1);
+    expect(releaseBlock).toContain("contents: write");
+    expect(releaseBlock).not.toContain("attestations: write");
 
-    const ci = readFileSync(path.join(root, ".github/workflows/ci.yml"), "utf8");
+    const ci = readFileSync(path.join(root, ".github/workflows/ci.yml"), "utf8")
+      .replaceAll("\r\n", "\n");
+    expect(ci).toMatch(/^name: CI\n\non:\n {2}push:\n {2}pull_request:\n\npermissions:\n {2}contents: read\n/u);
     expect(ci).toContain("supply-chain:");
+    expect(ci).not.toContain("--tag v1.0.0");
+    expect(ci).not.toContain("changeimpact-cli-1.0.0.cdx.json");
+    expect(ci).toContain("check-release-tag.mjs --expect-release-tag");
     expect(ci).toContain("pnpm audit --prod --audit-level high");
     expect(ci).toContain("node scripts/release/audit-licenses.mjs");
     expect(ci).toContain("node scripts/release/generate-sbom.mjs");
