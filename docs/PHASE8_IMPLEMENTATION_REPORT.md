@@ -357,33 +357,62 @@ method and caveats: [`docs/PACKAGING.md`](PACKAGING.md).
 
 ## P8-11 v1.0.0 release, final verification, and assessment
 
-**Branch:** `release/v1.0.0` (base `99eb4ba`, P8-10 merge).
+**Branches:** `release/v1.0.0` (PR #62, docs/release assessment, base `99eb4ba`, merged `69b2e81`) and `docs/v1.0.0-release-evidence` (post-release evidence record).
 
 ### Delivered
 
-- README Phase 8 implementation status/install/quickstart and documentation
-  index; DEVELOPMENT_ROADMAP Phase 8 updated with implementation-complete
-  status, explicit pending release/tag note, and milestone/PR list.
-- Final release evidence and operator-prerequisite instructions (tag `v1.0.0`
-  triggers the release workflow: build/lint/typecheck/pack/verify/license/SBOM/
-  smoke/checksums → artifact provenance attestations → npm publish step gated
-  by `NPM_TRUSTED_PUBLISHING_ENABLED` → GitHub Release assets).
+- README Phase 8 complete status, v1.0.0 install/quickstart, and documentation
+  index; DEVELOPMENT_ROADMAP Phase 8 marked complete with the full milestone/PR
+  list and verified release reference.
+- Final release evidence and operator-prerequisite instructions: the
+  tag-triggered release workflow builds/verifies/attests artifacts (build,
+  lint/typecheck, pack/verify, license audit, CycloneDX SBOM, clean-room smoke,
+  SHA256SUMS), attaches GitHub provenance attestations, gates npm publishing on
+  `NPM_TRUSTED_PUBLISHING_ENABLED`, and creates the GitHub Release.
 - No code changes after P8-10: version remains `1.0.0` across all manifests,
   CLI/report tool constants, and release scripts (contract-tested).
 
-### Release execution (follows merge and tag; not yet done at PR time)
+### Release execution (verified)
 
-After this PR merges, the annotated tag `v1.0.0` is pushed on the final `main`
-merge commit. The tag-triggered release workflow builds/verifies/attests the
-artifacts and creates the GitHub Release; its run ID, job results, Release
-URL/assets, checksums, and attestation evidence are appended to
-`docs/PHASE8_EXECUTION_LEDGER.md` and this section in a follow-up evidence
-update once executed. **npm publication is not performed** because the
-`@changeimpact` scope ownership and trusted-publisher configuration are
-external operator prerequisites. The publish job still runs artifact
-provenance attestations; the npm publish step is skipped with a job-summary
-note until the repository variable `NPM_TRUSTED_PUBLISHING_ENABLED=true` is
-set by an operator.
+- **Release PR:** PR #62 (`release/v1.0.0`) merged at `69b2e81` after exact-head
+  CI 22/22 on `e3c5948` and confirmation APPROVE. Post-merge CI checks on
+  `69b2e81` all succeeded (push CI matrix plus release workflow checks).
+- **Tag:** annotated tag `v1.0.0` on commit `69b2e81` (tag object
+  `49ab509f033279fd8133bb29c768a5c87affc45f`), pushed to origin.
+- **Release workflow:** run
+  [`49985528305`](https://github.com/Aliahasan399/ChangeImpact/actions/runs/49985528305)
+  (event `push`, head branch `v1.0.0`, head SHA `69b2e81`, completed
+  **success**, 2026-12-17T05:40:14Z → 05:42:14Z):
+  - `build-release`: success — frozen install, production advisory audit,
+    build, generated Prisma client freshness, lint/typecheck, tag/version
+    check, pack + verify 10 tarballs, license audit, CycloneDX 1.6 SBOM,
+    clean-room install smoke, SHA256SUMS generate + verify, artifact upload.
+  - `publish`: success — downloaded artifacts, verified checksums,
+    **Attest release artifacts** success, **Publish npm packages (trusted
+    publishing / OIDC)** **skipped** because `NPM_TRUSTED_PUBLISHING_ENABLED`
+    is unset, skipped-publication note success. No long-lived npm token used.
+  - `github-release`: success — downloaded artifacts, re-verified checksums,
+    created GitHub Release.
+- **GitHub Release:** <https://github.com/Aliahasan399/ChangeImpact/releases/tag/v1.0.0>
+  (release id `485891791`, target `v1.0.0`, draft false, prerelease false) with
+  **14 assets**:
+  - ten CLI closure tarballs `changeimpact-{ai,analyzer-ts,cli,core,engine,git-intel,postgres-store,repo-intel,report,server-store}-1.0.0.tgz`
+    (27,927–132,651 bytes; CLI tarball 28,756 bytes, sha256
+    `54513123d998101dc3bc2dddacffe5963c82d56a750575c85e68ce5e88ac859a`);
+  - `changeimpact-cli-1.0.0.cdx.json` (29,797 bytes, SHA-256
+    `6764f341518c12cc0ac654997979c354a03246a7e42100a435891e6ac0fbdd93`);
+  - `license-report.json` (24,249 bytes, SHA-256
+    `d1103800508125881c78d906b9d115a6e63dd9e20ce1a1bebbd38ae966976907`);
+  - `cli-packages-manifest.json` (2,451 bytes, SHA-256
+    `485117deefd05fe58cba597271b5d2d145c76ca33a3eb08ae9a8723fc263b98e`);
+  - `SHA256SUMS` (1,254 bytes, SHA-256
+    `d7a434468e9f7437efeff7628ded7f2fbfb915ca3e503e43d881e7903192de18`).
+- **Provenance attestations:** GitHub attestation API returned one attestation
+  bundle each for `sha256:d7a434…` (`SHA256SUMS`) and `sha256:545131…` (CLI
+  tarball), confirming the `actions/attest-build-provenance` step generated
+  repository attestations for the release subjects.
+- **npm publication:** not performed; no npm package was published. The
+  publish job's OIDC/npm step was skipped pending operator configuration.
 
 ### Phase 8 acceptance summary
 
@@ -391,7 +420,7 @@ set by an operator.
   workers with persistence, progress events, reports, lease/fence safety,
   cancellation, retry for dead-lettered runs, and idempotent GitHub delivery
   (P8-3/P8-4 tests and CI postgres job).
-- API read performance: documented 50 RPS mixed-read gate at 50 RPS × 20 s
+- API read performance: documented 50 RPS mixed-read gate at 50 RPS x 20 s
   (1000 requests), seeded 20 repos / 300 runs / 17 findings + 21 evidence per
   run; CI p50 3.68 ms / p95 5.02 ms / p99 7.94 ms / 0 errors (target p95 <
   300 ms); local Windows/Docker secondary p95 39.12 ms.
@@ -410,11 +439,11 @@ set by an operator.
   OIDC provenance/trusted-publishing workflow, `pnpm audit --prod` clean via
   `effect@3.22.1` override.
 - Backup/restore: verified manifest+hash backup, new-DB restore, artifact
-  staging, previous-version 3→4 migration drill, 8 PG tests, executable
+  staging, previous-version 3-to-4 migration drill, 8 PG tests, executable
   Compose switch recipe and encryption/rollback runbook.
-- Phases 0–7 regression: full CI matrix (unit/integration, coverage, e2e
+- Phases 0-7 regression: full CI matrix (unit/integration, coverage, e2e
   Playwright/axe/Lighthouse, postgres integration with PG17 clients,
-  clean-install matrix, supply-chain, load) green on the final P8-10 commits;
+  clean-install matrix, supply-chain, load) green on the final commits;
   Windows test-suite flakiness in the process-tree termination and worktree
   AD tests was handled by rerunning failed legs, never by weakening tests.
 
@@ -422,13 +451,11 @@ set by an operator.
 
 **IMPLEMENTED — AWAITING EXTERNAL RELEASE PREREQUISITES** (ADR-035 R-K wording).
 
-At this PR's head the Phase 8 implementation, verification, and release
-automation are complete; internal next steps are merging this docs PR, pushing
-tag `v1.0.0`, verifying the tag-triggered release workflow/GitHub Release and
-attestations, and appending that evidence to the ledger/report. The outstanding
-**external** prerequisite is npm publication of `@changeimpact/cli` and its
-nine workspace dependencies:
-an operator must control the `@changeimpact` npm scope, configure trusted
+Phase 8 is complete: all implementation, verification, documentation, release
+PR merge, tag `v1.0.0`, release workflow, provenance attestations, and GitHub
+Release assets are verified. The outstanding **external** prerequisite is npm
+publication of `@changeimpact/cli` and its nine workspace dependencies: an
+operator must control the `@changeimpact` npm scope, configure trusted
 publishers for all ten package names pointing at
 `Aliahasan399/ChangeImpact` / `release.yml` (completing each new trusted
 publisher's first publish within 2 days and enabling "Allow npm publish" for
