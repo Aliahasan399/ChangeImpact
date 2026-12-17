@@ -188,8 +188,12 @@ With the GitHub profile, use `docker compose --profile github stop api worker wo
 before the restore and `docker compose --profile github start api worker worker-github` after.
 The volume names assume the default Compose project name `changeimpact`.
 
-A dedicated backup/restore runbook with a manifest, hash verification and
-restore drills is delivered in P8-9.
+Full runbook with manifest hashing, verification, encryption, and restore
+drills: [BACKUP_RESTORE.md](BACKUP_RESTORE.md). The CLI also provides
+`changeimpact server backup` and `changeimpact server restore` (requires
+PostgreSQL 17 client tools `pg_dump`/`pg_restore` on the host running the CLI;
+the runtime images do not bundle them) for a verified dump + artifact
+snapshot with a manifest and restore into a NEW database/artifact directory.
 
 ## Security notes
 

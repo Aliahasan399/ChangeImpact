@@ -219,6 +219,19 @@ jobs:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
+      - name: Install PostgreSQL 17 client tools (pg_dump/pg_restore)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq curl ca-certificates
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          . /etc/os-release
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt ${VERSION_CODENAME}-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-client-17
+          pg_dump --version
+          pg_restore --version
+
       - name: Setup pnpm
         uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
@@ -243,7 +256,7 @@ jobs:
         run: pnpm --filter @changeimpact/postgres-store exec prisma migrate deploy
 
       - name: PostgreSQL adapter + CLI bootstrap tests
-        run: pnpm exec vitest run --no-file-parallelism packages/postgres-store/test/postgres-store.test.ts packages/postgres-store/test/migrate-storage.test.ts packages/postgres-store/test/outbox-relay.test.ts apps/cli/test/server-token-postgres.test.ts apps/api/test/postgres-app.test.ts apps/worker/test/postgres-worker.test.ts apps/worker/test/github-worker.test.ts
+        run: pnpm exec vitest run --no-file-parallelism packages/postgres-store/test/postgres-store.test.ts packages/postgres-store/test/migrate-storage.test.ts packages/postgres-store/test/outbox-relay.test.ts packages/postgres-store/test/backup-restore.test.ts apps/cli/test/server-token-postgres.test.ts apps/api/test/postgres-app.test.ts apps/worker/test/postgres-worker.test.ts apps/worker/test/github-worker.test.ts
 
   clean-install:
     name: clean-install / ${{ matrix.os }} / Node 24

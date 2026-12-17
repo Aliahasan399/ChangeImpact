@@ -9,17 +9,17 @@ never assume a command succeeded or failed.
 | --- | --- |
 | Phase | 8 — Production hardening, PostgreSQL, workers, supply chain, v1 |
 | Starting commit | `e43793e` (verified = origin/main at P8-0 start) |
-| Current milestone | P8-8 Supply chain: pinned actions, license audit, SBOM, provenance, release workflow |
-| Current branch | `feat/phase8-p8-8-supply-chain` |
-| Base commit | `c7dac9d` (P8-7 merge; exact-head CI 18/18; post-merge CI 9/9) |
-| Last verified task | P8-8 implementation + review-fix pass: SHA-pinned actions; BOM-free LF workflows; ci top-level contents: read; release workflow tag+manual dry-run with env-passed tag, provenance attestations, OIDC publish gated by repo variable, idempotent GitHub Release, only publish has id-token/attestations write, only github-release has contents write; deterministic offline CycloneDX 1.6 SBOM from installed lockfile-pinned closure (no third-party generator/temp/network); license audit with platform-tagged deterministic report + sharp exception; checksum verify rejects duplicates/unlisted; effect 3.22.1 override; docs with npm trusted-publisher expiry/staged publish + partial publish recovery |
-| Uncommitted changes | P8-8 review-fix files (this commit) |
-| Tests last run | P8-7 closed: `f7d3f58` exact-head CI 18/18, PR #58 merged `c7dac9d`, post-merge CI 9/9. P8-8 first commit `86235b9`: CI 20/20 green (incl. supply-chain job). Fix pass local: frozen offline install green; `pnpm audit --prod` clean; full asset sequence pack→verify→license→SBOM (58 comps/10 ws/48 ext, deterministic)→smoke (63.5s)→checksums 13 files→verify green; forged duplicate checksum rejected; license audit 139/0 failures/1 exception/platform recorded; lint clean; contract tests 7/7; YAML parses |
-| Last passing commit | `c7dac9d` (P8-7 merge; CI 18/18 + post-merge 9/9) |
-| Reviewer status | P8-8 review found BOM/permissions/shell-interpolation/hardcoded-version/SBOM-fidelity/checksum-duplicate/comparator/docs issues → all fixed in this commit → confirmation pending on fix commit |
-| PR status | #59 open |
-| CI status | `86235b9` 20/20 green; review-fix commit CI pending |
-| Next exact action | Push P8-8 fix commit → confirmation + exact-head 20-check CI → merge → dispatch release dry-run on main → P8-9 |
+| Current milestone | P8-9 Backup, restore, and rollback |
+| Current branch | `feat/phase8-p8-9-backup-restore` |
+| Base commit | `00b658e` (P8-8 merge; post-merge CI 10/10; release dry-run build-release success, publish/github-release skipped as designed) |
+| Last verified task | P8-9 implementation: postgres-store `createServerBackup`/`restoreServerBackup` (manifest changeimpact-backup@1, pg_dump/pg_restore password split, hash preflight, non-empty target/DB refusal, artifact verification, migration/table/artifact-reference re-query, previous-version schema tolerance); CLI `server backup|restore` with absolute-path checks; docs/BACKUP_RESTORE.md + SELF_HOSTING link; CI postgres job installs PG17 client tools and runs new suite; ADR A22. Local: PG backup/restore suite 7/7 against ci-pg17 via docker wrappers incl. previous-version 3→4 migration drill; CLI args 2/2; closure build 10/10 |
+| Uncommitted changes | P8-9 files (this commit) |
+| Tests last run | P8-7 closed: `f7d3f58` CI 18/18, PR #58 merged `c7dac9d`, post-merge 9/9. P8-8 closed: `d1931f5` CI 20/20, confirmation APPROVE, PR #59 merged `00b658e`, post-merge CI 10/10, release workflow_dispatch dry-run 49956863205 success (build-release success; publish/github-release skipped). P8-9 local: backup-restore 7/7, CLI args 2/2, closure build 10/10; full lint/typecheck/tests + CI pending |
+| Last passing commit | `00b658e` (P8-8 merge; CI 10/10 + release dry-run success) |
+| Reviewer status | P8-9 review pending |
+| PR status | Not yet opened |
+| CI status | P8-9 pending; postgres job adds PG17 client apt install + backup-restore test (expect 20 checks) |
+| Next exact action | Run P8-9 gates (lint/typecheck/unit + PG suite) → commit/push → PR + review + CI → merge → P8-10 |
 | Known blockers | npm `@changeimpact` scope ownership/trusted-publisher config unavailable (no publication attempted); local Node 26 vs CI Node 24 (CI authoritative) |
 
 ## Milestone log
@@ -139,4 +139,12 @@ never assume a command succeeded or failed.
   goldens; POSIX npm bin symlink realpath guard; macOS clean-install skips
   unsupported Git analyze (ADR-030) while checking scan/Prisma; clean-install
   macOS leg uses `macos-15-intel` after arm64 runner acquisition failures.
+- P8-8 closed: PR #59 merged `00b658e`; exact-head CI 20/20 on `d1931f5`;
+  confirmation APPROVE; post-merge CI 10/10. Review rounds found and fixed:
+  release.yml UTF-8 BOM, missing ci permissions, shell-interpolated dispatch
+  tag, hardcoded tag/SBOM filename, live-npm SBOM resolution drift, temp-dir
+  leak, duplicate-checksum bypass, locale-sensitive ordering, docs gaps
+  (npm trusted-publisher 2-day expiry, staged-publish default, partial
+  publish recovery). Release workflow manual dry-run on main
+  (run 49956863205): build-release success, publish/github-release skipped.
 - (entries appended per milestone with PR/merge/CI evidence)
