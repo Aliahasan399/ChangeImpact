@@ -297,4 +297,58 @@ method and caveats: [`docs/PACKAGING.md`](PACKAGING.md).
   spaced output/artifact/wrapper paths succeeded: backup manifest 4
   migrations/11 tables/dump 25,985 B; restore ok with 0 artifacts and empty
   restored artifact directory. Disposable DBs were dropped afterwards.
-- Full CI gates recorded in the execution ledger after commit.
+- Full CI gates: `7e6f4a7` exact-head CI 20/20; confirmation APPROVE; PR #60
+  merged at `a883db8`; post-merge CI result recorded in the ledger.
+
+## P8-10 Load gate and clean-install verification
+
+**Branch:** `feat/phase8-p8-10-load-clean-install` (base `a883db8`, P8-9 merge).
+
+### Delivered
+
+- `scripts/load/read-benchmark.mjs` (root script `bench:reads`): fresh-DB
+  precondition, deterministic PostgresServerStore seeding (20 repositories,
+  300 completed runs, 16 read tokens, 17 findings + 21 evidence per run,
+  52,562-byte impact + 16,490-byte change reports, 20,715,600 bytes of
+  artifacts), real Fastify app over loopback HTTP on an ephemeral port,
+  open-loop 50 RPS for 20 s (1000 requests) across nine read endpoints,
+  token rotation so the API rate limit stays enforced, full body consumption,
+  per-endpoint and overall p50/p95/p99/mean/max, error rate, achieved RPS,
+  JSON output, and non-zero exit when errors > 0 or p95 >= 300 ms.
+- CI `load` job (ubuntu-latest, Node 24, `postgres:17-alpine` service, migrate
+  deploy, build, benchmark) enforces the read gate on every push/PR.
+- `docs/PERFORMANCE.md` Phase 8 read-gate section and
+  `docs/CLEAN_INSTALL.md` (requirements, npm install after publication,
+  source clean-room verification, per-OS notes/troubleshooting, evidence).
+- ADR-035 A23; ledger.
+
+### Verification evidence
+
+- Local secondary run (Windows x64, Node v26.5.0, Docker Desktop PostgreSQL
+  17, 50 RPS × 20 s): p50 22.02 ms, p95 39.12 ms, p99 51.76 ms, mean
+  23.91 ms, max 114.54 ms, achieved 49.96 RPS, error rate 0 (1000 × HTTP 200),
+  acceptance p95 < 300 ms passed.
+- Earlier quick local smoke (100 runs, 8 s) also passed; local seed time in
+  the full run was slow due Docker Desktop fsync recovery (not latency
+  measured after warm-up); CI is authoritative.
+- **CI load job on `7fa0ac4`** (run 154038187660; Ubuntu, Node v24.22.3,
+  Linux x64, postgres:17-alpine; seed 4,744.3 ms): p50 3.68 ms, p95 5.02 ms,
+  p99 7.94 ms, mean 3.68 ms, max 14.63 ms, achieved 50.04 RPS (1000 requests
+  in 19.98 s), error rate 0 (1000 × HTTP 200), acceptance passed. Both load
+  checks (push + PR events) passed in ~80 s; only a known-flaky Windows test
+  leg needed a rerun.
+- Clean-install matrix: Ubuntu, Windows, and Intel macOS (`macos-15-intel`)
+  legs pass in CI — P8-7 exact-head `f7d3f58` CI 18/18; P8-8 merge `00b658e`
+  post-merge CI 10/10; P8-9 merge `a883db8` post-merge CI 10/10 (main
+  post-merge runs have 10 checks; PR/push pairs have duplicated checks).
+  Local Windows clean-room smoke previously passed (version 1.0.0,
+  deterministic scan, git analyze 1 finding, Prisma dynamic import, no
+  private packages).
+- **Review-fix pass (5 Low):** token count is now derived from overridden
+  RPS/duration so the 300 req/min/token limit is never exceeded (16 tokens
+  for defaults, unchanged dataset/CI numbers); removed unused endpointCounts;
+  corrected CLEAN_INSTALL schema version (`impact-report@1.1`) and
+  dependency list; corrected CI check-count evidence to separate exact-head
+  vs post-merge totals; recorded CI load numbers and refreshed ledger state.
+- Full gates/closure are recorded in the execution ledger after the fix
+  commit.

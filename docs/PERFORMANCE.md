@@ -101,3 +101,49 @@ list-or-get + 1 create/update, check list 1 + create/update 1 +
 operations; rate limits are honored via `Retry-After`/reset headers.
 Inbox and report stores are file-backed with hard caps (10,000
 deliveries, 30-day terminal retention prune).
+
+## Phase 8 - PostgreSQL API read load gate (P8-10, ADR-035 R-J/A15)
+
+Committed load script: `scripts/load/read-benchmark.mjs` (CI job `load`,
+`ubuntu-latest`, Node 24, `postgres:17-alpine` service container). It requires
+a fresh migrated database, seeds a deterministic dataset through
+`PostgresServerStore`, starts the real Fastify API in-process over loopback
+HTTP on an ephemeral port, and drives an open-loop mixed read workload at
+50 RPS for 20 seconds (1000 requests). Reader tokens are rotated (16 by
+default; derived from overridden RPS/duration so the API's 300
+requests/minute/token rate limit stays enforced, never disabled). Acceptance:
+error rate 0 and achieved p95 < 300 ms; the script exits non-zero otherwise.
+CI enforces this gate on every push/PR.
+
+**CI result** (`load` job run 154038187660 on P8-10 commit `7fa0ac4`,
+`ubuntu-latest`, Node v24.22.3, Linux x64, `postgres:17-alpine` service,
+seed time 4,744.3 ms): **p50 3.68 ms, p95 5.02 ms, p99 7.94 ms**, mean
+3.68 ms, max 14.63 ms, achieved **50.04 RPS** (1000 requests in 19.98 s),
+error rate **0** (1000 x HTTP 200), acceptance **passed** (p95 < 300 ms).
+Both push and pull-request load checks passed on `7fa0ac4` (job durations
+about 80 s each).
+
+**Seeded dataset:** 20 repositories, 300 completed runs, 16 reader tokens,
+17 findings and 21 evidence items per run, 52,562-byte impact report and
+16,490-byte change report per run (all <= 1 MiB), 20,715,600 bytes (~19.8 MiB)
+of report artifacts total.
+
+**Workload mix:** runs list 20%, runs list (completed filter) 5%, run detail
+15%, findings list 20%, finding detail 15%, evidence detail 5%, report JSON
+5%, report Markdown 10%, report HTML 5%.
+
+**Local secondary evidence** (Windows x64, Node v26.5.0, Docker Desktop
+PostgreSQL 17, same workload): p50 **22.02 ms**, p95 **39.12 ms**, p99
+**51.76 ms**, mean 23.91 ms, max 114.54 ms, achieved **49.96 RPS** (1000
+requests in 20.02 s), error rate **0** (1000 x HTTP 200), acceptance passed.
+The local seed took 511.8 s because this Docker Desktop data directory was
+recovering with slow fsync; request latency was measured after seeding and
+warm-up and CI is the authoritative environment. Per-endpoint local p95:
+run detail 25.92 ms, evidence detail 33.48 ms, finding detail 34.19 ms,
+report HTML 35.20 ms, runs list 35.13 ms, list completed 38.25 ms,
+findings list 38.63 ms, report JSON 39.28 ms, report Markdown 51.76 ms.
+
+The benchmark uses real HTTP over loopback to the Fastify app backed by the
+PostgreSQL store and file artifacts. Response bodies are fully consumed before
+latency is recorded; warm-up requests are excluded; error rate counts any
+non-200 or transport failure.

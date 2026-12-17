@@ -9,17 +9,17 @@ never assume a command succeeded or failed.
 | --- | --- |
 | Phase | 8 — Production hardening, PostgreSQL, workers, supply chain, v1 |
 | Starting commit | `e43793e` (verified = origin/main at P8-0 start) |
-| Current milestone | P8-9 Backup, restore, and rollback |
-| Current branch | `feat/phase8-p8-9-backup-restore` |
-| Base commit | `00b658e` (P8-8 merge; post-merge CI 10/10; release dry-run build-release success, publish/github-release skipped as designed) |
-| Last verified task | P8-9 implementation + review fixes: postgres-store backup/restore streaming hashing/copy, realpath containment, Windows cmd verbatim quoting (spaced paths verified), staged artifact publish with existing-empty-dir safety, tolerant previous-version tables; CLI backup|restore; 8 PG tests incl. tampered artifact/unsafe manifest/non-empty target/offsite restore; safe SELF_HOSTING restore; executable Compose backup/restore recipe; docs/ADR updated |
-| Uncommitted changes | P8-9 review-fix files (this commit) |
-| Tests last run | P8-9 `a165a9f`: CI 20/20 green (before review fixes). Fix pass local: PG backup/restore 8/8 with spaced wrapper/temp dirs; without env suite skips cleanly, CLI args 2/2; closure build 10/10; lint clean; typecheck 30/30; tests updated 8 PG cases; YAML/docs updated |
-| Last passing commit | `00b658e` (P8-8 merge; CI 10/10 + release dry-run success) |
-| Reviewer status | P8-9 first review CHANGES REQUESTED → fixes `0ea173f`; confirmation raised runbook failed-restore DB discard, Compose ownership/wait, root-safe containment → fixed in follow-up commit; final confirmation pending |
-| PR status | #60 open |
-| CI status | `0ea173f` 20/20 green; final follow-up commit CI pending |
-| Next exact action | Push P8-9 final fix → confirmation + exact-head 20-check CI → merge → P8-10 |
+| Current milestone | P8-10 Load gate + clean-install verification |
+| Current branch | `feat/phase8-p8-10-load-clean-install` |
+| Base commit | `a883db8` (P8-9 merge; exact-head CI 20/20; post-merge CI 10/10) |
+| Last verified task | P8-10 implementation + review fixes: committed read benchmark (token count derived from RPS/duration so rate limit is never exceeded; default 16 tokens), CI load job, PERFORMANCE CI+local results, CLEAN_INSTALL docs corrected (`impact-report@1.1`, dependency list, CI counts), report/ADR/ledger aligned, dead endpointCounts removed. CI load job on `7fa0ac4`: seed 4,744.3 ms; p50 3.68 ms, p95 5.02 ms, p99 7.94 ms, mean 3.68, max 14.63, 50.04 RPS, 0 errors, 1000×200, acceptance passed |
+| Uncommitted changes | P8-10 review-fix files (this commit) |
+| Tests last run | P8-9 closed: PR #60 merged `a883db8`, exact-head CI 20/20 on `7e6f4a7`, confirmation APPROVE, post-merge CI 10/10. P8-10 `7fa0ac4`: CI 21/22 green (known-flaky Windows process-tree/worktree job rerunning); load job passed both events; review 5 Low findings fixed in this commit; local full benchmark p50 22.02/p95 39.12/p99 51.76/49.96 RPS/0 errors; lint clean |
+| Last passing commit | `a883db8` (P8-9 merge; CI 20/20 + post-merge 10/10) |
+| Reviewer status | P8-10 review 5 Low findings → fixed in this commit → confirmation pending |
+| PR status | #61 open |
+| CI status | `7fa0ac4` 21/22 (Windows flake rerun pending); review-fix commit CI pending (expect 22 checks) |
+| Next exact action | Push P8-10 fix → confirmation + exact-head 22-check CI → merge → P8-11 release/tag |
 | Known blockers | npm `@changeimpact` scope ownership/trusted-publisher config unavailable (no publication attempted); local Node 26 vs CI Node 24 (CI authoritative) |
 
 ## Milestone log
@@ -147,4 +147,17 @@ never assume a command succeeded or failed.
   (npm trusted-publisher 2-day expiry, staged-publish default, partial
   publish recovery). Release workflow manual dry-run on main
   (run 49956863205): build-release success, publish/github-release skipped.
+- P8-9 closed: PR #60 merged `a883db8`; exact-head CI 20/20 on `7e6f4a7`;
+  confirmation APPROVE; review/confirmation fixes (streaming backup/restore,
+  realpath containment, Windows verbatim cmd quoting verified with spaced
+  paths, staged artifact publish, previous-version drill, 8 PG tests,
+  non-destructive Compose recipes with ownership/`--wait`, failed-restore
+  cleanup docs). Local: actual CLI backup→restore e2e succeeded with spaced
+  paths.
+- P8-10 load gate/clean-install (branch `feat/phase8-p8-10-load-clean-install`,
+  base `a883db8`): scripts/load/read-benchmark.mjs, CI load job (postgres:17
+  service, 50 RPS × 20 s mixed reads, fresh 20-repo/300-run dataset, token
+  rotation, p95<300ms/zero-error exit gate), docs/PERFORMANCE read-gate
+  section, docs/CLEAN_INSTALL.md, ADR A23. Local Windows/Docker full run:
+  p50 22.02 ms, p95 39.12 ms, p99 51.76 ms, 49.96 RPS, 0 errors.
 - (entries appended per milestone with PR/merge/CI evidence)
