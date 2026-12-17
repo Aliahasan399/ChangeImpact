@@ -361,8 +361,9 @@ method and caveats: [`docs/PACKAGING.md`](PACKAGING.md).
 
 ### Delivered
 
-- README Phase 8 status/install/quickstart and documentation index;
-  DEVELOPMENT_ROADMAP Phase 8 marked complete with milestone/PR list.
+- README Phase 8 implementation status/install/quickstart and documentation
+  index; DEVELOPMENT_ROADMAP Phase 8 updated with implementation-complete
+  status, explicit pending release/tag note, and milestone/PR list.
 - Final release evidence and operator-prerequisite instructions (tag `v1.0.0`
   triggers the release workflow: build/lint/typecheck/pack/verify/license/SBOM/
   smoke/checksums → artifact provenance attestations → npm publish step gated
