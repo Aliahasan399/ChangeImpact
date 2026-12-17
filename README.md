@@ -24,7 +24,9 @@ ChangeImpact is a local-first, evidence-based change impact analysis tool for Ja
 ## Install (v1.0.0)
 
 ```sh
-# After the operator configures npm trusted publishing for @changeimpact:
+# After npm publication is enabled (operator must first create/bootstrap the
+# ten @changeimpact package names on npm, configure trusted publishers with
+# Allow npm publish, and set NPM_TRUSTED_PUBLISHING_ENABLED=true):
 npm install --global @changeimpact/cli@1.0.0
 changeimpact --version   # 1.0.0
 changeimpact scan . --format json --out graph.json --no-network

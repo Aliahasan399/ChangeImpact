@@ -461,8 +461,21 @@ publishers for all ten package names pointing at
 publisher's first publish within 2 days and enabling "Allow npm publish" for
 post-2026-09-03 configurations), then set the repository variable
 `NPM_TRUSTED_PUBLISHING_ENABLED=true` and re-run the tag workflow. No npm
-publication is claimed. Known non-blocking follow-ups documented in
-ADR-035: runtime images include devDependencies (slimming follow-up),
-Compose secrets-file/`*_FILE` support, macOS Git-backed analysis unsupported
-by the ADR-030 ABI gate, single-binary packaging deferred, hosted arm64
-macOS runner capacity (matrix uses Intel macOS). No Phase 9 work was started.
+publication is claimed. **npm closure preflight (2026-12-17):** all 14
+v1.0.0 release assets were re-downloaded from GitHub Release `485891791` and
+verified (`SHA256SUMS` 13/13, package verifier exit 0, `gh attestation verify`
+returned one verified attestation per asset for all 14 with signer workflow
+`Aliahasan399/ChangeImpact/.github/workflows/release.yml`). Public registry
+GETs returned HTTP 404 for all ten package names, `npm whoami` required
+authentication, and `npm trust list` returned 401 for every package. Because
+`npm trust` requires an existing package, write access and account 2FA before
+trusted publishers can be configured, no trusted-publisher mutations, variable
+changes or workflow reruns were performed; 0 of 10 packages are published and
+trusted publishing remains blocked on operator bootstrap of the package names.
+The workflow itself needs no change (Node 24.22.3 ships npm 11.19.1, pnpm
+11.9.0 has OIDC exchange support, direct publish requires
+`--allow-publish`). Known non-blocking follow-ups documented in ADR-035:
+runtime images include devDependencies (slimming follow-up), Compose
+secrets-file/`*_FILE` support, macOS Git-backed analysis unsupported by the
+ADR-030 ABI gate, single-binary packaging deferred, hosted arm64 macOS runner
+capacity (matrix uses Intel macOS). No Phase 9 work was started.
