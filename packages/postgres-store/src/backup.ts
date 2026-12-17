@@ -1,12 +1,18 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { promises as fs } from "node:fs";
+import {
+  createReadStream,
+  createWriteStream,
+  promises as fs,
+} from "node:fs";
 import path from "node:path";
+import { Transform } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import pg from "pg";
 import { ServerStoreError } from "@changeimpact/server-store";
 
 /**
- * Consistent backup/restore for PostgreSQL-backed server mode (ADR-035 R-I).
+ * Consistent backup/restore for PostgreSQL-backed server mode (ADR-035 R-I/A22).
  *
  * Backup = pg_dump custom-format snapshot + artifact-tree copy + manifest
  * (versions, migration names, table counts, artifact hashes). The manifest
@@ -17,8 +23,9 @@ import { ServerStoreError } from "@changeimpact/server-store";
  *
  * Restore verifies every backup hash first, refuses a non-empty target
  * database or artifact directory, applies the dump to the NEW database with
- * pg_restore --single-transaction, restores and verifies artifacts, then
- * re-queries counts, migrations, and artifact references.
+ * pg_restore --single-transaction, stages/copies artifacts into a sibling
+ * temporary directory, re-queries counts/migrations/artifact references, and
+ * publishes the verified artifact directory atomically at the end.
  */
 
 export const BACKUP_SCHEMA_VERSION = "changeimpact-backup@1";
@@ -99,16 +106,107 @@ function storeError(
   return new ServerStoreError(code, message);
 }
 
-// `_prisma_migrations` is created by Prisma itself, not by a domain model.
+function compareCodePoints(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
 
-function sha256Buffer(buffer: Buffer): string {
-  return createHash("sha256").update(buffer).digest("hex");
+async function hashFile(filePath: string): Promise<{ bytes: number; sha256: string }> {
+  const hash = createHash("sha256");
+  let bytes = 0;
+  const meter = new Transform({
+    transform(chunk: Buffer, _encoding, callback) {
+      hash.update(chunk);
+      bytes += chunk.length;
+      callback();
+    },
+  });
+  await pipeline(createReadStream(filePath), meter);
+  return { bytes, sha256: hash.digest("hex") };
+}
+
+async function copyAndHash(
+  sourcePath: string,
+  destinationPath: string,
+): Promise<{ bytes: number; sha256: string }> {
+  const hash = createHash("sha256");
+  let bytes = 0;
+  const meter = new Transform({
+    transform(chunk: Buffer, _encoding, callback) {
+      hash.update(chunk);
+      bytes += chunk.length;
+      callback(null, chunk);
+    },
+  });
+  await pipeline(
+    createReadStream(sourcePath),
+    meter,
+    createWriteStream(destinationPath, { mode: 0o600 }),
+  );
+  return { bytes, sha256: hash.digest("hex") };
 }
 
 function quoteForCmd(value: string): string {
-  return /[\s"&|<>^()]/u.test(value)
-    ? `"${value.replaceAll('"', '""')}"`
-    : value;
+  // Batch wrappers are only a test seam (production pg_dump/pg_restore are
+  // executables), but they must still work when paths contain spaces. cmd.exe
+  // expands %VAR% even inside quotes and cmd does not use backslash escapes;
+  // reject characters that cannot be passed safely rather than corrupting
+  // credentials or paths.
+  if (/["%\r\n\0]/u.test(value)) {
+    throw storeError(
+      "STORE_CONFIG",
+      "Batch tool path or arguments contain unsupported characters.",
+    );
+  }
+  return `"${value}"`;
+}
+
+function runPgTool(
+  command: string,
+  args: readonly string[],
+  env: NodeJS.ProcessEnv,
+  failureMessage: string,
+): void {
+  const windows = process.platform === "win32";
+  const batch = windows && /\.(cmd|bat)$/iu.test(command);
+  let batchCommandLine: string | undefined;
+  if (batch) {
+    if (/["%\r\n\0]/u.test(command)) {
+      throw storeError(
+        "STORE_CONFIG",
+        "Batch tool path contains unsupported characters.",
+      );
+    }
+    // cmd /s /c strips one outer pair of quotes; keep the executable quoted
+    // inside that pair so paths containing spaces execute correctly.
+    batchCommandLine = `""${command}" ${args
+      .map((value) => quoteForCmd(value))
+      .join(" ")}"`;
+  }
+  const result =
+    batchCommandLine !== undefined
+      ? spawnSync(
+          process.env["ComSpec"] ?? "cmd.exe",
+          ["/d", "/s", "/c", batchCommandLine],
+          {
+            env,
+            encoding: "utf8",
+            maxBuffer: 16 * 1024 * 1024,
+            windowsVerbatimArguments: true,
+          },
+        )
+      : spawnSync(command, [...args], {
+          env,
+          encoding: "utf8",
+          maxBuffer: 16 * 1024 * 1024,
+        });
+  if (result.error !== undefined) {
+    throw storeError("STORE_IO", `${failureMessage} (tool unavailable).`);
+  }
+  if (result.status !== 0) {
+    // Never include raw tool stderr or the connection URL: pg errors can
+    // echo connection details. Exit status is enough for operators.
+    throw storeError("STORE_IO", `${failureMessage} (exit ${String(result.status)}).`);
+  }
 }
 
 function splitDatabaseUrl(databaseUrl: string): {
@@ -132,40 +230,6 @@ function splitDatabaseUrl(databaseUrl: string): {
   }
 }
 
-function runPgTool(
-  command: string,
-  args: readonly string[],
-  env: NodeJS.ProcessEnv,
-  failureMessage: string,
-): void {
-  const windows = process.platform === "win32";
-  const batch = windows && /\.(cmd|bat)$/iu.test(command);
-  const result = batch
-    ? spawnSync(
-        process.env["ComSpec"] ?? "cmd.exe",
-        [
-          "/d",
-          "/s",
-          "/c",
-          [command, ...args].map((value) => quoteForCmd(value)).join(" "),
-        ],
-        { env, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 },
-      )
-    : spawnSync(command, [...args], {
-        env,
-        encoding: "utf8",
-        maxBuffer: 16 * 1024 * 1024,
-      });
-  if (result.error !== undefined) {
-    throw storeError("STORE_IO", `${failureMessage} (tool unavailable).`);
-  }
-  if (result.status !== 0) {
-    // Never include raw tool stderr or the connection URL: pg errors can
-    // echo connection details. Exit status is enough for operators.
-    throw storeError("STORE_IO", `${failureMessage} (exit ${String(result.status)}).`);
-  }
-}
-
 async function requireDirectory(directory: string, label: string): Promise<void> {
   const stat = await fs.stat(directory).catch(() => null);
   if (stat === null || !stat.isDirectory()) {
@@ -177,8 +241,11 @@ async function assertEmptyOrMissingDir(
   directory: string,
   label: string,
 ): Promise<boolean> {
-  const stat = await fs.stat(directory).catch(() => null);
+  const stat = await fs.lstat(directory).catch(() => null);
   if (stat === null) return false;
+  if (stat.isSymbolicLink()) {
+    throw storeError("STORE_CONFLICT", `${label} must not be a symbolic link.`);
+  }
   if (!stat.isDirectory()) {
     throw storeError("STORE_CONFLICT", `${label} exists and is not a directory.`);
   }
@@ -187,6 +254,34 @@ async function assertEmptyOrMissingDir(
     throw storeError("STORE_CONFLICT", `${label} must be absent or empty.`);
   }
   return true;
+}
+
+/**
+ * Resolve the real path of a path that may not exist yet: resolve the nearest
+ * existing ancestor, then append the remaining segments. Used to reject
+ * symlinked aliases that would place a backup/restore target inside another
+ * protected tree.
+ */
+async function resolveRealPathForNew(target: string): Promise<string> {
+  const suffix: string[] = [];
+  let current = path.resolve(target);
+  for (;;) {
+    try {
+      const real = await fs.realpath(current);
+      return path.join(real, ...suffix.reverse());
+    } catch (error) {
+      const code = (error as { code?: unknown }).code;
+      if (code !== "ENOENT") throw storeError("STORE_CONFIG", "Could not resolve target path.");
+      const parent = path.dirname(current);
+      if (parent === current) return path.resolve(target);
+      suffix.push(path.basename(current));
+      current = parent;
+    }
+  }
+}
+
+function isInsideOrEqual(candidate: string, parent: string): boolean {
+  return candidate === parent || candidate.startsWith(`${parent}${path.sep}`);
 }
 
 interface ListedFile {
@@ -198,11 +293,12 @@ async function listFilesRecursive(
   rootDir: string,
   prefix = "",
 ): Promise<ListedFile[]> {
-  const entries = await fs.readdir(path.join(rootDir, ...prefix.split("/").filter(Boolean)), {
-    withFileTypes: true,
-  });
+  const entries = await fs.readdir(
+    path.join(rootDir, ...prefix.split("/").filter(Boolean)),
+    { withFileTypes: true },
+  );
   const files: ListedFile[] = [];
-  for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+  for (const entry of [...entries].sort((a, b) => compareCodePoints(a.name, b.name))) {
     const relative = prefix.length > 0 ? `${prefix}/${entry.name}` : entry.name;
     const absolute = path.join(rootDir, ...relative.split("/"));
     if (entry.isSymbolicLink()) {
@@ -331,21 +427,27 @@ export async function createServerBackup(
   }
   const artifactsDir = path.resolve(options.artifactsDir);
   const outputDir = path.resolve(options.outputDir);
-  if (outputDir === artifactsDir || outputDir.startsWith(`${artifactsDir}${path.sep}`)) {
+  await requireDirectory(artifactsDir, "Artifacts directory");
+  const artifactsReal = await fs.realpath(artifactsDir);
+  const outputReal = await resolveRealPathForNew(outputDir);
+  if (
+    outputDir === artifactsDir ||
+    isInsideOrEqual(outputReal, artifactsReal) ||
+    isInsideOrEqual(outputDir, artifactsDir)
+  ) {
     throw storeError("STORE_CONFIG", "Backup output directory must be outside the artifact store.");
   }
-  await requireDirectory(artifactsDir, "Artifacts directory");
-  const existing = await fs.stat(outputDir).catch(() => null);
+  const existing = await fs.lstat(outputDir).catch(() => null);
   if (existing !== null) {
     throw storeError("STORE_CONFLICT", "Backup output directory already exists.");
   }
 
   const dumpCommand =
     options.pgDumpCommand ?? process.env["CHANGEIMPACT_PG_DUMP"] ?? "pg_dump";
-  const restoreCommandForEnv = splitDatabaseUrl(options.databaseUrl);
+  const connection = splitDatabaseUrl(options.databaseUrl);
   const env: NodeJS.ProcessEnv = { ...process.env };
-  if (restoreCommandForEnv.password !== undefined) {
-    env["PGPASSWORD"] = restoreCommandForEnv.password;
+  if (connection.password !== undefined) {
+    env["PGPASSWORD"] = connection.password;
   }
 
   await fs.mkdir(outputDir, { recursive: true, mode: 0o700 });
@@ -358,40 +460,40 @@ export async function createServerBackup(
         "--no-owner",
         "--no-privileges",
         `--file=${dumpPath}`,
-        `--dbname=${restoreCommandForEnv.safeUrl}`,
+        `--dbname=${connection.safeUrl}`,
       ],
       env,
       "pg_dump failed",
     );
-    const dumpBytes = await fs.readFile(dumpPath).catch(() => {
-      throw storeError("STORE_IO", "pg_dump did not produce the dump file.");
-    });
-    if (dumpBytes.length === 0) {
-      throw storeError("STORE_IO", "pg_dump produced an empty dump file.");
+    const dumpStat = await fs.stat(dumpPath).catch(() => null);
+    if (dumpStat === null || !dumpStat.isFile() || dumpStat.size === 0) {
+      throw storeError("STORE_IO", "pg_dump did not produce a non-empty dump file.");
+    }
+    const dumpHash = await hashFile(dumpPath);
+    if (dumpHash.bytes !== dumpStat.size) {
+      throw storeError("STORE_IO", "Dump size changed while hashing.");
     }
 
-    // Copy the artifact tree while hashing every file.
+    // Copy the artifact tree while streaming-hashing every file.
     const artifactEntries: BackupArtifactEntry[] = [];
     const artifactFiles = await listFilesRecursive(artifactsDir);
     const backupArtifactsDir = path.join(outputDir, "artifacts");
     await fs.mkdir(backupArtifactsDir, { recursive: true, mode: 0o700 });
     for (const file of artifactFiles) {
-      const buffer = await fs.readFile(file.absolute);
       const destination = path.join(backupArtifactsDir, ...file.relative.split("/"));
       await fs.mkdir(path.dirname(destination), { recursive: true, mode: 0o700 });
-      await fs.writeFile(destination, buffer, { mode: 0o600 });
-      const copied = await fs.readFile(destination);
-      const digest = sha256Buffer(copied);
-      if (digest !== sha256Buffer(buffer) || copied.length !== buffer.length) {
+      const copied = await copyAndHash(file.absolute, destination);
+      const verified = await hashFile(destination);
+      if (verified.sha256 !== copied.sha256 || verified.bytes !== copied.bytes) {
         throw storeError("STORE_IO", "Artifact copy verification failed.");
       }
       artifactEntries.push({
         path: file.relative,
-        bytes: buffer.length,
-        sha256: digest,
+        bytes: copied.bytes,
+        sha256: copied.sha256,
       });
     }
-    artifactEntries.sort((a, b) => a.path.localeCompare(b.path));
+    artifactEntries.sort((a, b) => compareCodePoints(a.path, b.path));
 
     const client = await connectClient(options.databaseUrl);
     let serverVersion: string;
@@ -448,8 +550,8 @@ export async function createServerBackup(
       dump: {
         file: "database.dump",
         format: "pg_dump-custom",
-        bytes: dumpBytes.length,
-        sha256: sha256Buffer(dumpBytes),
+        bytes: dumpHash.bytes,
+        sha256: dumpHash.sha256,
       },
       artifacts: artifactEntries,
     };
@@ -548,7 +650,7 @@ function parseManifest(raw: unknown): ServerBackupManifest {
       sha256: item["sha256"],
     });
   }
-  artifacts.sort((a, b) => a.path.localeCompare(b.path));
+  artifacts.sort((a, b) => compareCodePoints(a.path, b.path));
   const toolVersion = raw["toolVersion"];
   const createdAt = raw["createdAt"];
   const postgresServerVersion = raw["postgresServerVersion"];
@@ -586,10 +688,23 @@ export async function restoreServerBackup(
   const backupDir = path.resolve(options.backupDir);
   const targetArtifactsDir = path.resolve(options.targetArtifactsDir);
   await requireDirectory(backupDir, "Backup directory");
+  const backupDirReal = await fs.realpath(backupDir);
+  const targetArtifactsReal = await resolveRealPathForNew(targetArtifactsDir);
+  if (
+    isInsideOrEqual(targetArtifactsDir, backupDir) ||
+    isInsideOrEqual(targetArtifactsReal, backupDirReal)
+  ) {
+    throw storeError(
+      "STORE_CONFIG",
+      "Target artifacts directory must be outside the backup directory.",
+    );
+  }
 
-  const manifestText = await fs.readFile(path.join(backupDir, "manifest.json"), "utf8").catch(() => {
-    throw storeError("STORE_CORRUPT", "Backup manifest.json is missing or unreadable.");
-  });
+  const manifestText = await fs
+    .readFile(path.join(backupDir, "manifest.json"), "utf8")
+    .catch(() => {
+      throw storeError("STORE_CORRUPT", "Backup manifest.json is missing or unreadable.");
+    });
   let manifest: ServerBackupManifest;
   try {
     manifest = parseManifest(JSON.parse(manifestText) as unknown);
@@ -603,39 +718,42 @@ export async function restoreServerBackup(
   if (dumpStat === null || !dumpStat.isFile()) {
     throw storeError("STORE_CORRUPT", "Backup dump file is missing.");
   }
-  const dumpBytes = await fs.readFile(dumpPath);
-  if (dumpBytes.length !== manifest.dump.bytes || sha256Buffer(dumpBytes) !== manifest.dump.sha256) {
+  const dumpHash = await hashFile(dumpPath);
+  if (dumpHash.bytes !== manifest.dump.bytes || dumpHash.sha256 !== manifest.dump.sha256) {
     throw storeError("STORE_CORRUPT", "Backup dump checksum verification failed.");
   }
 
   const backupArtifactsDir = path.join(backupDir, "artifacts");
   const backupArtifactsStat = await fs.stat(backupArtifactsDir).catch(() => null);
-  if (manifest.artifacts.length > 0 && (backupArtifactsStat === null || !backupArtifactsStat.isDirectory())) {
+  if (
+    manifest.artifacts.length > 0 &&
+    (backupArtifactsStat === null || !backupArtifactsStat.isDirectory())
+  ) {
     throw storeError("STORE_CORRUPT", "Backup artifacts directory is missing.");
   }
-  const actualArtifacts =
+  const actualArtifactFiles =
     backupArtifactsStat !== null && backupArtifactsStat.isDirectory()
       ? await listFilesRecursive(backupArtifactsDir)
       : [];
+  const actualArtifactByPath = new Map(
+    actualArtifactFiles.map((file) => [file.relative, file.absolute]),
+  );
   const expectedPaths = new Set(manifest.artifacts.map((entry) => entry.path));
-  const actualPaths = new Set(actualArtifacts.map((entry) => entry.relative));
   if (
-    actualPaths.size !== expectedPaths.size ||
-    [...expectedPaths].some((item) => !actualPaths.has(item))
+    actualArtifactByPath.size !== expectedPaths.size ||
+    [...expectedPaths].some((item) => !actualArtifactByPath.has(item))
   ) {
     throw storeError("STORE_CORRUPT", "Backup artifact file list does not match the manifest.");
   }
-  const artifactContentByPath = new Map<string, Buffer>();
   for (const entry of manifest.artifacts) {
-    const file = actualArtifacts.find((candidate) => candidate.relative === entry.path);
-    if (file === undefined) {
+    const absolute = actualArtifactByPath.get(entry.path);
+    if (absolute === undefined) {
       throw storeError("STORE_CORRUPT", "Backup artifact is missing.");
     }
-    const buffer = await fs.readFile(file.absolute);
-    if (buffer.length !== entry.bytes || sha256Buffer(buffer) !== entry.sha256) {
+    const verified = await hashFile(absolute);
+    if (verified.bytes !== entry.bytes || verified.sha256 !== entry.sha256) {
       throw storeError("STORE_CORRUPT", "Backup artifact checksum verification failed.");
     }
-    artifactContentByPath.set(entry.path, buffer);
   }
 
   // Target preconditions: a NEW/empty database and absent/empty artifacts dir.
@@ -677,24 +795,36 @@ export async function restoreServerBackup(
     "pg_restore failed",
   );
 
-  // Restore artifacts only after the database transaction succeeded.
-  await fs.mkdir(targetArtifactsDir, { recursive: true, mode: 0o700 });
+  // Stage artifacts in a sibling temp directory and publish only after all
+  // database and artifact checks pass. A failure leaves any pre-existing
+  // empty target directory empty (the throwaway target DB must be discarded).
+  const targetParent = path.dirname(targetArtifactsDir);
+  await fs.mkdir(targetParent, { recursive: true });
+  const stagingDir = await fs.mkdtemp(
+    path.join(targetParent, ".changeimpact-restore-artifacts-"),
+  );
+  let published = false;
+  let removedEmptyTarget = false;
   try {
     for (const entry of manifest.artifacts) {
-      const buffer = artifactContentByPath.get(entry.path);
-      if (buffer === undefined) {
+      const source = actualArtifactByPath.get(entry.path);
+      if (source === undefined) {
         throw storeError("STORE_CORRUPT", "Backup artifact content is missing.");
       }
-      const destination = path.join(targetArtifactsDir, ...entry.path.split("/"));
+      const destination = path.join(stagingDir, ...entry.path.split("/"));
       await fs.mkdir(path.dirname(destination), { recursive: true, mode: 0o700 });
-      await fs.writeFile(destination, buffer, { mode: 0o600 });
-      const written = await fs.readFile(destination);
-      if (written.length !== entry.bytes || sha256Buffer(written) !== entry.sha256) {
+      const written = await copyAndHash(source, destination);
+      if (written.bytes !== entry.bytes || written.sha256 !== entry.sha256) {
+        throw storeError("STORE_IO", "Restored artifact verification failed.");
+      }
+      const verified = await hashFile(destination);
+      if (verified.bytes !== entry.bytes || verified.sha256 !== entry.sha256) {
         throw storeError("STORE_IO", "Restored artifact verification failed.");
       }
     }
 
     const client = await connectClient(options.targetDatabaseUrl);
+    let result: RestoreServerBackupResult;
     try {
       const migrations = await readMigrations(client);
       if (JSON.stringify(migrations) !== JSON.stringify([...manifest.migrations].sort())) {
@@ -733,7 +863,7 @@ export async function restoreServerBackup(
       if ((manifest.tableCounts["server_meta"] ?? 0) > 0) {
         await client.query('SELECT "workspaceId" FROM server_meta LIMIT 1');
       }
-      return {
+      result = {
         ok: true,
         schemaVersion: BACKUP_SCHEMA_VERSION,
         migrations: migrations.length,
@@ -748,10 +878,23 @@ export async function restoreServerBackup(
     } finally {
       await client.end().catch(() => undefined);
     }
+
+    if (targetArtifactsExisted) {
+      await fs.rmdir(targetArtifactsDir);
+      removedEmptyTarget = true;
+    }
+    await fs.rename(stagingDir, targetArtifactsDir);
+    published = true;
+    return result;
   } catch (error) {
-    if (!targetArtifactsExisted) {
-      await fs.rm(targetArtifactsDir, { recursive: true, force: true }).catch(() => undefined);
+    await fs.rm(stagingDir, { recursive: true, force: true }).catch(() => undefined);
+    if (removedEmptyTarget) {
+      await fs.mkdir(targetArtifactsDir, { recursive: true }).catch(() => undefined);
     }
     throw error;
+  } finally {
+    if (!published) {
+      await fs.rm(stagingDir, { recursive: true, force: true }).catch(() => undefined);
+    }
   }
 }

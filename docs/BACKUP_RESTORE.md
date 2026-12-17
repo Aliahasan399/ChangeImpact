@@ -38,12 +38,53 @@ and their major version must be equal to or newer than the PostgreSQL server
 (e.g. PostgreSQL 17 client tools for PostgreSQL 17). They can be overridden
 with `CHANGEIMPACT_PG_DUMP` / `CHANGEIMPACT_PG_RESTORE` (for example a wrapper
 around containerized client tools). Under Compose, the API image does not ship
-`pg_dump`; run the CLI from a host with PostgreSQL 17 client tools and
-reachable PostgreSQL/artifact storage, or use the manual `pg_dump` container
-commands in [SELF_HOSTING.md](SELF_HOSTING.md) and preserve the same contents
-(those manual commands do not produce a manifest or perform hash verification).
+`pg_dump`; use the Compose recipe below from a host with PostgreSQL 17 client
+tools, or use the manual `pg_dump` container commands in
+[SELF_HOSTING.md](SELF_HOSTING.md) and preserve the same contents (those
+manual commands do not produce a manifest or perform hash verification).
 
-## Create a backup
+## Create a backup (host CLI against Compose)
+
+The default Compose stack keeps PostgreSQL internal and artifacts in the
+named volume `changeimpact_artifacts`. To use the verified CLI with Compose:
+
+```sh
+docker compose stop api worker            # add "worker-github" with --profile github if active
+
+# 1. Copy the artifact volume to a host directory (read-only mount of the volume).
+mkdir -p ./artifacts-live
+docker run --rm -v changeimpact_artifacts:/from:ro \
+  -v "$PWD/artifacts-live":/to alpine:3.22 sh -c 'cp -a /from/. /to/'
+
+# 2. Temporarily expose PostgreSQL on loopback only via an override file.
+cat > compose.backup.yml <<'YAML'
+services:
+  postgres:
+    ports:
+      - "127.0.0.1:55432:5432"
+YAML
+docker compose -f docker-compose.yml -f compose.backup.yml up -d postgres
+
+# Load POSTGRES_USER / POSTGRES_PASSWORD / POSTGRES_DB from .env (password must
+# be URL-safe, as required by .env.example) and run the verified backup:
+set -a; . ./.env; set +a
+changeimpact server backup \
+  --database-url "postgresql://${POSTGRES_USER:-changeimpact}:${POSTGRES_PASSWORD}@127.0.0.1:55432/${POSTGRES_DB:-changeimpact}" \
+  --artifacts-dir "$PWD/artifacts-live" \
+  --out "$PWD/backups/changeimpact-$(date +%Y%m%dT%H%M%SZ)"
+
+# 3. Remove the temporary port exposure and restart the writers only after the
+# backup command succeeded.
+docker compose -f docker-compose.yml -f compose.backup.yml stop postgres
+docker compose up -d postgres
+docker compose start api worker
+```
+
+If you prefer not to expose PostgreSQL at all, run the CLI from a host that can
+reach the database network/VPN instead, or use the unverified container
+commands in SELF_HOSTING.md. Keep `compose.backup.yml` out of version control.
+
+## Create a backup (host CLI with local PostgreSQL + artifacts directory)
 
 ```sh
 docker compose stop api worker            # add "worker-github" with --profile github if active
@@ -120,6 +161,56 @@ failure it throws a typed store error (`STORE_CONFLICT` for non-empty targets,
 `STORE_CORRUPT` for hash/manifest mismatch, `STORE_IO` for tool/connection
 failure); a failed restore leaves the old database untouched because the
 target is a new database.
+
+### Restore with the default Compose stack (new DB + new volume, then switch)
+
+```sh
+# 0. Writers stopped; backup unpacked at ./restore/unpacked (encrypted backup
+#    decrypted first). compose.backup.yml exposes PostgreSQL on loopback only.
+docker compose stop api worker            # + worker-github with --profile github
+
+# 1. Expose PostgreSQL temporarily and create an empty target database.
+docker compose -f docker-compose.yml -f compose.backup.yml up -d postgres
+docker compose exec -T postgres sh -c 'createdb -U "$POSTGRES_USER" changeimpact_restore'
+
+# 2. Verified restore to the NEW database and a host artifact directory.
+set -a; . ./.env; set +a
+changeimpact server restore \
+  --backup "$PWD/restore/unpacked" \
+  --target-database-url "postgresql://${POSTGRES_USER:-changeimpact}:${POSTGRES_PASSWORD}@127.0.0.1:55432/changeimpact_restore" \
+  --artifacts-dir "$PWD/artifacts-restored"
+
+# 3. Copy verified artifacts into a NEW named volume (never overwrite the live one).
+docker volume create changeimpact_artifacts_restored
+docker run --rm -v changeimpact_artifacts_restored:/to \
+  -v "$PWD/artifacts-restored":/from:ro alpine:3.22 sh -c 'cp -a /from/. /to/'
+
+# 4. Close the temporary port exposure and wait for the postgres container.
+docker compose -f docker-compose.yml -f compose.backup.yml stop postgres
+docker compose up -d postgres
+
+# 5. Switch Compose to the restored DB/volume via an override file.
+cat > compose.switch.yml <<'YAML'
+volumes:
+  artifacts:
+    external: true
+    name: changeimpact_artifacts_restored
+YAML
+
+# Apply pending forward migrations to the restored DB (no-op if current) and
+# start services against the restored database and volume.
+POSTGRES_DB=changeimpact_restore docker compose -f docker-compose.yml -f compose.switch.yml run --rm migrate
+POSTGRES_DB=changeimpact_restore docker compose -f docker-compose.yml -f compose.switch.yml up -d api worker web
+# GitHub profile: add --profile github and include worker-github.
+```
+
+On Windows PowerShell, set `$env:POSTGRES_DB = "changeimpact_restore"` for the
+last two commands and use `${PWD}` for the host path. The restored stack uses
+the same `POSTGRES_PASSWORD`; keep the old database and `changeimpact_artifacts`
+volume untouched until `/ready` and a report read succeed. To roll back before
+dropping the old data, stop the restored services and start the original stack
+without `compose.switch.yml`. `compose.backup.yml` and `compose.switch.yml`
+are operator-local files and should not be committed.
 
 ### Restore-to-previous-version drill (migration rollback)
 

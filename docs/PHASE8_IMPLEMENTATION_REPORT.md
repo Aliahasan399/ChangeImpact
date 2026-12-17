@@ -255,24 +255,34 @@ method and caveats: [`docs/PACKAGING.md`](PACKAGING.md).
 
 ### Verification evidence (local, Windows + Docker PostgreSQL 17)
 
-- `packages/postgres-store/test/backup-restore.test.ts`: **7 passed**
+- `packages/postgres-store/test/backup-restore.test.ts`: **8 passed**
   (`--no-file-parallelism`) against disposable databases in local
   `ci-pg17` using temporary pg_dump/pg_restore wrappers that exec into the
-  container (the same test runs in CI with native PostgreSQL 17 client tools):
-  manifest/no-secrets/no-host-paths, existing-output refusal, corrupted dump
-  rejected before target changes, full restore + `validateReady` + restored
-  report text, previous-version drill (backup at 3 migrations lacking
-  `audit_events` → restore → `prisma migrate deploy` applies migration 4 →
-  `validateReady` passes → report readable), non-empty target refusal,
-  copied-backup integrity.
+  container (the same test runs in CI with native PostgreSQL 17 client tools),
+  with the wrapper and temp directories deliberately placed under paths
+  containing spaces to verify Windows `.cmd` quoting: manifest/no-secrets/
+  no-host-paths, existing-output refusal, corrupted dump rejected before
+  target changes, tampered-artifact/unsafe-manifest-path/non-empty-target-
+  artifact-dir refusals, full restore + `validateReady` + restored report
+  text (pre-existing empty target artifact dir published via staging),
+  previous-version drill (backup at 3 migrations lacking `audit_events` →
+  restore → `prisma migrate deploy` applies migration 4 → `validateReady`
+  passes → report readable), non-empty target database refusal, and a real
+  restore from an offsite-copied backup.
 - `apps/cli/test/server-backup.test.ts`: 2 passed.
 - Closure build (`turbo run build --filter=@changeimpact/cli...`): 10/10.
 - `pnpm typecheck`: 30/30; CLI + migrate-storage + release packaging suites:
   85 passed + 10 skipped (includes CLI args 2/2); lint clean after removing
   an unused type alias.
-- **CI fix:** the backup/restore suite originally evaluated `new URL(...)` at
-  describe registration even when `CHANGEIMPACT_TEST_DATABASE_URL` was unset,
-  breaking non-PostgreSQL test legs (`TypeError: Invalid URL`). URLs are now
-  guarded by `ADMIN_URL` so the suite skips cleanly without env (re-verified:
-  7 skipped without env, 7 passed with local PG wrappers).
+- **Review-fix pass:** SELF_HOSTING manual restore no longer extracts over the
+  live volume (new DB + new artifact volume then switch); Windows `.cmd`
+  quoted arguments use raw `windowsVerbatimArguments` with spaced-path
+  verification; backup output containment resolves real paths/symlinks;
+  dump/artifact hashing and copying stream instead of buffering (restore maps
+  paths O(1)); restore stages artifacts in a sibling temp directory and
+  publishes only after DB verification (pre-existing empty target dir stays
+  empty on failure; throwaway target DB must be discarded per runbook);
+  actual offsite-copy restore plus tampered/unsafe/non-empty tests added;
+  Compose CLI backup/restore recipes made executable with temporary port
+  override, new DB, and new artifact volume/switch override.
 - Full CI gates recorded in the execution ledger after commit.

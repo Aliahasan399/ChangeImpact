@@ -272,8 +272,57 @@ describePg("PostgreSQL backup/restore (disposable PostgreSQL + pg_dump/pg_restor
     }
   });
 
+  it("rejects a tampered artifact, unsafe manifest path, and non-empty target artifacts directory", async () => {
+    const tampered = path.join(tempRoot, "tampered-backup");
+    await fs.cp(backupDir, tampered, { recursive: true });
+    await fs.appendFile(
+      path.join(tampered, "artifacts", "reports", runId, "impact.json"),
+      "tampered",
+      "utf8",
+    );
+    await expect(
+      restoreServerBackup({
+        backupDir: tampered,
+        targetDatabaseUrl: targetUrl,
+        targetArtifactsDir: path.join(tempRoot, "tampered-target-artifacts"),
+      }),
+    ).rejects.toMatchObject({ code: "STORE_CORRUPT" });
+
+    const unsafe = path.join(tempRoot, "unsafe-backup");
+    await fs.cp(backupDir, unsafe, { recursive: true });
+    const unsafeManifest = JSON.parse(
+      await fs.readFile(path.join(unsafe, "manifest.json"), "utf8"),
+    ) as { artifacts: Array<{ path: string }> };
+    unsafeManifest.artifacts[0] = { ...unsafeManifest.artifacts[0], path: "../escape.json" };
+    await fs.writeFile(
+      path.join(unsafe, "manifest.json"),
+      `${JSON.stringify(unsafeManifest, null, 2)}\n`,
+      "utf8",
+    );
+    await expect(
+      restoreServerBackup({
+        backupDir: unsafe,
+        targetDatabaseUrl: targetUrl,
+        targetArtifactsDir: path.join(tempRoot, "unsafe-target-artifacts"),
+      }),
+    ).rejects.toMatchObject({ code: "STORE_CORRUPT" });
+
+    const nonEmptyTargetArtifacts = path.join(tempRoot, "non-empty-target-artifacts");
+    await fs.mkdir(nonEmptyTargetArtifacts, { recursive: true });
+    await fs.writeFile(path.join(nonEmptyTargetArtifacts, "keep.txt"), "keep", "utf8");
+    await expect(
+      restoreServerBackup({
+        backupDir,
+        targetDatabaseUrl: targetUrl,
+        targetArtifactsDir: nonEmptyTargetArtifacts,
+      }),
+    ).rejects.toMatchObject({ code: "STORE_CONFLICT" });
+    expect(await fs.readFile(path.join(nonEmptyTargetArtifacts, "keep.txt"), "utf8")).toBe("keep");
+  });
+
   it("restores into a new database and verifies migrations, counts, artifacts, and a readable report", async () => {
     const targetArtifacts = path.join(tempRoot, "target-artifacts");
+    await fs.mkdir(targetArtifacts, { recursive: true });
     const result = await restoreServerBackup({
       backupDir,
       targetDatabaseUrl: targetUrl,
@@ -418,12 +467,30 @@ describePg("PostgreSQL backup/restore (disposable PostgreSQL + pg_dump/pg_restor
     ).rejects.toMatchObject({ code: "STORE_CONFLICT" });
   });
 
-  it("accepts a verified backup copy after a simulated offsite copy", async () => {
+  it("accepts and restores a verified backup copy after a simulated offsite copy", async () => {
     const copiedBackup = path.join(tempRoot, "copied-backup");
     await fs.cp(backupDir, copiedBackup, { recursive: true });
     const files = await fs.readdir(copiedBackup);
     expect(files.sort()).toEqual(["artifacts", "database.dump", "manifest.json"]);
     const raw = await fs.readFile(path.join(copiedBackup, "manifest.json"), "utf8");
     expect(JSON.parse(raw)).toEqual(manifest);
+
+    const copiedTargetName = `ci_backup_copied_${suffix}`;
+    const copiedTargetUrl = withDatabase(ADMIN_URL as string, copiedTargetName);
+    await createDatabase(admin, copiedTargetName);
+    try {
+      const copiedTargetArtifacts = path.join(tempRoot, "copied-target-artifacts");
+      const restored = await restoreServerBackup({
+        backupDir: copiedBackup,
+        targetDatabaseUrl: copiedTargetUrl,
+        targetArtifactsDir: copiedTargetArtifacts,
+      });
+      expect(restored).toMatchObject({ ok: true, migrations: 4, artifacts: 2, artifactRecords: 2 });
+      expect(
+        await fs.readFile(path.join(copiedTargetArtifacts, "reports", runId, "impact.json"), "utf8"),
+      ).toBe(impactText);
+    } finally {
+      await dropDatabase(admin, copiedTargetName).catch(() => undefined);
+    }
   });
 });

@@ -12,14 +12,14 @@ never assume a command succeeded or failed.
 | Current milestone | P8-9 Backup, restore, and rollback |
 | Current branch | `feat/phase8-p8-9-backup-restore` |
 | Base commit | `00b658e` (P8-8 merge; post-merge CI 10/10; release dry-run build-release success, publish/github-release skipped as designed) |
-| Last verified task | P8-9 implementation: postgres-store `createServerBackup`/`restoreServerBackup` (manifest changeimpact-backup@1, pg_dump/pg_restore password split, hash preflight, non-empty target/DB refusal, artifact verification, migration/table/artifact-reference re-query, previous-version schema tolerance); CLI `server backup|restore` with absolute-path checks; docs/BACKUP_RESTORE.md + SELF_HOSTING link; CI postgres job installs PG17 client tools and runs new suite; ADR A22. Local: PG backup/restore suite 7/7 against ci-pg17 via docker wrappers incl. previous-version 3→4 migration drill; CLI args 2/2; closure build 10/10 |
-| Uncommitted changes | P8-9 files (this commit) |
-| Tests last run | P8-7 closed: `f7d3f58` CI 18/18, PR #58 merged `c7dac9d`, post-merge 9/9. P8-8 closed: `d1931f5` CI 20/20, confirmation APPROVE, PR #59 merged `00b658e`, post-merge CI 10/10, release workflow_dispatch dry-run 49956863205 success (build-release success; publish/github-release skipped). P8-9 local: backup-restore 7/7, CLI args 2/2, closure build 10/10; full lint/typecheck/tests + CI pending |
+| Last verified task | P8-9 implementation + review fixes: postgres-store backup/restore streaming hashing/copy, realpath containment, Windows cmd verbatim quoting (spaced paths verified), staged artifact publish with existing-empty-dir safety, tolerant previous-version tables; CLI backup|restore; 8 PG tests incl. tampered artifact/unsafe manifest/non-empty target/offsite restore; safe SELF_HOSTING restore; executable Compose backup/restore recipe; docs/ADR updated |
+| Uncommitted changes | P8-9 review-fix files (this commit) |
+| Tests last run | P8-9 `a165a9f`: CI 20/20 green (before review fixes). Fix pass local: PG backup/restore 8/8 with spaced wrapper/temp dirs; without env suite skips cleanly, CLI args 2/2; closure build 10/10; lint clean; typecheck 30/30; tests updated 8 PG cases; YAML/docs updated |
 | Last passing commit | `00b658e` (P8-8 merge; CI 10/10 + release dry-run success) |
-| Reviewer status | P8-9 review pending |
-| PR status | Not yet opened |
-| CI status | `c290102` test legs failed on unguarded top-level URL parsing in skipped backup-restore suite → guard fixed in follow-up commit; new CI run pending |
-| Next exact action | Push P8-9 fix → confirmation on final SHA + 20-check CI → merge → P8-10 |
+| Reviewer status | P8-9 review CHANGES REQUESTED (High destructive Compose restore docs, Medium cmd quoting/symlink containment/memory/staging cleanup, Low test coverage/Compose recipe) → fixes applied → confirmation pending |
+| PR status | #60 open |
+| CI status | `a165a9f` 20/20 green; review-fix commit CI pending |
+| Next exact action | Push P8-9 fix commit → confirmation + exact-head 20-check CI → merge → P8-10 |
 | Known blockers | npm `@changeimpact` scope ownership/trusted-publisher config unavailable (no publication attempted); local Node 26 vs CI Node 24 (CI authoritative) |
 
 ## Milestone log
