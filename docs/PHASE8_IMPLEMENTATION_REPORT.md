@@ -270,4 +270,9 @@ method and caveats: [`docs/PACKAGING.md`](PACKAGING.md).
 - `pnpm typecheck`: 30/30; CLI + migrate-storage + release packaging suites:
   85 passed + 10 skipped (includes CLI args 2/2); lint clean after removing
   an unused type alias.
+- **CI fix:** the backup/restore suite originally evaluated `new URL(...)` at
+  describe registration even when `CHANGEIMPACT_TEST_DATABASE_URL` was unset,
+  breaking non-PostgreSQL test legs (`TypeError: Invalid URL`). URLs are now
+  guarded by `ADMIN_URL` so the suite skips cleanly without env (re-verified:
+  7 skipped without env, 7 passed with local PG wrappers).
 - Full CI gates recorded in the execution ledger after commit.

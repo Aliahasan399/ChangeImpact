@@ -121,8 +121,8 @@ describePg("PostgreSQL backup/restore (disposable PostgreSQL + pg_dump/pg_restor
   const suffix = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`.toLowerCase();
   const sourceName = `ci_backup_src_${suffix}`;
   const targetName = `ci_backup_dst_${suffix}`;
-  const sourceUrl = withDatabase(ADMIN_URL as string, sourceName);
-  const targetUrl = withDatabase(ADMIN_URL as string, targetName);
+  const sourceUrl = ADMIN_URL ? withDatabase(ADMIN_URL, sourceName) : "";
+  const targetUrl = ADMIN_URL ? withDatabase(ADMIN_URL, targetName) : "";
   let admin: pg.Client;
   let tempRoot: string;
   let sourceArtifacts: string;

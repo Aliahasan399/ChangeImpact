@@ -18,8 +18,8 @@ never assume a command succeeded or failed.
 | Last passing commit | `00b658e` (P8-8 merge; CI 10/10 + release dry-run success) |
 | Reviewer status | P8-9 review pending |
 | PR status | Not yet opened |
-| CI status | P8-9 pending; postgres job adds PG17 client apt install + backup-restore test (expect 20 checks) |
-| Next exact action | Run P8-9 gates (lint/typecheck/unit + PG suite) → commit/push → PR + review + CI → merge → P8-10 |
+| CI status | `c290102` test legs failed on unguarded top-level URL parsing in skipped backup-restore suite → guard fixed in follow-up commit; new CI run pending |
+| Next exact action | Push P8-9 fix → confirmation on final SHA + 20-check CI → merge → P8-10 |
 | Known blockers | npm `@changeimpact` scope ownership/trusted-publisher config unavailable (no publication attempted); local Node 26 vs CI Node 24 (CI authoritative) |
 
 ## Milestone log
