@@ -9,17 +9,17 @@ never assume a command succeeded or failed.
 | --- | --- |
 | Phase | 8 — Production hardening, PostgreSQL, workers, supply chain, v1 |
 | Starting commit | `e43793e` (verified = origin/main at P8-0 start) |
-| Current milestone | P8-10 Load gate + clean-install verification |
-| Current branch | `feat/phase8-p8-10-load-clean-install` |
-| Base commit | `a883db8` (P8-9 merge; exact-head CI 20/20; post-merge CI 10/10) |
-| Last verified task | P8-10 implementation + review fixes: committed read benchmark (token count derived from RPS/duration so rate limit is never exceeded; default 16 tokens), CI load job, PERFORMANCE CI+local results, CLEAN_INSTALL docs corrected (`impact-report@1.1`, dependency list, CI counts), report/ADR/ledger aligned, dead endpointCounts removed. CI load job on `7fa0ac4`: seed 4,744.3 ms; p50 3.68 ms, p95 5.02 ms, p99 7.94 ms, mean 3.68, max 14.63, 50.04 RPS, 0 errors, 1000×200, acceptance passed |
-| Uncommitted changes | P8-10 review-fix files (this commit) |
-| Tests last run | P8-9 closed: PR #60 merged `a883db8`, exact-head CI 20/20 on `7e6f4a7`, confirmation APPROVE, post-merge CI 10/10. P8-10 `7fa0ac4`: CI 21/22 green (known-flaky Windows process-tree/worktree job rerunning); load job passed both events; review 5 Low findings fixed in this commit; local full benchmark p50 22.02/p95 39.12/p99 51.76/49.96 RPS/0 errors; lint clean |
-| Last passing commit | `a883db8` (P8-9 merge; CI 20/20 + post-merge 10/10) |
-| Reviewer status | P8-10 review 5 Low findings → fixed in this commit → confirmation pending |
-| PR status | #61 open |
-| CI status | `7fa0ac4` 21/22 (Windows flake rerun pending); review-fix commit CI pending (expect 22 checks) |
-| Next exact action | Push P8-10 fix → confirmation + exact-head 22-check CI → merge → P8-11 release/tag |
+| Current milestone | P8-11 v1.0.0 release, final verification, and assessment |
+| Current branch | `release/v1.0.0` |
+| Base commit | `99eb4ba` (P8-10 merge; exact-head CI 22/22 on `bcfadaf`; post-merge CI 11/11) |
+| Last verified task | P8-10 closed: PR #61 merged `99eb4ba`; exact-head CI 22/22 on `bcfadaf`; confirmation APPROVE; post-merge CI 11/11 green. P8-11 docs: README Phase 8 implementation status/install/index, roadmap updated (implementation complete; release/tag pending), report P8-11 release/assessment section, ledger. Tag/release execution next |
+| Uncommitted changes | None (P8-11 wording fixes committed at this commit) |
+| Tests last run | P8-10: `bcfadaf` CI 22/22 (incl. load job both events); post-merge `99eb4ba` CI 11/11; full local gates recorded. P8-11 docs: `3fb8712` CI 22/22; `bc115da` review-fix CI 22/22; final wording-fix commit CI pending (docs-only) |
+| Last passing commit | `99eb4ba` (P8-10 merge; CI 22/22 + post-merge 11/11) |
+| Reviewer status | P8-11 docs review CHANGES REQUIRED (overstated pre-tag state, README prereqs, wording, ledger) → fixed `bc115da`; confirmation wording nits → fixed in this commit → final confirmation pending |
+| PR status | #62 open |
+| CI status | `bc115da` 22/22 green; final wording-fix commit CI pending (22 checks expected) |
+| Next exact action | Await 22-check CI + final confirmation on this docs commit → merge → tag v1.0.0 → verify release workflow/attestations/GitHub Release → final evidence update → close Phase 8 |
 | Known blockers | npm `@changeimpact` scope ownership/trusted-publisher config unavailable (no publication attempted); local Node 26 vs CI Node 24 (CI authoritative) |
 
 ## Milestone log
@@ -160,4 +160,14 @@ never assume a command succeeded or failed.
   rotation, p95<300ms/zero-error exit gate), docs/PERFORMANCE read-gate
   section, docs/CLEAN_INSTALL.md, ADR A23. Local Windows/Docker full run:
   p50 22.02 ms, p95 39.12 ms, p99 51.76 ms, 49.96 RPS, 0 errors.
+- P8-10 closed: PR #61 merged `99eb4ba`; exact-head CI 22/22 on `bcfadaf`;
+  confirmation APPROVE; post-merge CI 11/11. CI load job: seed 4,744.3 ms,
+  p50 3.68 ms, p95 5.02 ms, p99 7.94 ms, mean 3.68, max 14.63, 50.04 RPS,
+  0 errors (1000×200), acceptance passed. Review fixed token-count derivation,
+  docs counts/schema/deps, dead code.
+- P8-11 release (branch `release/v1.0.0`, base `99eb4ba`): README Phase 8
+  implementation status/install/index, roadmap updated (implementation
+  complete; release/tag pending), final report/assessment, ledger; tag
+  v1.0.0 and GitHub Release verification are pending and will be appended
+  after merge/tag execution.
 - (entries appended per milestone with PR/merge/CI evidence)

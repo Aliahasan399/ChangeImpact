@@ -350,5 +350,92 @@ method and caveats: [`docs/PACKAGING.md`](PACKAGING.md).
   corrected CLEAN_INSTALL schema version (`impact-report@1.1`) and
   dependency list; corrected CI check-count evidence to separate exact-head
   vs post-merge totals; recorded CI load numbers and refreshed ledger state.
-- Full gates/closure are recorded in the execution ledger after the fix
-  commit.
+- **Closure:** P8-10 fixes `bcfadaf` exact-head CI 22/22; confirmation APPROVE;
+  PR #61 merged at `99eb4ba`; post-merge CI 11/11 green. CI load job on the
+  fix commit also passed (same default workload: seed 4,744.3 ms; p50 3.68 ms,
+  p95 5.02 ms, p99 7.94 ms, 50.04 RPS, 0 errors).
+
+## P8-11 v1.0.0 release, final verification, and assessment
+
+**Branch:** `release/v1.0.0` (base `99eb4ba`, P8-10 merge).
+
+### Delivered
+
+- README Phase 8 implementation status/install/quickstart and documentation
+  index; DEVELOPMENT_ROADMAP Phase 8 updated with implementation-complete
+  status, explicit pending release/tag note, and milestone/PR list.
+- Final release evidence and operator-prerequisite instructions (tag `v1.0.0`
+  triggers the release workflow: build/lint/typecheck/pack/verify/license/SBOM/
+  smoke/checksums → artifact provenance attestations → npm publish step gated
+  by `NPM_TRUSTED_PUBLISHING_ENABLED` → GitHub Release assets).
+- No code changes after P8-10: version remains `1.0.0` across all manifests,
+  CLI/report tool constants, and release scripts (contract-tested).
+
+### Release execution (follows merge and tag; not yet done at PR time)
+
+After this PR merges, the annotated tag `v1.0.0` is pushed on the final `main`
+merge commit. The tag-triggered release workflow builds/verifies/attests the
+artifacts and creates the GitHub Release; its run ID, job results, Release
+URL/assets, checksums, and attestation evidence are appended to
+`docs/PHASE8_EXECUTION_LEDGER.md` and this section in a follow-up evidence
+update once executed. **npm publication is not performed** because the
+`@changeimpact` scope ownership and trusted-publisher configuration are
+external operator prerequisites. The publish job still runs artifact
+provenance attestations; the npm publish step is skipped with a job-summary
+note until the repository variable `NPM_TRUSTED_PUBLISHING_ENABLED=true` is
+set by an operator.
+
+### Phase 8 acceptance summary
+
+- Server mode processes runs end-to-end through PostgreSQL + outbox + BullMQ
+  workers with persistence, progress events, reports, lease/fence safety,
+  cancellation, retry for dead-lettered runs, and idempotent GitHub delivery
+  (P8-3/P8-4 tests and CI postgres job).
+- API read performance: documented 50 RPS mixed-read gate at 50 RPS × 20 s
+  (1000 requests), seeded 20 repos / 300 runs / 17 findings + 21 evidence per
+  run; CI p50 3.68 ms / p95 5.02 ms / p99 7.94 ms / 0 errors (target p95 <
+  300 ms); local Windows/Docker secondary p95 39.12 ms.
+- Security checklist (ADR-033/035): loopback bind default, hashed bearer
+  tokens shown once, scopes, single-workspace 404 isolation, report gap-detail
+  absolute-path sanitization + 500-char truncation plus AI payload gap-detail
+  secret redaction, CORS allowlist, rate/body limits, AI off by default with
+  server-side consent, webhook HMAC before parsing, no repo code/config
+  execution, Git only via `git-intel`, recursive Pino redaction, low-cardinality
+  metrics, health vs readiness, telemetry off (no external sink).
+- Clean installs verified clean-room on Ubuntu, Windows, and Intel macOS in CI
+  (`clean-install` job); npm install-from-registry awaits only publication.
+- Supply chain: SHA-pinned workflows, license audit (139 prod deps, 0 failures,
+  1 documented optional sharp/libvips exception), deterministic offline
+  CycloneDX 1.6 SBOM (58 components locally, exact installed closure), checksums,
+  OIDC provenance/trusted-publishing workflow, `pnpm audit --prod` clean via
+  `effect@3.22.1` override.
+- Backup/restore: verified manifest+hash backup, new-DB restore, artifact
+  staging, previous-version 3→4 migration drill, 8 PG tests, executable
+  Compose switch recipe and encryption/rollback runbook.
+- Phases 0–7 regression: full CI matrix (unit/integration, coverage, e2e
+  Playwright/axe/Lighthouse, postgres integration with PG17 clients,
+  clean-install matrix, supply-chain, load) green on the final P8-10 commits;
+  Windows test-suite flakiness in the process-tree termination and worktree
+  AD tests was handled by rerunning failed legs, never by weakening tests.
+
+### Final assessment
+
+**IMPLEMENTED — AWAITING EXTERNAL RELEASE PREREQUISITES** (ADR-035 R-K wording).
+
+At this PR's head the Phase 8 implementation, verification, and release
+automation are complete; internal next steps are merging this docs PR, pushing
+tag `v1.0.0`, verifying the tag-triggered release workflow/GitHub Release and
+attestations, and appending that evidence to the ledger/report. The outstanding
+**external** prerequisite is npm publication of `@changeimpact/cli` and its
+nine workspace dependencies:
+an operator must control the `@changeimpact` npm scope, configure trusted
+publishers for all ten package names pointing at
+`Aliahasan399/ChangeImpact` / `release.yml` (completing each new trusted
+publisher's first publish within 2 days and enabling "Allow npm publish" for
+post-2026-09-03 configurations), then set the repository variable
+`NPM_TRUSTED_PUBLISHING_ENABLED=true` and re-run the tag workflow. No npm
+publication is claimed. Known non-blocking follow-ups documented in
+ADR-035: runtime images include devDependencies (slimming follow-up),
+Compose secrets-file/`*_FILE` support, macOS Git-backed analysis unsupported
+by the ADR-030 ABI gate, single-binary packaging deferred, hosted arm64
+macOS runner capacity (matrix uses Intel macOS). No Phase 9 work was started.
