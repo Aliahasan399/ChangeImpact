@@ -12,7 +12,7 @@ never assume a command succeeded or failed.
 | Current milestone | P8-11 v1.0.0 release, final verification, and assessment |
 | Current branch | `release/v1.0.0` |
 | Base commit | `99eb4ba` (P8-10 merge; exact-head CI 22/22 on `bcfadaf`; post-merge CI 11/11) |
-| Last verified task | P8-10 closed: PR #61 merged `99eb4ba`; exact-head CI 22/22 on `bcfadaf`; confirmation APPROVE; post-merge CI 11/11 green. P8-11 docs: README Phase 8 status/install/index, roadmap complete, report P8-11 release/assessment section, ledger. Tag/release execution next |
+| Last verified task | P8-10 closed: PR #61 merged `99eb4ba`; exact-head CI 22/22 on `bcfadaf`; confirmation APPROVE; post-merge CI 11/11 green. P8-11 docs: README Phase 8 implementation status/install/index, roadmap updated (implementation complete; release/tag pending), report P8-11 release/assessment section, ledger. Tag/release execution next |
 | Uncommitted changes | None (P8-11 wording fixes committed at this commit) |
 | Tests last run | P8-10: `bcfadaf` CI 22/22 (incl. load job both events); post-merge `99eb4ba` CI 11/11; full local gates recorded. P8-11 docs: `3fb8712` CI 22/22; `bc115da` review-fix CI 22/22; final wording-fix commit CI pending (docs-only) |
 | Last passing commit | `99eb4ba` (P8-10 merge; CI 22/22 + post-merge 11/11) |
