@@ -4,6 +4,9 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   test:
     name: ${{ matrix.label }}
@@ -47,7 +50,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Provision pinned Git 2.50.0 (Linux)
         if: matrix.git-mode == 'pinned-linux'
@@ -82,12 +85,12 @@ jobs:
           "PATH=$(Join-Path $dest 'cmd');$env:PATH" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding ascii
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           version: 11.9.0
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
           cache: pnpm
@@ -156,15 +159,15 @@ jobs:
       TURBO_TELEMETRY_DISABLED: "1"
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           version: 11.9.0
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
           cache: pnpm
@@ -214,15 +217,15 @@ jobs:
       CHANGEIMPACT_TEST_REDIS_URL: redis://localhost:6379
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           version: 11.9.0
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
           cache: pnpm
@@ -259,15 +262,15 @@ jobs:
           - macos-15-intel
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           version: 11.9.0
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
           cache: pnpm
@@ -286,3 +289,53 @@ jobs:
 
       - name: Clean-room npm install and packaged CLI smoke
         run: node scripts/release/smoke-install-cli.mjs release-artifacts/cli
+
+  supply-chain:
+    name: supply-chain / licenses + CycloneDX SBOM + checksums
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      TURBO_TELEMETRY_DISABLED: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 11.9.0
+
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: Advisory audit (production)
+        run: pnpm audit --prod --audit-level high
+
+      - name: Build
+        run: pnpm build
+
+      - name: Verify release tag validation
+        run: node scripts/release/check-release-tag.mjs --expect-release-tag
+
+      - name: Pack publishable CLI closure
+        run: node scripts/release/pack-cli.mjs release-artifacts/release
+
+      - name: Verify packed packages
+        run: node scripts/release/verify-cli-packages.mjs release-artifacts/release
+
+      - name: Audit production dependency licenses
+        run: node scripts/release/audit-licenses.mjs --out release-artifacts/release/license-report.json
+
+      - name: Generate CycloneDX 1.6 SBOM
+        run: node scripts/release/generate-sbom.mjs release-artifacts/release
+
+      - name: Generate and verify SHA256SUMS
+        run: |
+          node scripts/release/generate-checksums.mjs release-artifacts/release
+          node scripts/release/generate-checksums.mjs release-artifacts/release --verify

@@ -14,3 +14,8 @@ minimumReleaseAgeExclude:
 
 onlyBuiltDependencies:
   - esbuild
+
+# GHSA-7589-6fvf-x4pw: @prisma/config@7.10.1 pins effect@3.20.0 exactly;
+# override to the patched 3.x patch so `pnpm audit --prod` is clean.
+overrides:
+  effect: 3.22.1
