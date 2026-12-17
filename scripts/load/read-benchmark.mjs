@@ -57,7 +57,13 @@ const durationSeconds = intEnv("CHANGEIMPACT_BENCH_DURATION_SECONDS", 20, 5, 120
 const targetRps = intEnv("CHANGEIMPACT_BENCH_RPS", 50, 10, 200);
 const runCount = intEnv("CHANGEIMPACT_BENCH_RUNS", 300, 20, 2000);
 const repositoryCount = intEnv("CHANGEIMPACT_BENCH_REPOSITORIES", 20, 1, 100);
-const tokenCount = 16; // API limit is 300 req/min/token; 50 RPS × 60s / 16 < 300.
+// API limit is 300 req/min/token. Rotate enough tokens that the worst-case
+// 60-second window (including 30 warm-up requests) stays below ~250/token
+// even for overridden RPS/duration values; the default 50 RPS needs >= 16.
+const tokenCount = Math.max(
+  16,
+  Math.ceil((targetRps * Math.min(durationSeconds, 60) + 30) / 250),
+);
 
 function sha(text) {
   return createHash("sha256").update(text, "utf8").digest("hex");
@@ -293,12 +299,10 @@ try {
 
   const latencies = results.map((result) => result.latencyMs).sort((a, b) => a - b);
   const statusCounts = {};
-  const endpointCounts = {};
   const endpointLatencies = {};
   let errors = 0;
   for (const result of results) {
     statusCounts[String(result.status)] = (statusCounts[String(result.status)] ?? 0) + 1;
-    endpointCounts[result.endpoint] = (endpointCounts[result.endpoint] ?? 0) + 1;
     (endpointLatencies[result.endpoint] ??= []).push(result.latencyMs);
     if (result.status !== 200) errors += 1;
   }

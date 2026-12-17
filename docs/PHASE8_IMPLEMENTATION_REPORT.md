@@ -331,9 +331,24 @@ method and caveats: [`docs/PACKAGING.md`](PACKAGING.md).
 - Earlier quick local smoke (100 runs, 8 s) also passed; local seed time in
   the full run was slow due Docker Desktop fsync recovery (not latency
   measured after warm-up); CI is authoritative.
+- **CI load job on `7fa0ac4`** (run 154038187660; Ubuntu, Node v24.22.3,
+  Linux x64, postgres:17-alpine; seed 4,744.3 ms): p50 3.68 ms, p95 5.02 ms,
+  p99 7.94 ms, mean 3.68 ms, max 14.63 ms, achieved 50.04 RPS (1000 requests
+  in 19.98 s), error rate 0 (1000 × HTTP 200), acceptance passed. Both load
+  checks (push + PR events) passed in ~80 s; only a known-flaky Windows test
+  leg needed a rerun.
 - Clean-install matrix: Ubuntu, Windows, and Intel macOS (`macos-15-intel`)
-  legs pass in CI on P8-7/P8-8/P8-9 commits (20/20 checks each); local Windows
-  clean-room smoke previously passed (version 1.0.0, deterministic scan,
-  git analyze 1 finding, Prisma dynamic import, no private packages).
-- CI `load` job result and full gates are recorded in the execution ledger
-  after commit.
+  legs pass in CI — P8-7 exact-head `f7d3f58` CI 18/18; P8-8 merge `00b658e`
+  post-merge CI 10/10; P8-9 merge `a883db8` post-merge CI 10/10 (main
+  post-merge runs have 10 checks; PR/push pairs have duplicated checks).
+  Local Windows clean-room smoke previously passed (version 1.0.0,
+  deterministic scan, git analyze 1 finding, Prisma dynamic import, no
+  private packages).
+- **Review-fix pass (5 Low):** token count is now derived from overridden
+  RPS/duration so the 300 req/min/token limit is never exceeded (16 tokens
+  for defaults, unchanged dataset/CI numbers); removed unused endpointCounts;
+  corrected CLEAN_INSTALL schema version (`impact-report@1.1`) and
+  dependency list; corrected CI check-count evidence to separate exact-head
+  vs post-merge totals; recorded CI load numbers and refreshed ledger state.
+- Full gates/closure are recorded in the execution ledger after the fix
+  commit.

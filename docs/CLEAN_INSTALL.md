@@ -48,7 +48,7 @@ changeimpact scan . --format json --out scan.json --no-network
 Expected: exit 0 and a deterministic `graph-summary@1.0` JSON file. On
 Windows/Linux, create a git repository with one commit and a modified file to
 exercise `changeimpact analyze . --base HEAD --worktree --format json --out
-impact.json --no-network` (exit 0, `impact-report@1.0`). `changes` and
+impact.json --no-network` (exit 0, `impact-report@1.1`). `changes` and
 `analyze` require Git meeting the version floor above.
 
 Exit codes: `0` success, `1` risk policy gate failed (`--fail-on`), `2`
@@ -57,8 +57,9 @@ usage/repository error, `3` analysis/hard-limit failure.
 ## Clean-room verification from source (pre-publication / release check)
 
 Requires Node 24, pnpm 11.9, Git, and network access for npm's third-party
-dependencies (capability, certificate, and postgres packages). Run from the
-repository root on each OS:
+dependencies (commander, typescript, zod, Prisma packages, pg, BullMQ,
+ioredis and their transitive dependencies). Run from the repository root on
+each OS:
 
 ```sh
 pnpm install --frozen-lockfile
@@ -99,11 +100,12 @@ passed.
 ## Verification evidence
 
 - CI `clean-install` matrix: Ubuntu, Windows, and Intel macOS
-  (`macos-15-intel`) all pass on P8-7 (`f7d3f58`), the P8-8 merge
-  (`00b658e`), and P8-9 merge runs (GitHub Actions; 20/20 checks including
-  clean-install legs). Hosted arm64 `macos-latest` jobs were cancelled twice
-  on 2026-12-16 without acquiring a runner (GitHub capacity notice); the
-  matrix now uses `macos-15-intel` for the macOS leg.
+  (`macos-15-intel`) legs all pass — P8-7 exact-head `f7d3f58` CI 18/18;
+  P8-8 merge `00b658e` post-merge CI 10/10 (post-merge main runs have 10
+  checks, not duplicated PR/push runs); P8-9 merge `a883db8` post-merge CI
+  10/10. Hosted arm64 `macos-latest` jobs were cancelled twice on 2026-12-16
+  without acquiring a runner (GitHub capacity notice); the matrix now uses
+  `macos-15-intel` for the macOS leg.
 - Local Windows clean-room smoke (Node 26.5 local; CI Node 24 authoritative):
   install ok, `--version` 1.0.0, deterministic scan (2 files, 3,417 bytes),
   `analyze --worktree` 1 finding, dynamic PostgreSQL store import ok, no

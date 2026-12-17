@@ -11,15 +11,15 @@ never assume a command succeeded or failed.
 | Starting commit | `e43793e` (verified = origin/main at P8-0 start) |
 | Current milestone | P8-10 Load gate + clean-install verification |
 | Current branch | `feat/phase8-p8-10-load-clean-install` |
-| Base commit | `a883db8` (P8-9 merge; exact-head CI 20/20; post-merge CI poll running) |
-| Last verified task | P8-10 implementation: committed read benchmark script (fresh DB seeding 20 repos/300 runs/17 findings/21 evidence/52,562B impact/16,490B change; real Fastify loopback HTTP; 50 RPS × 20 s 1000 mixed reads; token rotation; p95<300ms/zero-error gate; JSON output), CI load job with postgres:17-alpine, docs/PERFORMANCE read-gate section, docs/CLEAN_INSTALL matrix/troubleshooting, bench:reads script, ADR A23. Local Windows/Docker full run: p50 22.02, p95 39.12, p99 51.76, 49.96 RPS, 0 errors |
-| Uncommitted changes | P8-10 files (this commit) |
-| Tests last run | P8-9 closed: `7e6f4a7` CI 20/20, confirmation APPROVE, PR #60 merged `a883db8`. P8-10 local: full benchmark on local Docker PG (stats above), quick smoke earlier, script lint/check pending; CI load job pending |
-| Last passing commit | `a883db8` (P8-9 merge) |
-| Reviewer status | P8-10 review pending |
-| PR status | Not yet opened |
-| CI status | P8-10 pending; CI gains load job (expect 22 checks on PR) |
-| Next exact action | Run lint/typecheck/script check → commit/push → PR + review + 22-check CI (record CI load numbers) → merge → P8-11 |
+| Base commit | `a883db8` (P8-9 merge; exact-head CI 20/20; post-merge CI 10/10) |
+| Last verified task | P8-10 implementation + review fixes: committed read benchmark (token count derived from RPS/duration so rate limit is never exceeded; default 16 tokens), CI load job, PERFORMANCE CI+local results, CLEAN_INSTALL docs corrected (`impact-report@1.1`, dependency list, CI counts), report/ADR/ledger aligned, dead endpointCounts removed. CI load job on `7fa0ac4`: seed 4,744.3 ms; p50 3.68 ms, p95 5.02 ms, p99 7.94 ms, mean 3.68, max 14.63, 50.04 RPS, 0 errors, 1000×200, acceptance passed |
+| Uncommitted changes | P8-10 review-fix files (this commit) |
+| Tests last run | P8-9 closed: PR #60 merged `a883db8`, exact-head CI 20/20 on `7e6f4a7`, confirmation APPROVE, post-merge CI 10/10. P8-10 `7fa0ac4`: CI 21/22 green (known-flaky Windows process-tree/worktree job rerunning); load job passed both events; review 5 Low findings fixed in this commit; local full benchmark p50 22.02/p95 39.12/p99 51.76/49.96 RPS/0 errors; lint clean |
+| Last passing commit | `a883db8` (P8-9 merge; CI 20/20 + post-merge 10/10) |
+| Reviewer status | P8-10 review 5 Low findings → fixed in this commit → confirmation pending |
+| PR status | #61 open |
+| CI status | `7fa0ac4` 21/22 (Windows flake rerun pending); review-fix commit CI pending (expect 22 checks) |
+| Next exact action | Push P8-10 fix → confirmation + exact-head 22-check CI → merge → P8-11 release/tag |
 | Known blockers | npm `@changeimpact` scope ownership/trusted-publisher config unavailable (no publication attempted); local Node 26 vs CI Node 24 (CI authoritative) |
 
 ## Milestone log
