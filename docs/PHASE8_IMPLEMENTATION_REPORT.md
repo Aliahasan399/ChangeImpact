@@ -285,4 +285,16 @@ method and caveats: [`docs/PACKAGING.md`](PACKAGING.md).
   actual offsite-copy restore plus tampered/unsafe/non-empty tests added;
   Compose CLI backup/restore recipes made executable with temporary port
   override, new DB, and new artifact volume/switch override.
+- **Confirmation follow-up:** BACKUP_RESTORE.md now explicitly documents that
+  a failure after `pg_restore` commits leaves the throwaway target DB
+  populated and it must be discarded/recreated (while staged artifacts/target
+  artifact dir stay clean); Compose recipes chown the exported host artifact
+  copy to the operator, chown the restored volume to 1000:1000 for the `node`
+  container user, and wait for PostgreSQL health via `up -d --wait postgres`;
+  `isInsideOrEqual` is root-path safe.
+- **CLI end-to-end check:** actual built CLI `server backup` → `server
+  restore` against disposable local DBs (`ci_cli_src` → `ci_cli_dst`) with
+  spaced output/artifact/wrapper paths succeeded: backup manifest 4
+  migrations/11 tables/dump 25,985 B; restore ok with 0 artifacts and empty
+  restored artifact directory. Disposable DBs were dropped afterwards.
 - Full CI gates recorded in the execution ledger after commit.

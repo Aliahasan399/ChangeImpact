@@ -16,10 +16,10 @@ never assume a command succeeded or failed.
 | Uncommitted changes | P8-9 review-fix files (this commit) |
 | Tests last run | P8-9 `a165a9f`: CI 20/20 green (before review fixes). Fix pass local: PG backup/restore 8/8 with spaced wrapper/temp dirs; without env suite skips cleanly, CLI args 2/2; closure build 10/10; lint clean; typecheck 30/30; tests updated 8 PG cases; YAML/docs updated |
 | Last passing commit | `00b658e` (P8-8 merge; CI 10/10 + release dry-run success) |
-| Reviewer status | P8-9 review CHANGES REQUESTED (High destructive Compose restore docs, Medium cmd quoting/symlink containment/memory/staging cleanup, Low test coverage/Compose recipe) → fixes applied → confirmation pending |
+| Reviewer status | P8-9 first review CHANGES REQUESTED → fixes `0ea173f`; confirmation raised runbook failed-restore DB discard, Compose ownership/wait, root-safe containment → fixed in follow-up commit; final confirmation pending |
 | PR status | #60 open |
-| CI status | `a165a9f` 20/20 green; review-fix commit CI pending |
-| Next exact action | Push P8-9 fix commit → confirmation + exact-head 20-check CI → merge → P8-10 |
+| CI status | `0ea173f` 20/20 green; final follow-up commit CI pending |
+| Next exact action | Push P8-9 final fix → confirmation + exact-head 20-check CI → merge → P8-10 |
 | Known blockers | npm `@changeimpact` scope ownership/trusted-publisher config unavailable (no publication attempted); local Node 26 vs CI Node 24 (CI authoritative) |
 
 ## Milestone log

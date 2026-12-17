@@ -51,10 +51,13 @@ named volume `changeimpact_artifacts`. To use the verified CLI with Compose:
 ```sh
 docker compose stop api worker            # add "worker-github" with --profile github if active
 
-# 1. Copy the artifact volume to a host directory (read-only mount of the volume).
+# 1. Copy the artifact volume to a host directory (read-only mount of the
+#    volume) and give the host operator ownership of the copied tree.
 mkdir -p ./artifacts-live
-docker run --rm -v changeimpact_artifacts:/from:ro \
-  -v "$PWD/artifacts-live":/to alpine:3.22 sh -c 'cp -a /from/. /to/'
+docker run --rm -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
+  -v changeimpact_artifacts:/from:ro \
+  -v "$PWD/artifacts-live":/to alpine:3.22 \
+  sh -c 'cp -a /from/. /to/ && chown -R "$HOST_UID:$HOST_GID" /to'
 
 # 2. Temporarily expose PostgreSQL on loopback only via an override file.
 cat > compose.backup.yml <<'YAML'
@@ -63,7 +66,7 @@ services:
     ports:
       - "127.0.0.1:55432:5432"
 YAML
-docker compose -f docker-compose.yml -f compose.backup.yml up -d postgres
+docker compose -f docker-compose.yml -f compose.backup.yml up -d --wait postgres
 
 # Load POSTGRES_USER / POSTGRES_PASSWORD / POSTGRES_DB from .env (password must
 # be URL-safe, as required by .env.example) and run the verified backup:
@@ -159,8 +162,18 @@ The command prints a JSON result with migration count, table count, total
 rows, artifact-record count, and restored artifact count. On any verification
 failure it throws a typed store error (`STORE_CONFLICT` for non-empty targets,
 `STORE_CORRUPT` for hash/manifest mismatch, `STORE_IO` for tool/connection
-failure); a failed restore leaves the old database untouched because the
-target is a new database.
+failure). Failures before `pg_restore` (manifest/dump/artifact verification or
+target precondition checks) leave the old database and target untouched.
+
+**Failed-restore cleanup:** `pg_restore` runs in a single transaction, so a
+dump-apply error rolls back. However, if a failure occurs **after** `pg_restore`
+commits (for example during post-restore database verification, artifact
+staging, or the final directory publish), the **target database already
+contains restored tables** and is no longer empty. It must be discarded and
+recreated empty before retrying the restore. Artifacts are staged in a sibling
+temporary directory and removed on failure, so the target artifact directory
+never contains partial files (a target directory that existed empty remains
+empty). Never point the failed target database at live services.
 
 ### Restore with the default Compose stack (new DB + new volume, then switch)
 
@@ -169,8 +182,9 @@ target is a new database.
 #    decrypted first). compose.backup.yml exposes PostgreSQL on loopback only.
 docker compose stop api worker            # + worker-github with --profile github
 
-# 1. Expose PostgreSQL temporarily and create an empty target database.
-docker compose -f docker-compose.yml -f compose.backup.yml up -d postgres
+# 1. Expose PostgreSQL temporarily (wait for health) and create an empty
+#    target database.
+docker compose -f docker-compose.yml -f compose.backup.yml up -d --wait postgres
 docker compose exec -T postgres sh -c 'createdb -U "$POSTGRES_USER" changeimpact_restore'
 
 # 2. Verified restore to the NEW database and a host artifact directory.
@@ -180,14 +194,17 @@ changeimpact server restore \
   --target-database-url "postgresql://${POSTGRES_USER:-changeimpact}:${POSTGRES_PASSWORD}@127.0.0.1:55432/changeimpact_restore" \
   --artifacts-dir "$PWD/artifacts-restored"
 
-# 3. Copy verified artifacts into a NEW named volume (never overwrite the live one).
+# 3. Copy verified artifacts into a NEW named volume (never overwrite the live
+#    one). The API/worker containers run as UID/GID 1000 (node), so set the
+#    restored tree ownership accordingly.
 docker volume create changeimpact_artifacts_restored
 docker run --rm -v changeimpact_artifacts_restored:/to \
-  -v "$PWD/artifacts-restored":/from:ro alpine:3.22 sh -c 'cp -a /from/. /to/'
+  -v "$PWD/artifacts-restored":/from:ro alpine:3.22 \
+  sh -c 'cp -a /from/. /to/ && chown -R 1000:1000 /to'
 
 # 4. Close the temporary port exposure and wait for the postgres container.
 docker compose -f docker-compose.yml -f compose.backup.yml stop postgres
-docker compose up -d postgres
+docker compose up -d --wait postgres
 
 # 5. Switch Compose to the restored DB/volume via an override file.
 cat > compose.switch.yml <<'YAML'
@@ -207,10 +224,13 @@ POSTGRES_DB=changeimpact_restore docker compose -f docker-compose.yml -f compose
 On Windows PowerShell, set `$env:POSTGRES_DB = "changeimpact_restore"` for the
 last two commands and use `${PWD}` for the host path. The restored stack uses
 the same `POSTGRES_PASSWORD`; keep the old database and `changeimpact_artifacts`
-volume untouched until `/ready` and a report read succeed. To roll back before
-dropping the old data, stop the restored services and start the original stack
-without `compose.switch.yml`. `compose.backup.yml` and `compose.switch.yml`
-are operator-local files and should not be committed.
+volume untouched until `/ready` and a report read succeed. If a restore fails
+after `pg_restore` commits, drop the target database (`changeimpact_restore`)
+and recreate it empty, and remove/recreate the throwaway restored volume before
+retrying; the live stack/database/volume were never changed. To roll back
+before dropping the old data, stop the restored services and start the
+original stack without `compose.switch.yml`. `compose.backup.yml` and
+`compose.switch.yml` are operator-local files and should not be committed.
 
 ### Restore-to-previous-version drill (migration rollback)
 

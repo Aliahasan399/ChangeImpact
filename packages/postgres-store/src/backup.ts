@@ -281,7 +281,8 @@ async function resolveRealPathForNew(target: string): Promise<string> {
 }
 
 function isInsideOrEqual(candidate: string, parent: string): boolean {
-  return candidate === parent || candidate.startsWith(`${parent}${path.sep}`);
+  const prefix = parent.endsWith(path.sep) ? parent : `${parent}${path.sep}`;
+  return candidate === parent || candidate.startsWith(prefix);
 }
 
 interface ListedFile {
