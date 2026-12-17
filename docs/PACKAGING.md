@@ -103,6 +103,15 @@ evidence, not a substitute for CI.
   dispatch never publishes npm packages or creates a GitHub Release.
 - **Operator prerequisites for npm publication (external):**
   1. Own/control the `@changeimpact` npm scope and the ten package names, and
+     **ensure the ten packages already exist on the npm registry** before
+     trusted publishers can be configured (`npm trust` requires an existing
+     package, write access, account-level 2FA, and npm >= 11.15.0). A
+     public-registry 404 is not proof a name is unclaimed. The 2026-12-17
+     preflight found all ten names returning HTTP 404 and no authenticated
+     local npm session, so the operator must first bootstrap the package
+     entries with their own authenticated npm CLI and 2FA (for example
+     placeholder/bootstrap versions, or an explicitly approved manual first
+     publish; never commit a token or use a long-lived CI token). Then
      configure a trusted publisher for each package pointing at GitHub repo
      `Aliahasan399/ChangeImpact`, workflow filename `release.yml` (no
      environment required). This cannot be done from this repository.
@@ -111,7 +120,8 @@ evidence, not a substitute for CI.
      within **2 days**; and configurations created after **2026-09-03**
      default to staged publishing only, so enable **"Allow npm publish"**
      (direct publish) in addition to staged publishing for `pnpm publish` to
-     succeed. ([npm trusted publishing docs](https://docs.npmjs.com/trusted-publishers))
+     succeed. ([npm trusted publishing docs](https://docs.npmjs.com/trusted-publishers),
+     [npm trust docs](https://docs.npmjs.com/cli/v11/commands/npm-trust))
   2. Set the GitHub repository Actions variable
      `NPM_TRUSTED_PUBLISHING_ENABLED=true` (Settings → Secrets and variables →
      Actions → Variables) when publication should occur. Until it is set, the
