@@ -370,16 +370,19 @@ method and caveats: [`docs/PACKAGING.md`](PACKAGING.md).
 - No code changes after P8-10: version remains `1.0.0` across all manifests,
   CLI/report tool constants, and release scripts (contract-tested).
 
-### Released artifacts and verification
+### Release execution (follows merge and tag; not yet done at PR time)
 
-The annotated tag `v1.0.0` is pushed on the final `main` merge commit. The
-release workflow run, job results, GitHub Release URL/assets, checksums and
-attestation evidence are recorded in `docs/PHASE8_EXECUTION_LEDGER.md` and the
-GitHub Release; **npm publication is not performed** because the `@changeimpact`
-scope ownership and trusted-publisher configuration are external operator
-prerequisites. The publish job still runs artifact provenance attestations;
-the npm publish step is skipped with a job-summary note until the repository
-variable `NPM_TRUSTED_PUBLISHING_ENABLED=true` is set by an operator.
+After this PR merges, the annotated tag `v1.0.0` is pushed on the final `main`
+merge commit. The tag-triggered release workflow builds/verifies/attests the
+artifacts and creates the GitHub Release; its run ID, job results, Release
+URL/assets, checksums, and attestation evidence are appended to
+`docs/PHASE8_EXECUTION_LEDGER.md` and this section in a follow-up evidence
+update once executed. **npm publication is not performed** because the
+`@changeimpact` scope ownership and trusted-publisher configuration are
+external operator prerequisites. The publish job still runs artifact
+provenance attestations; the npm publish step is skipped with a job-summary
+note until the repository variable `NPM_TRUSTED_PUBLISHING_ENABLED=true` is
+set by an operator.
 
 ### Phase 8 acceptance summary
 
@@ -392,8 +395,9 @@ variable `NPM_TRUSTED_PUBLISHING_ENABLED=true` is set by an operator.
   run; CI p50 3.68 ms / p95 5.02 ms / p99 7.94 ms / 0 errors (target p95 <
   300 ms); local Windows/Docker secondary p95 39.12 ms.
 - Security checklist (ADR-033/035): loopback bind default, hashed bearer
-  tokens shown once, scopes, single-workspace 404 isolation, HUGE detail
-  redaction, CORS allowlist, rate/body limits, AI off by default with
+  tokens shown once, scopes, single-workspace 404 isolation, report gap-detail
+  absolute-path sanitization + 500-char truncation plus AI payload gap-detail
+  secret redaction, CORS allowlist, rate/body limits, AI off by default with
   server-side consent, webhook HMAC before parsing, no repo code/config
   execution, Git only via `git-intel`, recursive Pino redaction, low-cardinality
   metrics, health vs readiness, telemetry off (no external sink).
@@ -410,16 +414,19 @@ variable `NPM_TRUSTED_PUBLISHING_ENABLED=true` is set by an operator.
 - Phases 0–7 regression: full CI matrix (unit/integration, coverage, e2e
   Playwright/axe/Lighthouse, postgres integration with PG17 clients,
   clean-install matrix, supply-chain, load) green on the final P8-10 commits;
-  Windows parallel-load flakiness was handled by rerunning failed legs, never
-  by weakening tests.
+  Windows test-suite flakiness in the process-tree termination and worktree
+  AD tests was handled by rerunning failed legs, never by weakening tests.
 
 ### Final assessment
 
 **IMPLEMENTED — AWAITING EXTERNAL RELEASE PREREQUISITES** (ADR-035 R-K wording).
 
-All Phase 8 implementation, verification, documentation, and GitHub Release
-automation are complete. The only outstanding external prerequisite is npm
-publication of `@changeimpact/cli` and its nine workspace dependencies:
+At this PR's head the Phase 8 implementation, verification, and release
+automation are complete; internal next steps are merging this docs PR, pushing
+tag `v1.0.0`, verifying the tag-triggered release workflow/GitHub Release and
+attestations, and appending that evidence to the ledger/report. The outstanding
+**external** prerequisite is npm publication of `@changeimpact/cli` and its
+nine workspace dependencies:
 an operator must control the `@changeimpact` npm scope, configure trusted
 publishers for all ten package names pointing at
 `Aliahasan399/ChangeImpact` / `release.yml` (completing each new trusted

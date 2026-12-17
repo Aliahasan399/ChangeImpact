@@ -13,13 +13,13 @@ never assume a command succeeded or failed.
 | Current branch | `release/v1.0.0` |
 | Base commit | `99eb4ba` (P8-10 merge; exact-head CI 22/22 on `bcfadaf`; post-merge CI 11/11) |
 | Last verified task | P8-10 closed: PR #61 merged `99eb4ba`; exact-head CI 22/22 on `bcfadaf`; confirmation APPROVE; post-merge CI 11/11 green. P8-11 docs: README Phase 8 status/install/index, roadmap complete, report P8-11 release/assessment section, ledger. Tag/release execution next |
-| Uncommitted changes | P8-11 release-doc files (this commit) |
-| Tests last run | P8-10: `bcfadaf` CI 22/22 (incl. load job both events); post-merge `99eb4ba` CI 11/11; full local gates recorded. P8-11 docs-only; release workflow dry-run earlier (`49956863205`) build-release success, publish/github-release skipped as designed |
+| Uncommitted changes | P8-11 docs review-fix files (this commit) |
+| Tests last run | P8-10: `bcfadaf` CI 22/22 (incl. load job both events); post-merge `99eb4ba` CI 11/11; full local gates recorded. P8-11 docs: `3fb8712` CI 22/22; review fixes (accurate pending release state, README build prereqs, security checklist, flake wording, ledger rows) in this commit; docs-only |
 | Last passing commit | `99eb4ba` (P8-10 merge; CI 22/22 + post-merge 11/11) |
-| Reviewer status | P8-11 final docs review pending |
-| PR status | Release/docs PR to open |
-| CI status | P8-11 pending (expect 22 checks) |
-| Next exact action | Run release-doc gates → commit/push PR → review + 22-check CI → merge → push tag v1.0.0 → verify release workflow/attestations/GitHub Release → final evidence update → Phase 8 closed |
+| Reviewer status | P8-11 docs review CHANGES REQUIRED (overstated pre-tag completion; README prereq; wording; ledger stale rows) → fixed in this commit → confirmation pending |
+| PR status | #62 open |
+| CI status | `3fb8712` 22/22 green; review-fix commit CI pending |
+| Next exact action | Push docs fix → confirmation + 22-check CI → merge → tag v1.0.0 → verify release workflow/attestations/GitHub Release → final evidence update → close Phase 8 |
 | Known blockers | npm `@changeimpact` scope ownership/trusted-publisher config unavailable (no publication attempted); local Node 26 vs CI Node 24 (CI authoritative) |
 
 ## Milestone log
