@@ -172,24 +172,35 @@ docker compose --profile github stop api worker worker-github
 docker compose --profile github start api worker worker-github
 ```
 
-Restore (into a NEW database first, verify, then switch). Core stack:
+Restore (into a NEW database and NEW artifact volume first, verify, then
+switch; never extract over the live artifacts volume). Core stack:
 
 ```sh
 docker compose stop api worker
 docker compose exec -T postgres sh -c 'createdb -U "$POSTGRES_USER" "${POSTGRES_DB}_restore"'
 docker compose exec -T postgres sh -c 'pg_restore -U "$POSTGRES_USER" -d "${POSTGRES_DB}_restore" --no-owner' < changeimpact.dump
-docker run --rm -v changeimpact_artifacts:/data -v "$PWD":/backup alpine \
-  sh -c 'rm -rf /data/* && tar xzf /backup/artifacts.tgz -C /data'
-# point POSTGRES_DB at the restored database (or rename via ALTER DATABASE) and start services
-docker compose start api worker
+docker volume create changeimpact_artifacts_restore
+docker run --rm -v changeimpact_artifacts_restore:/data -v "$PWD":/backup alpine:3.22 \
+  sh -c 'tar xzf /backup/artifacts.tgz -C /data'
+# verify the restored database and volume before switching:
+# - set POSTGRES_DB to the restored database name in .env, and
+# - use a Compose override that points the `artifacts` volume at the new
+#   external volume name (changeimpact_artifacts_restore)
+# then start services with `docker compose up -d api worker web`.
+# Keep the old database and volume untouched until the restored stack is verified.
 ```
 
 With the GitHub profile, use `docker compose --profile github stop api worker worker-github`
-before the restore and `docker compose --profile github start api worker worker-github` after.
-The volume names assume the default Compose project name `changeimpact`.
+before the restore and `docker compose --profile github up -d api worker worker-github`
+after switching. The volume names assume the default Compose project name
+`changeimpact`.
 
-A dedicated backup/restore runbook with a manifest, hash verification and
-restore drills is delivered in P8-9.
+The verified path (manifest + SHA-256 checks, NEW-database restore, encryption
+and switch procedure) is the [BACKUP_RESTORE.md](BACKUP_RESTORE.md) runbook
+with the `changeimpact server backup|restore` CLI commands. The manual
+container commands above remain an unverified fallback for operators without
+host PostgreSQL client tools; they still require a new database and new
+artifact volume/directory rather than overwriting live data.
 
 ## Security notes
 

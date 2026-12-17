@@ -51,7 +51,11 @@ import {
   type ServerStore,
   type TokenAdminStore,
 } from "@changeimpact/server-store";
-import type { FileStoreMigrationManifest } from "@changeimpact/postgres-store";
+import type {
+  FileStoreMigrationManifest,
+  RestoreServerBackupResult,
+  ServerBackupManifest,
+} from "@changeimpact/postgres-store";
 import {
   buildChangeReport,
   parseImpactReport,
@@ -1562,6 +1566,74 @@ export async function executeServerMigrateStorage(
   }
 }
 
+export interface ServerBackupOptions {
+  databaseUrl: string;
+  artifactsDir: string;
+  out: string;
+  print?: (text: string) => void;
+}
+
+export async function executeServerBackup(
+  options: ServerBackupOptions,
+): Promise<ServerBackupManifest> {
+  if (!path.isAbsolute(options.artifactsDir)) {
+    throw new ChangeImpactError(
+      "E_USAGE",
+      "The --artifacts-dir value must be an absolute path.",
+    );
+  }
+  if (!path.isAbsolute(options.out)) {
+    throw new ChangeImpactError(
+      "E_USAGE",
+      "The --out value must be an absolute path.",
+    );
+  }
+  const { createServerBackup } = await import("@changeimpact/postgres-store");
+  const manifest = await createServerBackup({
+    databaseUrl: options.databaseUrl,
+    artifactsDir: options.artifactsDir,
+    outputDir: options.out,
+  });
+  const print =
+    options.print ?? ((text: string) => process.stdout.write(text));
+  print(`${JSON.stringify(manifest, null, 2)}\n`);
+  return manifest;
+}
+
+export interface ServerRestoreOptions {
+  backup: string;
+  targetDatabaseUrl: string;
+  artifactsDir: string;
+  print?: (text: string) => void;
+}
+
+export async function executeServerRestore(
+  options: ServerRestoreOptions,
+): Promise<RestoreServerBackupResult> {
+  if (!path.isAbsolute(options.backup)) {
+    throw new ChangeImpactError(
+      "E_USAGE",
+      "The --backup value must be an absolute path.",
+    );
+  }
+  if (!path.isAbsolute(options.artifactsDir)) {
+    throw new ChangeImpactError(
+      "E_USAGE",
+      "The --artifacts-dir value must be an absolute path.",
+    );
+  }
+  const { restoreServerBackup } = await import("@changeimpact/postgres-store");
+  const result = await restoreServerBackup({
+    backupDir: options.backup,
+    targetDatabaseUrl: options.targetDatabaseUrl,
+    targetArtifactsDir: options.artifactsDir,
+  });
+  const print =
+    options.print ?? ((text: string) => process.stdout.write(text));
+  print(`${JSON.stringify(result, null, 2)}\n`);
+  return result;
+}
+
 const AI_USAGE_CODES = new Set([
   "E_AI_DISABLED",
   "E_AI_CONSENT_REQUIRED",
@@ -1881,6 +1953,40 @@ export async function main(
           "Storage migration did not apply cleanly; see the manifest above.",
         );
       }
+    });
+  serverCommand
+    .command("backup")
+    .description(
+      "Create a verified PostgreSQL dump + artifact snapshot backup (stop api/worker first; requires pg_dump)",
+    )
+    .requiredOption("--database-url <url>", "PostgreSQL connection string")
+    .requiredOption(
+      "--artifacts-dir <path>",
+      "absolute artifact store directory (the server data directory)",
+    )
+    .requiredOption(
+      "--out <path>",
+      "new absolute output directory for database.dump, artifacts/, manifest.json",
+    )
+    .action(async (options: ServerBackupOptions) => {
+      await executeServerBackup(options);
+    });
+  serverCommand
+    .command("restore")
+    .description(
+      "Restore a verified backup into a NEW empty PostgreSQL database and artifact directory (requires pg_restore)",
+    )
+    .requiredOption("--backup <path>", "absolute backup directory")
+    .requiredOption(
+      "--target-database-url <url>",
+      "connection string for the new empty PostgreSQL database",
+    )
+    .requiredOption(
+      "--artifacts-dir <path>",
+      "new or empty absolute target artifact directory",
+    )
+    .action(async (options: ServerRestoreOptions) => {
+      await executeServerRestore(options);
     });
 
   try {

@@ -217,8 +217,84 @@ method and caveats: [`docs/PACKAGING.md`](PACKAGING.md).
     long-lived token references. Docs now include npm trusted-publisher
     2-day first-publish expiry, the post-2026-09-03 staged-publishing default
     requiring "Allow npm publish", and partial-publish recovery guidance.
-- Release-workflow `workflow_dispatch` dry run (build-release only) is run
-  on `main` immediately after merge and recorded in the ledger.
+- **Closure:** PR #59 merged at `00b658e`; exact-head CI 20/20 on
+  `d1931f5`; confirmation APPROVE; post-merge CI 10/10. The manual
+  `workflow_dispatch` dry-run on `main` (run 49956863205) completed with
+  `build-release` success and `publish`/`github-release` skipped as designed.
 - Real npm publication is **not** attempted: `@changeimpact` scope ownership
   and trusted-publisher configuration are external operator prerequisites;
   the publish step remains disabled until the repository variable is set.
+
+## P8-9 Backup, restore, and rollback
+
+**Branch:** `feat/phase8-p8-9-backup-restore` (base `00b658e`, P8-8 merge).
+
+### Delivered
+
+- `packages/postgres-store/src/backup.ts`:
+  `createServerBackup`/`restoreServerBackup` with manifest schema
+  `changeimpact-backup@1`; password split into `PGPASSWORD` for
+  `pg_dump`/`pg_restore`; shallow error messages (no connection strings or raw
+  tool output); refuses existing backup output, non-empty target artifact
+  directory, and non-empty target database; verifies every backup hash before
+  target writes; restores DB in one transaction, copies artifacts, then
+  re-queries migrations, table set/counts, artifact references, and a
+  `server_meta` smoke query. Table counts tolerate schemas predating the
+  latest migration for the previous-version rollback drill.
+- CLI `changeimpact server backup --database-url ... --artifacts-dir <abs>
+  --out <abs>` and `changeimpact server restore --backup <abs>
+  --target-database-url ... --artifacts-dir <abs>`; relative paths rejected
+  before PostgreSQL access (`apps/cli/test/server-backup.test.ts`).
+- `docs/BACKUP_RESTORE.md` runbook (manifest contents, consistency
+  prerequisite, encryption with age/openssl, NEW-database restore, forward
+  migrations for older backups, previous-version rollback drill, periodic
+  restore drill checklist, rollback hierarchy) and SELF_HOSTING.md link.
+- CI `postgres` job installs PostgreSQL 17 client tools (`pg_dump`/
+  `pg_restore`) from PGDG and runs the new backup/restore suite.
+- ADR-035 A22.
+
+### Verification evidence (local, Windows + Docker PostgreSQL 17)
+
+- `packages/postgres-store/test/backup-restore.test.ts`: **8 passed**
+  (`--no-file-parallelism`) against disposable databases in local
+  `ci-pg17` using temporary pg_dump/pg_restore wrappers that exec into the
+  container (the same test runs in CI with native PostgreSQL 17 client tools),
+  with the wrapper and temp directories deliberately placed under paths
+  containing spaces to verify Windows `.cmd` quoting: manifest/no-secrets/
+  no-host-paths, existing-output refusal, corrupted dump rejected before
+  target changes, tampered-artifact/unsafe-manifest-path/non-empty-target-
+  artifact-dir refusals, full restore + `validateReady` + restored report
+  text (pre-existing empty target artifact dir published via staging),
+  previous-version drill (backup at 3 migrations lacking `audit_events` →
+  restore → `prisma migrate deploy` applies migration 4 → `validateReady`
+  passes → report readable), non-empty target database refusal, and a real
+  restore from an offsite-copied backup.
+- `apps/cli/test/server-backup.test.ts`: 2 passed.
+- Closure build (`turbo run build --filter=@changeimpact/cli...`): 10/10.
+- `pnpm typecheck`: 30/30; CLI + migrate-storage + release packaging suites:
+  85 passed + 10 skipped (includes CLI args 2/2); lint clean after removing
+  an unused type alias.
+- **Review-fix pass:** SELF_HOSTING manual restore no longer extracts over the
+  live volume (new DB + new artifact volume then switch); Windows `.cmd`
+  quoted arguments use raw `windowsVerbatimArguments` with spaced-path
+  verification; backup output containment resolves real paths/symlinks;
+  dump/artifact hashing and copying stream instead of buffering (restore maps
+  paths O(1)); restore stages artifacts in a sibling temp directory and
+  publishes only after DB verification (pre-existing empty target dir stays
+  empty on failure; throwaway target DB must be discarded per runbook);
+  actual offsite-copy restore plus tampered/unsafe/non-empty tests added;
+  Compose CLI backup/restore recipes made executable with temporary port
+  override, new DB, and new artifact volume/switch override.
+- **Confirmation follow-up:** BACKUP_RESTORE.md now explicitly documents that
+  a failure after `pg_restore` commits leaves the throwaway target DB
+  populated and it must be discarded/recreated (while staged artifacts/target
+  artifact dir stay clean); Compose recipes chown the exported host artifact
+  copy to the operator, chown the restored volume to 1000:1000 for the `node`
+  container user, and wait for PostgreSQL health via `up -d --wait postgres`;
+  `isInsideOrEqual` is root-path safe.
+- **CLI end-to-end check:** actual built CLI `server backup` → `server
+  restore` against disposable local DBs (`ci_cli_src` → `ci_cli_dst`) with
+  spaced output/artifact/wrapper paths succeeded: backup manifest 4
+  migrations/11 tables/dump 25,985 B; restore ok with 0 artifacts and empty
+  restored artifact directory. Disposable DBs were dropped afterwards.
+- Full CI gates recorded in the execution ledger after commit.
