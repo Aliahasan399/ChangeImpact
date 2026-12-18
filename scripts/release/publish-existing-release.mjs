@@ -88,6 +88,8 @@ export const EXPECTED_PACKAGE_BYTES = Object.freeze({
   "@changeimpact/cli": 28756,
 });
 
+export const EXPECTED_PACKAGE_ALLOWLIST = EXPECTED_PACKAGE_SHA256;
+
 export const EXPECTED_RELEASE_ASSETS = Object.freeze([
   "changeimpact-ai-1.0.0.tgz",
   "changeimpact-analyzer-ts-1.0.0.tgz",
@@ -104,6 +106,8 @@ export const EXPECTED_RELEASE_ASSETS = Object.freeze([
   "license-report.json",
   "SHA256SUMS",
 ]);
+
+export const EXPECTED_RELEASE_ASSET_NAMES = EXPECTED_RELEASE_ASSETS;
 
 export const EXPECTED_RELEASE_ASSET_INTEGRITY = Object.freeze({
   "changeimpact-ai-1.0.0.tgz": Object.freeze({
@@ -259,7 +263,7 @@ export function defaultProcessRunner(command, args, options = {}) {
       if (settled) return;
       settled = true;
       resolve({
-        exitCode: code ?? (signal === null ? 1 : 1),
+        exitCode: code ?? 1,
         stdout,
         stderr,
         signal,
@@ -1529,8 +1533,8 @@ export function validateCliEnvironment(env = {}) {
   }
   assertNoForbiddenTokenEnv(env);
   invariant(
-    typeof env.GH_TOKEN === "string" && env.GH_TOKEN.length > 0 ||
-      typeof env.GITHUB_TOKEN === "string" && env.GITHUB_TOKEN.length > 0,
+    (typeof env.GH_TOKEN === "string" && env.GH_TOKEN.length > 0) ||
+      (typeof env.GITHUB_TOKEN === "string" && env.GITHUB_TOKEN.length > 0),
     "GH_TOKEN or GITHUB_TOKEN is required for GitHub API access",
   );
   return Object.fromEntries(requirements);
