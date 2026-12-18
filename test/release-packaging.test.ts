@@ -168,16 +168,21 @@ describe("P8-7 CLI npm packaging contract (ADR-035 R-H/A13)", () => {
     ).replaceAll("\r\n", "\n");
     expect(release).toContain('tags:\n      - "v*.*.*"');
     expect(release).toContain("workflow_dispatch:");
-    // OIDC token minting appears only in the publish job.
-    expect(release.match(/id-token: write/gu)?.length).toBe(1);
+    // OIDC token minting appears only in the two intended publish jobs:
+    // the push-tag publish job and the manual existing-release publish job.
     const publishStart = release.indexOf("\n  publish:\n");
     const releaseStart = release.indexOf("\n  github-release:\n");
-    const oidcIndex = release.indexOf("id-token: write");
+    const existingPublishStart = release.indexOf("\n  publish-existing-release:\n");
     expect(publishStart).toBeGreaterThan(-1);
     expect(releaseStart).toBeGreaterThan(publishStart);
-    expect(oidcIndex).toBeGreaterThan(publishStart);
-    expect(oidcIndex).toBeLessThan(releaseStart);
-    expect(release.slice(releaseStart)).not.toContain("id-token: write");
+    expect(existingPublishStart).toBeGreaterThan(releaseStart);
+    const publishBlock = release.slice(publishStart, releaseStart);
+    const releaseBlock = release.slice(releaseStart, existingPublishStart);
+    const existingPublishBlock = release.slice(existingPublishStart);
+    expect(release.match(/id-token: write/gu)?.length).toBe(2);
+    expect(publishBlock.match(/id-token: write/gu)?.length).toBe(1);
+    expect(existingPublishBlock.match(/id-token: write/gu)?.length).toBe(1);
+    expect(releaseBlock).not.toContain("id-token: write");
     expect(release.slice(0, publishStart)).not.toContain("id-token: write");
     // No long-lived npm token, and publication is gated by an explicit variable.
     expect(release).not.toMatch(/NPM_TOKEN|NODE_AUTH_TOKEN/u);
@@ -191,8 +196,6 @@ describe("P8-7 CLI npm packaging contract (ADR-035 R-H/A13)", () => {
     expect(release).toContain("node scripts/release/audit-licenses.mjs");
     expect(release).toContain("node scripts/release/generate-sbom.mjs");
     expect(release).toContain("node scripts/release/generate-checksums.mjs");
-    const publishBlock = release.slice(publishStart, releaseStart);
-    const releaseBlock = release.slice(releaseStart);
     // Both publish and github-release are tag-push only (never dispatch).
     expect(publishBlock).toContain("github.event_name == 'push'");
     expect(publishBlock).toContain("startsWith(github.ref, 'refs/tags/')");
@@ -204,6 +207,16 @@ describe("P8-7 CLI npm packaging contract (ADR-035 R-H/A13)", () => {
     expect(release.match(/contents: write/gu)?.length).toBe(1);
     expect(releaseBlock).toContain("contents: write");
     expect(releaseBlock).not.toContain("attestations: write");
+    expect(existingPublishBlock).toContain("contents: read");
+    expect(existingPublishBlock).not.toContain("contents: write");
+    expect(existingPublishBlock).not.toContain("attestations: write");
+    expect(existingPublishBlock).not.toContain("actions: write");
+    expect(existingPublishBlock).not.toContain("pnpm");
+    expect(existingPublishBlock).not.toContain("upload-artifact");
+    expect(existingPublishBlock).not.toContain("download-artifact");
+    expect(existingPublishBlock).not.toContain("attest-build-provenance");
+    expect(existingPublishBlock).not.toContain("--clobber");
+    expect(existingPublishBlock).not.toContain("gh release");
 
     const ci = readFileSync(path.join(root, ".github/workflows/ci.yml"), "utf8")
       .replaceAll("\r\n", "\n");
