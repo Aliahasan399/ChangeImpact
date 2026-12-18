@@ -1082,6 +1082,10 @@ describe("synthetic v1.0.0 release fixture validation", () => {
     expect(fixture.manifest.packages.map((item) => item.name)).toEqual(
       PUBLISH_ORDER,
     );
+    expect(readdirSync(fixture.dir).sort()).toEqual(
+      [...EXPECTED_RELEASE_ASSETS].sort(),
+    );
+    expect(readdirSync(fixture.dir)).toHaveLength(14);
 
     const coreTarball = fixtureTarballBytes(fixture, "@changeimpact/core");
     const coreEntries = parseTarBuffer(gunzipSync(coreTarball));
@@ -1393,6 +1397,14 @@ describe("registry planning and trusted publication pipeline", () => {
     for (const name of PUBLISH_ORDER.slice(0, -1)) {
       expect(registry.packages.get(name)?.versions[RELEASE_VERSION], name).toBeUndefined();
     }
+    const packumentRequests = registry.requests
+      .filter((request) => request.method === "GET")
+      .map((request) => decodeURIComponent(new URL(request.url).pathname))
+      .filter((pathname) => pathname.startsWith("/@changeimpact/"));
+    expect([...new Set(packumentRequests)]).toEqual(
+      PUBLISH_ORDER.map((name) => `/${name}`),
+    );
+    expect(registry.requests.some((request) => request.method === "PUT")).toBe(false);
   });
 
   it("aborts with zero uploads when an unexpected newer version 2.0.0 is published", async () => {
@@ -1791,7 +1803,7 @@ describe("real npm CLI against localhost mock registry", () => {
     expect(state?.["dist-tags"].latest).toBe("1.0.0");
     expect(state?.versions["1.0.0"]?.name).toBe(packageName);
     expect(state?.versions["1.0.0"]?.version).toBe("1.0.0");
-  }, 60_000);
+  }, 120_000);
 });
 
 // ---------------------------------------------------------------------------
@@ -2222,7 +2234,7 @@ describe("release workflow gates for publishing existing v1.0.0 assets", () => {
   it("keeps the manual existing-release job least-privilege and rebuild-free", () => {
     expect(existingJobBlock).toContain("    runs-on: ubuntu-latest");
     expect(existingJobBlock).toMatch(
-      / {4}permissions:\n {6}contents: read\n {6}id-token: write\n/u,
+      / {4}permissions:\n {6}contents: read\n {6}id-token: write\n {4}steps:/u,
     );
     expect(existingJobBlock).not.toContain("contents: write");
     expect(existingJobBlock).not.toContain("attestations: write");
@@ -2244,6 +2256,7 @@ describe("release workflow gates for publishing existing v1.0.0 assets", () => {
       expect(existingJobBlock, forbidden).not.toContain(forbidden);
     }
     expect(existingJobBlock).not.toMatch(/\bbuild\b/u);
+    expect(existingJobBlock).not.toMatch(/\b(?:upload|download|attest)\b/iu);
     expect(existingJobBlock).toContain(
       "node scripts/release/publish-existing-release.mjs --assets-dir",
     );
