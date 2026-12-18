@@ -40,6 +40,7 @@ import {
   readPackageManifestFromTarball,
   sha1Hex,
   sha256Hex,
+  sha512Hex,
   sha512Sri,
   validateCliEnvironment,
   validateExistingReleaseAssets,
@@ -502,6 +503,11 @@ interface SeedReleaseOptions {
   includeAttestations?: boolean;
 }
 
+interface MockAttestationEndpoint {
+  status: number;
+  body: JsonRecord;
+}
+
 interface MockRegistry {
   url: string;
   origin: string;
@@ -516,7 +522,82 @@ interface MockRegistry {
     metadata: JsonRecord,
     latest?: string,
   ): void;
+  setAttestationEndpoint(url: string, endpoint: MockAttestationEndpoint): void;
   close(): Promise<void>;
+}
+
+function npmRegistryPurl(name: string, version: string): string {
+  return `pkg:npm/${encodeURIComponent(name).replace(/%2F/giu, "/")}@${version}`;
+}
+
+function buildSigstoreBundle(statement: JsonRecord): JsonRecord {
+  return {
+    mediaType: "application/vnd.dev.sigstore.bundle+json;version=0.2",
+    verificationMaterial: {
+      publicKey: { hint: "SHA256:mock-local-provenance-key" },
+      tlogEntries: [],
+    },
+    dsseEnvelope: {
+      payload: Buffer.from(JSON.stringify(statement), "utf8").toString("base64"),
+      payloadType: "application/vnd.in-toto+json",
+      signatures: [
+        {
+          sig: Buffer.from("mock-local-signature", "utf8").toString("base64"),
+          keyid: "",
+        },
+      ],
+    },
+  };
+}
+
+function buildProvenanceAttestationResponse(
+  name: string,
+  version: string,
+  bytes: Buffer,
+): JsonRecord {
+  const subjectName = npmRegistryPurl(name, version);
+  const subjectDigest = { sha512: sha512Hex(bytes) };
+  const publishStatement: JsonRecord = {
+    _type: "https://in-toto.io/Statement/v0.1",
+    subject: [{ name: subjectName, digest: subjectDigest }],
+    predicateType: "https://github.com/npm/attestation/tree/main/specs/publish/v0.1",
+    predicate: { name, version, registry: "http://127.0.0.1" },
+  };
+  const slsaStatement: JsonRecord = {
+    _type: "https://in-toto.io/Statement/v1",
+    subject: [{ name: subjectName, digest: subjectDigest }],
+    predicateType: "https://slsa.dev/provenance/v1",
+    predicate: {
+      buildDefinition: {
+        buildType: "https://slsa-framework.github.io/github-actions-buildtypes/workflow/v1",
+        externalParameters: {
+          workflow: {
+            ref: "refs/heads/main",
+            repository: "https://github.com/Aliahasan399/ChangeImpact",
+            path: ".github/workflows/release.yml",
+          },
+        },
+        internalParameters: { github: { event_name: "workflow_dispatch" } },
+        resolvedDependencies: [],
+      },
+      runDetails: {
+        builder: { id: "https://github.com/actions/runner/github-hosted" },
+        metadata: {},
+      },
+    },
+  };
+  return {
+    attestations: [
+      {
+        predicateType: "https://github.com/npm/attestation/tree/main/specs/publish/v0.1",
+        bundle: buildSigstoreBundle(publishStatement),
+      },
+      {
+        predicateType: "https://slsa.dev/provenance/v1",
+        bundle: buildSigstoreBundle(slsaStatement),
+      },
+    ],
+  };
 }
 
 function packageNameFromDecodedPath(decodedPath: string): string | null {
@@ -540,6 +621,7 @@ function sendJson(response: ServerResponse, statusCode: number, payload: unknown
 async function startMockRegistry(): Promise<MockRegistry> {
   const packages = new Map<string, MockPackageState>();
   const tarballs = new Map<string, Buffer>();
+  const attestationResponses = new Map<string, MockAttestationEndpoint>();
   const requests: MockRequestRecord[] = [];
   const uploads: MockUploadRecord[] = [];
   let baseUrl = "";
@@ -580,7 +662,8 @@ async function startMockRegistry(): Promise<MockRegistry> {
     const tarballPath = `/tarballs/${encodeURIComponent(name)}/${version}.tgz`;
     tarballs.set(decodeURIComponent(tarballPath), storedBytes);
     const resolvedTarballUrl = options.tarballUrlOverride ?? tarballUrl(name, version);
-    const attestationUrl = `${baseUrl}/-/npm/v1/attestations/${encodeURIComponent(name)}@${version}`;
+    const attestationPath = `/-/npm/v1/attestations/${encodeURIComponent(name)}@${version}`;
+    const attestationUrl = `${baseUrl}${attestationPath}`;
     const dist: JsonRecord = {
       integrity,
       shasum,
@@ -593,14 +676,12 @@ async function startMockRegistry(): Promise<MockRegistry> {
         url: attestationUrl,
         provenance: {
           predicateType: "https://slsa.dev/provenance/v1",
-          subject: [
-            {
-              name: `pkg:npm/${name}@${version}`,
-              digest: { sha512: integrity.replace(/^sha512-/u, "") },
-            },
-          ],
         },
       };
+      attestationResponses.set(attestationPath, {
+        status: 200,
+        body: buildProvenanceAttestationResponse(name, version, storedBytes),
+      });
     }
     const baseMetadata: JsonRecord =
       options.bodyVersionMetadata === undefined ? {} : structuredClone(options.bodyVersionMetadata);
@@ -636,6 +717,11 @@ async function startMockRegistry(): Promise<MockRegistry> {
     const decodedPath = decodeURIComponent(parsedUrl.pathname);
 
     if (method === "GET") {
+      const attestationEndpoint = attestationResponses.get(parsedUrl.pathname);
+      if (attestationEndpoint !== undefined) {
+        sendJson(response, attestationEndpoint.status, attestationEndpoint.body);
+        return;
+      }
       if (decodedPath === "/-/ping") {
         sendJson(response, 200, {});
         return;
@@ -813,6 +899,16 @@ async function startMockRegistry(): Promise<MockRegistry> {
       } else if (state["dist-tags"].latest === undefined) {
         state["dist-tags"].latest = version;
       }
+    },
+    setAttestationEndpoint(url: string, endpoint: MockAttestationEndpoint): void {
+      const parsed = new URL(url);
+      if (parsed.origin !== origin) {
+        throw new Error(`mock attestation endpoint must be on mock registry origin: ${url}`);
+      }
+      attestationResponses.set(parsed.pathname, {
+        status: endpoint.status,
+        body: structuredClone(endpoint.body),
+      });
     },
     async close(): Promise<void> {
       await new Promise<void>((resolve, reject) => {
@@ -1380,6 +1476,112 @@ describe("registry planning and trusted publication pipeline", () => {
     expect(harness.fetchImpl.origins()).toEqual([registry.origin]);
   });
 
+  it("existing matching package without npm provenance metadata aborts with zero publishes", async () => {
+    const fixture = buildReleaseFixture();
+    const registry = await startMockRegistry();
+    seedAllPlaceholders(registry);
+    registry.seedRelease("@changeimpact/cli", fixtureTarballBytes(fixture, "@changeimpact/cli"), {
+      latest: RELEASE_VERSION,
+      includeAttestations: false,
+    });
+    const harness = createPipelineHarness(fixture, registry);
+    await expect(harness.run()).rejects.toThrow(
+      /existing 1\.0\.0 is missing dist\.attestations; cannot skip without npm provenance/u,
+    );
+    expect(harness.calls).toEqual([]);
+    expect(registry.uploads).toHaveLength(0);
+    expect(registry.requests.some((request) => request.method === "PUT")).toBe(false);
+  });
+
+  it("existing matching package with malformed npm provenance endpoint aborts with zero publishes", async () => {
+    const fixture = buildReleaseFixture();
+    const registry = await startMockRegistry();
+    seedAllPlaceholders(registry);
+    const record = registry.seedRelease(
+      "@changeimpact/cli",
+      fixtureTarballBytes(fixture, "@changeimpact/cli"),
+      { latest: RELEASE_VERSION },
+    );
+    registry.setAttestationEndpoint(record.attestationUrl, {
+      status: 200,
+      body: {
+        attestations: [
+          {
+            predicateType: "https://slsa.dev/provenance/v1",
+            bundle: {
+              mediaType: "application/vnd.dev.sigstore.bundle+json;version=0.2",
+              verificationMaterial: {},
+              dsseEnvelope: {
+                payloadType: "application/vnd.in-toto+json",
+                payload: Buffer.from("not JSON", "utf8").toString("base64"),
+                signatures: [{ sig: "bW9jay1zaWduYXR1cmU=", keyid: "" }],
+              },
+            },
+          },
+        ],
+      },
+    });
+    const harness = createPipelineHarness(fixture, registry);
+    await expect(harness.run()).rejects.toThrow(
+      /npm SLSA attestation DSSE payload is not valid base64 JSON/u,
+    );
+    expect(harness.calls).toEqual([]);
+    expect(registry.uploads).toHaveLength(0);
+    expect(registry.requests.some((request) => request.method === "PUT")).toBe(false);
+  });
+
+  it("existing matching package with SLSA provenance for a different digest aborts with zero publishes", async () => {
+    const fixture = buildReleaseFixture();
+    const registry = await startMockRegistry();
+    seedAllPlaceholders(registry);
+    const record = registry.seedRelease(
+      "@changeimpact/cli",
+      fixtureTarballBytes(fixture, "@changeimpact/cli"),
+      { latest: RELEASE_VERSION },
+    );
+    registry.setAttestationEndpoint(record.attestationUrl, {
+      status: 200,
+      body: buildProvenanceAttestationResponse(
+        "@changeimpact/cli",
+        RELEASE_VERSION,
+        Buffer.from("different tarball bytes", "utf8"),
+      ),
+    });
+    const harness = createPipelineHarness(fixture, registry);
+    await expect(harness.run()).rejects.toThrow(
+      /npm SLSA provenance subject SHA-512 digest does not match the expected package artifact digest/u,
+    );
+    expect(harness.calls).toEqual([]);
+    expect(registry.uploads).toHaveLength(0);
+    expect(registry.requests.some((request) => request.method === "PUT")).toBe(false);
+  });
+
+  it("existing matching package with SLSA provenance naming a different package aborts with zero publishes", async () => {
+    const fixture = buildReleaseFixture();
+    const registry = await startMockRegistry();
+    seedAllPlaceholders(registry);
+    const record = registry.seedRelease(
+      "@changeimpact/cli",
+      fixtureTarballBytes(fixture, "@changeimpact/cli"),
+      { latest: RELEASE_VERSION },
+    );
+    registry.setAttestationEndpoint(record.attestationUrl, {
+      status: 200,
+      body: buildProvenanceAttestationResponse(
+        "@changeimpact/core",
+        RELEASE_VERSION,
+        fixtureTarballBytes(fixture, "@changeimpact/cli"),
+      ),
+    });
+    const harness = createPipelineHarness(fixture, registry);
+    await expect(harness.run()).rejects.toThrow(
+      /npm SLSA provenance subject package mismatch/u,
+    );
+    expect(harness.calls).toEqual([]);
+    expect(registry.uploads).toHaveLength(0);
+    expect(registry.requests.some((request) => request.method === "PUT")).toBe(false);
+  });
+
   it("aborts preflight with zero publishes when the last package has mismatched 1.0.0 integrity", async () => {
     const fixture = buildReleaseFixture();
     const registry = await startMockRegistry();
@@ -1511,7 +1713,7 @@ describe("registry planning and trusted publication pipeline", () => {
     }
   });
 
-  it("rerun after a partial failure skips matching versions, publishes remaining, then final rerun uploads nothing", async () => {
+  it("partial recovery rerun skips previous packages with valid attestations, publishes remaining, then final rerun uploads nothing", async () => {
     const fixture = buildReleaseFixture();
     const registry = await startMockRegistry();
     seedAllPlaceholders(registry);
@@ -1539,6 +1741,12 @@ describe("registry planning and trusted publication pipeline", () => {
       "publish",
     ]);
     expect(second.result.results.slice(0, 4).every((item: { status: string }) => item.status === "skipped")).toBe(true);
+    for (const skippedPlan of second.result.plan.slice(0, 4)) {
+      expect(skippedPlan.provenancePredicate).toBe("https://slsa.dev/provenance/v1");
+      expect(skippedPlan.attestationUrl).toMatch(
+        /^http:\/\/127\.0\.0\.1:\d+\/-\/npm\/v1\/attestations\//u,
+      );
+    }
     expect(second.result.results.slice(4).every((item: { status: string }) => item.status === "published")).toBe(true);
     expect(registry.uploads.map((upload) => upload.name)).toEqual(PUBLISH_ORDER);
     expect(harness.calls).toHaveLength(11);

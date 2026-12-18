@@ -49,6 +49,7 @@ export const EXPECTED_REPOSITORY_URL =
 
 export const PROVENANCE_DISTINCTION_STATEMENT =
   "npm provenance identifies this publication workflow execution. The original build origin is established by the GitHub artifact attestation for release v1.0.0. Consumers should verify both attestations and connect them using the package tarball digest.";
+export const SLSA_PROVENANCE_PREDICATE_TYPE = "https://slsa.dev/provenance/v1";
 
 export const PUBLISH_ORDER = Object.freeze(CLI_CLOSURE.map((entry) => entry.name));
 
@@ -188,6 +189,10 @@ export function sha256Hex(data) {
 
 export function sha512Sri(data) {
   return `sha512-${createHash("sha512").update(data).digest("base64")}`;
+}
+
+export function sha512Hex(data) {
+  return createHash("sha512").update(data).digest("hex");
 }
 
 export function sha1Hex(data) {
@@ -1085,6 +1090,163 @@ function isRegistryOriginUrl(value, registry) {
   }
 }
 
+function isObjectRecord(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+export function npmPackagePurl(packageName, version = RELEASE_VERSION) {
+  const encodedName = encodeURIComponent(packageName).replace(/%2F/giu, "/");
+  return `pkg:npm/${encodedName}@${version}`;
+}
+
+function decodeDssEStatement(entry, packageName) {
+  const bundle = entry?.bundle;
+  invariant(isObjectRecord(bundle), `${packageName}: npm SLSA attestation is missing bundle`);
+  invariant(
+    typeof bundle.mediaType === "string" &&
+      bundle.mediaType.startsWith("application/vnd.dev.sigstore.bundle+json"),
+    `${packageName}: npm SLSA attestation bundle mediaType is invalid`,
+  );
+  invariant(
+    isObjectRecord(bundle.verificationMaterial),
+    `${packageName}: npm SLSA attestation bundle is missing verificationMaterial`,
+  );
+  const envelope = bundle.dsseEnvelope;
+  invariant(isObjectRecord(envelope), `${packageName}: npm SLSA attestation is missing dsseEnvelope`);
+  invariant(
+    envelope.payloadType === "application/vnd.in-toto+json",
+    `${packageName}: npm SLSA attestation DSSE payloadType must be application/vnd.in-toto+json`,
+  );
+  invariant(
+    typeof envelope.payload === "string" && envelope.payload.length > 0,
+    `${packageName}: npm SLSA attestation DSSE payload is missing`,
+  );
+  invariant(
+    Array.isArray(envelope.signatures) &&
+      envelope.signatures.length > 0 &&
+      envelope.signatures.every(
+        (signature) =>
+          isObjectRecord(signature) &&
+          typeof signature.sig === "string" &&
+          signature.sig.length > 0,
+      ),
+    `${packageName}: npm SLSA attestation DSSE signatures are missing`,
+  );
+  let statement;
+  try {
+    statement = JSON.parse(Buffer.from(envelope.payload, "base64").toString("utf8"));
+  } catch {
+    throw new Error(`${packageName}: npm SLSA attestation DSSE payload is not valid base64 JSON`);
+  }
+  invariant(
+    isObjectRecord(statement),
+    `${packageName}: npm SLSA attestation DSSE payload must be an in-toto statement object`,
+  );
+  return statement;
+}
+
+/**
+ * Verifies the actual npm registry attestation endpoint response structure
+ * (observed from registry.npmjs.org): `{ attestations: [{ predicateType,
+ * bundle: { mediaType, verificationMaterial, dsseEnvelope } }] }`, where the
+ * SLSA v1 entry's DSSE payload is a base64 in-toto statement whose single
+ * subject names the expected package PURL and binds the expected SHA-512
+ * tarball digest. Structural bundle/signature checks fail closed; full Sigstore
+ * transparency-log verification is additionally provided by `npm audit
+ * signatures` for consumers.
+ */
+export async function verifyNpmProvenance({
+  packageName,
+  version = RELEASE_VERSION,
+  expectedSha512,
+  attestationUrl,
+  registryUrl = PUBLIC_REGISTRY_URL,
+  fetchImpl = fetch,
+}) {
+  const registry = normalizeRegistryUrl(registryUrl);
+  invariant(
+    typeof attestationUrl === "string" && isRegistryOriginUrl(attestationUrl, registry),
+    `${packageName}: dist.attestations.url must be a valid URL on the configured registry origin`,
+  );
+  invariant(
+    typeof expectedSha512 === "string" && /^[0-9a-f]{128}$/u.test(expectedSha512),
+    `${packageName}: expected SHA-512 hex digest is invalid`,
+  );
+  let response;
+  try {
+    response = await fetchImpl(attestationUrl, {
+      method: "GET",
+      headers: { Accept: "application/json" },
+      redirect: "manual",
+    });
+  } catch (error) {
+    throw new Error(
+      `${packageName}: npm attestation endpoint request failed: ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error },
+    );
+  }
+  invariant(
+    response.status === 200,
+    `${packageName}: npm attestation endpoint returned HTTP ${response.status}`,
+  );
+  let body;
+  try {
+    body = await response.json();
+  } catch {
+    throw new Error(`${packageName}: npm attestation endpoint returned invalid JSON`);
+  }
+  invariant(isObjectRecord(body), `${packageName}: npm attestation response must be an object`);
+  invariant(
+    Array.isArray(body.attestations) && body.attestations.length > 0,
+    `${packageName}: npm attestation response contains no attestations`,
+  );
+  const slsaEntries = body.attestations.filter(
+    (entry) => isObjectRecord(entry) && entry.predicateType === SLSA_PROVENANCE_PREDICATE_TYPE,
+  );
+  invariant(
+    slsaEntries.length > 0,
+    `${packageName}: npm attestation endpoint has no ${SLSA_PROVENANCE_PREDICATE_TYPE} provenance`,
+  );
+  const expectedSubjectName = npmPackagePurl(packageName, version);
+  const verifiedSubjects = [];
+  for (const entry of slsaEntries) {
+    const statement = decodeDssEStatement(entry, packageName);
+    invariant(
+      statement._type === "https://in-toto.io/Statement/v1",
+      `${packageName}: npm SLSA provenance in-toto statement _type must be v1`,
+    );
+    invariant(
+      statement.predicateType === SLSA_PROVENANCE_PREDICATE_TYPE,
+      `${packageName}: npm SLSA provenance statement predicateType mismatch`,
+    );
+    invariant(
+      isObjectRecord(statement.predicate) &&
+        isObjectRecord(statement.predicate.buildDefinition) &&
+        isObjectRecord(statement.predicate.runDetails),
+      `${packageName}: npm SLSA provenance statement is missing buildDefinition/runDetails`,
+    );
+    invariant(
+      Array.isArray(statement.subject) && statement.subject.length === 1,
+      `${packageName}: npm SLSA provenance must contain exactly one subject`,
+    );
+    const subject = statement.subject[0];
+    invariant(
+      isObjectRecord(subject) && subject.name === expectedSubjectName,
+      `${packageName}: npm SLSA provenance subject package mismatch: expected ${expectedSubjectName}, found ${String(subject?.name)}`,
+    );
+    invariant(
+      isObjectRecord(subject.digest) && subject.digest.sha512 === expectedSha512,
+      `${packageName}: npm SLSA provenance subject SHA-512 digest does not match the expected package artifact digest`,
+    );
+    verifiedSubjects.push({
+      predicateType: statement.predicateType,
+      subjectName: subject.name,
+      subjectDigestSha512: subject.digest.sha512,
+    });
+  }
+  return { attestationUrl, attestations: verifiedSubjects };
+}
+
 export async function planRegistryPublications({
   packages,
   registryUrl = PUBLIC_REGISTRY_URL,
@@ -1196,6 +1358,24 @@ export async function planRegistryPublications({
       expectedIntegrity,
       expectedShasum,
     });
+    const attestations = dist.attestations;
+    invariant(
+      isObjectRecord(attestations),
+      `${pkg.name}: existing ${RELEASE_VERSION} is missing dist.attestations; cannot skip without npm provenance`,
+    );
+    invariant(
+      isObjectRecord(attestations.provenance) &&
+        attestations.provenance.predicateType === SLSA_PROVENANCE_PREDICATE_TYPE,
+      `${pkg.name}: existing dist.attestations.provenance must declare predicateType ${SLSA_PROVENANCE_PREDICATE_TYPE}`,
+    );
+    const provenance = await verifyNpmProvenance({
+      packageName: pkg.name,
+      version: RELEASE_VERSION,
+      expectedSha512: sha512Hex(tarballBytes),
+      attestationUrl: attestations.url,
+      registryUrl: registry,
+      fetchImpl,
+    });
     plan.push({
       name: pkg.name,
       version: RELEASE_VERSION,
@@ -1206,10 +1386,8 @@ export async function planRegistryPublications({
       sha256: actualSha256,
       integrity: expectedIntegrity,
       shasum: expectedShasum,
-      attestationUrl:
-        typeof dist.attestations?.url === "string" && isRegistryOriginUrl(dist.attestations.url, registry)
-          ? dist.attestations.url
-          : null,
+      attestationUrl: provenance.attestationUrl,
+      provenancePredicate: SLSA_PROVENANCE_PREDICATE_TYPE,
     });
   }
   return plan;

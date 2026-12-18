@@ -102,11 +102,12 @@ evidence, not a substitute for CI.
   inputs: `tag` (string, default `v1.0.0`), `publish_existing_release`
   (required boolean, default `false`), and `confirm_release` (string, default
   empty; must be exactly `v1.0.0` to authorize publishing existing assets).
-  - With the default `publish_existing_release=false`, the existing
-    build-only dry run is preserved: only `build-release` runs; `publish`,
-    `github-release`, and `publish-existing-release` are skipped, so a manual
-    dispatch never publishes npm packages or creates/updates a GitHub
-    Release.
+  - **Manual dry-run/build-only mode — only when `publish_existing_release=false`:**
+    with the default `publish_existing_release=false`, only `build-release`
+    runs; `publish`, `github-release`, and `publish-existing-release` are
+    skipped, so this mode never publishes npm packages or creates/updates a
+    GitHub Release. This build-only dry run does not apply when
+    `publish_existing_release=true`.
   - With `publish_existing_release=true`, only the isolated
     `publish-existing-release` job runs, and only on `refs/heads/main` with
     `tag=v1.0.0`, `confirm_release=v1.0.0`, and repository variable
@@ -116,19 +117,22 @@ evidence, not a substitute for CI.
     [Publishing existing v1.0.0 release assets](#publishing-existing-v100-release-assets-manual-no-rebuild).
 - The tag-push path for future releases is unchanged.
 - **Operator prerequisites for npm publication (external):**
-  1. Own/control the `@changeimpact` npm scope and the ten package names, and
-     **ensure the ten packages already exist on the npm registry** before
-     trusted publishers can be configured (`npm trust` requires an existing
-     package, write access, account-level 2FA, and npm >= 11.15.0). A
-     public-registry 404 is not proof a name is unclaimed. The 2026-12-17
-     preflight found all ten names returning HTTP 404 and no authenticated
-     local npm session, so the operator must first bootstrap the package
-     entries with their own authenticated npm CLI and 2FA (for example a
-     `0.0.0-stage` placeholder/bootstrap version, or an explicitly approved
-     manual first publish; never commit a token or use a long-lived CI
-     token). Then configure a trusted publisher for each package pointing at
-     GitHub repo `Aliahasan399/ChangeImpact`, workflow filename `release.yml`,
-     and **no environment** (the `publish-existing-release` job declares no
+  **Current verified status (2026-12-18):**
+  - All ten public package names already exist on the npm registry with public
+    placeholder version `0.0.0-stage` (`dist-tags.latest=0.0.0-stage`).
+  - Ten `0.0.1-bootstrap` staged submissions remain pending and untouched.
+    These are **staged submissions, not published package versions** — they are
+    not approved, published, or installable.
+  - No `1.0.0` version has been published yet.
+  - npm Trusted Publisher configuration for the ten packages remains
+    outstanding and must be configured by the operator.
+  - Repository variable `NPM_TRUSTED_PUBLISHING_ENABLED` remains unset.
+
+  The operator must:
+  1. Own/control the `@changeimpact` scope and configure a trusted publisher
+     for each of the ten existing package names pointing at GitHub repo
+     `Aliahasan399/ChangeImpact`, workflow filename `release.yml`, and **no
+     environment** (the `publish-existing-release` job declares no
      `environment:`). Per current npm trusted-publishing rules: a newly
      created trusted publisher configuration must complete its first
      successful publish within a **2-day window**; configurations created
@@ -138,9 +142,9 @@ evidence, not a substitute for CI.
      path) and `npm publish` (existing-release path) to succeed; trusted
      publishing requires npm >= 11.5.1 (the existing-release job pins npm
      `11.21.3`) on a GitHub-hosted runner; and no long-lived npm token or
-     `NODE_AUTH_TOKEN` is used (OIDC only). Pending `0.0.1-bootstrap` staged
-     submissions remain untouched — neither publication path approves or
-     publishes staged submissions. This cannot be done from this repository.
+     `NODE_AUTH_TOKEN` is used (OIDC only). Do not approve, reject, or modify
+     the ten pending `0.0.1-bootstrap` staged submissions as part of this
+     workflow. This configuration cannot be done from this repository.
      ([npm trusted publishing docs](https://docs.npmjs.com/trusted-publishers),
      [npm trust docs](https://docs.npmjs.com/cli/v11/commands/npm-trust))
   2. Set the GitHub repository Actions variable
@@ -151,14 +155,15 @@ evidence, not a substitute for CI.
      existing-release mode it is a hard job gate: if it is not `'true'`, no
      job runs (see below).
   3. For the existing `v1.0.0` release (tag `v1.0.0`, original run
-     `49985528305`), do **not** rerun the tag workflow after enabling the
-     variable: a tag-push rerun rebuilds the assets with the tag's old
-     workflow snapshot and `github-release` would `--clobber` release assets.
-     Instead, use the manual existing-release mode below, which publishes the
-     original immutable `v1.0.0` assets without rebuilding.
+     `49985528305`), use only the manual existing-release mode below. Do not
+     rerun the `v1.0.0` tag workflow for publication: a tag-push rerun
+     rebuilds the assets with the tag's old workflow snapshot and
+     `github-release` would `--clobber` release assets. The manual mode
+     publishes the original immutable `v1.0.0` assets without rebuilding.
   No npm account, token, or scope registration is performed by this
-  repository or its local verification. Until the prerequisite exists,
-  publication is reported as outstanding rather than claimed.
+  repository or its local verification. Until the trusted-publisher and
+  variable prerequisites exist, publication is reported as outstanding rather
+  than claimed.
 
 ### Publishing existing v1.0.0 release assets (manual, no rebuild)
 
@@ -188,8 +193,9 @@ the tag-push `publish` and `github-release` jobs are skipped because the
 event is a manual dispatch. If any gate fails, `publish-existing-release` is
 skipped and `build-release` is also skipped (the input is still `true`),
 while the tag-push jobs remain push-only — fail closed, with no build,
-publish, or release job. The default `false` input remains the build-only
-manual dry run described above.
+publish, or release job. The build-only manual dry run applies only when `publish_existing_release`
+is `false`; it is not a dry run of existing-release publication (which
+requires `true` and all gates above).
 
 The job runs on `ubuntu-latest` with a 20-minute timeout, job-level
 concurrency group `npm-publish-existing-v1.0.0` (`cancel-in-progress:
@@ -247,8 +253,19 @@ metadata for all ten packages. For each package:
   metadata must match name/version, `dist.integrity` (SHA-512 SRI) and
   `dist.shasum` (SHA-1) must match the original tarball, and the registry
   tarball downloaded from the registry origin must match the original
-  tarball's byte size, SHA-256, SHA-512 integrity, and SHA-1 shasum; the
-  package is then skipped.
+  tarball's byte size, SHA-256, SHA-512 integrity, and SHA-1 shasum. In
+  addition, npm provenance is mandatory before skip: `dist.attestations.url`
+  must be a valid URL on the registry origin,
+  `dist.attestations.provenance.predicateType` must be
+  `https://slsa.dev/provenance/v1`, and fetching the attestation endpoint must
+  return an `attestations` array containing a SLSA v1 entry whose bundle/DSSE
+  envelope and in-toto v1 statement are structurally valid and whose single
+  subject names the expected package PURL
+  (`pkg:npm/%40changeimpact/<name>@1.0.0`) with a SHA-512 subject digest equal
+  to the original tarball's SHA-512 hex digest. Missing, malformed, wrong
+  package, or wrong-digest provenance aborts preflight; the package is skipped
+  only after all checks pass. (Full Sigstore transparency-log verification for
+  consumers remains available through `npm audit signatures`.)
 
 Any mismatch, missing placeholder, uncertain or invalid metadata, unexpected
 published version, or conflicting `latest` aborts before the first publish.
@@ -275,10 +292,11 @@ explanation, and verification commands) is written to stdout and
 
 **Partial-publication recovery.** The manual mode is idempotent: if a run
 fails after some packages were published, rerun the same gated manual
-dispatch. The preflight skips every package whose existing `1.0.0` metadata
-and registry tarball match the original release exactly and publishes only
-the remaining packages in dependency order. A mismatching existing `1.0.0`
-still aborts rather than being overwritten.
+dispatch. The preflight skips every package whose existing `1.0.0` metadata,
+registry tarball, and verified SLSA provenance subject digest match the
+original release exactly and publishes only the remaining packages in
+dependency order. A mismatching existing `1.0.0` or missing/invalid provenance
+still aborts rather than being overwritten or skipped.
 
 **Provenance: original build vs npm publication.** The two attestations
 answer different questions:

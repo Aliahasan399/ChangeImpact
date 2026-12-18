@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (default boolean false: dry-run build-release only; boolean true: publish existing v1.0.0 release assets only)"
+        description: "Release tag to validate in build-only mode (publish_existing_release=false), or exact v1.0.0 when publish_existing_release=true"
         required: true
         default: "v1.0.0"
         type: string
