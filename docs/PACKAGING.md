@@ -258,14 +258,24 @@ metadata for all ten packages. For each package:
   must be a valid URL on the registry origin,
   `dist.attestations.provenance.predicateType` must be
   `https://slsa.dev/provenance/v1`, and fetching the attestation endpoint must
-  return an `attestations` array containing a SLSA v1 entry whose bundle/DSSE
-  envelope and in-toto v1 statement are structurally valid and whose single
+  return an `attestations` array containing a SLSA v1 entry whose single
   subject names the expected package PURL
   (`pkg:npm/%40changeimpact/<name>@1.0.0`) with a SHA-512 subject digest equal
-  to the original tarball's SHA-512 hex digest. Missing, malformed, wrong
-  package, or wrong-digest provenance aborts preflight; the package is skipped
-  only after all checks pass. (Full Sigstore transparency-log verification for
-  consumers remains available through `npm audit signatures`.)
+  to the original tarball's SHA-512 hex digest. The bundle is then
+  cryptographically verified using the official Sigstore verifier bundled with
+  npm CLI 11.21.3 (`sigstore@4.1.1` / `@sigstore/verify@3.1.1`, versions
+  asserted at runtime): DSSE signature over the payload, signing certificate
+  chain to the Sigstore TUF trusted root, expected Fulcio issuer
+  `https://token.actions.githubusercontent.com`, exact GitHub Actions identity
+  `https://github.com/Aliahasan399/ChangeImpact/.github/workflows/release.yml@refs/heads/main`,
+  and transparency-log inclusion/proof/body. Missing, malformed,
+  unsigned/incorrectly signed, untrusted, wrong-issuer/identity, invalid
+  transparency-log, wrong-package, or wrong-digest provenance aborts
+  preflight; the package is skipped only after all checks pass. (`npm audit
+  signatures` was evaluated; npm CLI 11.21.3's pacote path calls
+  `sigstore.verify` without certificate issuer/SAN policy, so the script calls
+  the same official verifier directly with the explicit policy above; consumers
+  should still run `npm audit signatures` as an independent verification.)
 
 Any mismatch, missing placeholder, uncertain or invalid metadata, unexpected
 published version, or conflicting `latest` aborts before the first publish.
@@ -285,7 +295,11 @@ each publish, the script polls the public registry and verifies `1.0.0`
 metadata (name, version, `latest=1.0.0`), tarball integrity/shasum/bytes,
 the registry tarball download hashes, and that `dist.attestations` is present
 on the registry origin with SLSA provenance
-(`https://slsa.dev/provenance`). A summary (immutable release identity,
+(`https://slsa.dev/provenance`). Post-publication verification applies the same
+cryptographic Sigstore verification (signature, TUF certificate chain, Fulcio
+issuer, exact GitHub Actions identity, transparency-log inclusion/proof, and
+in-toto package PURL/SHA-512 digest binding) to every newly published package,
+not only to packages skipped during recovery. A summary (immutable release identity,
 per-package action, tarball SHA-256, npm attestation link, provenance
 explanation, and verification commands) is written to stdout and
 `$GITHUB_STEP_SUMMARY`.

@@ -17,6 +17,8 @@ import {
   EXPECTED_NPM_VERSION,
   EXPECTED_PACKAGE_SHA256,
   EXPECTED_PLACEHOLDER_VERSION,
+  EXPECTED_PROVENANCE_IDENTITY_URI,
+  EXPECTED_PROVENANCE_ISSUER,
   EXPECTED_RELEASE_ASSET_INTEGRITY,
   EXPECTED_RELEASE_ASSETS,
   EXPECTED_RELEASE_COMMIT,
@@ -45,6 +47,7 @@ import {
   validateCliEnvironment,
   validateExistingReleaseAssets,
   verifyChecksumsFile,
+  verifyNpmProvenance,
   verifyReleaseIdentity,
   verifyRuntime,
 } from "../scripts/release/publish-existing-release.mjs";
@@ -1021,11 +1024,49 @@ async function simulateNpmPublish(options: {
   return { exitCode: 0, stdout: `+ ${name}@${version}\n`, stderr: "" };
 }
 
+interface MockSigstoreVerifier {
+  verify(bundle: unknown): Promise<unknown>;
+}
+
+function createValidSigstoreVerifier(calls: unknown[] = []): MockSigstoreVerifier {
+  return {
+    async verify(bundle: unknown): Promise<unknown> {
+      calls.push(bundle);
+      return {
+        identity: {
+          subjectAlternativeName: EXPECTED_PROVENANCE_IDENTITY_URI,
+          extensions: { issuer: EXPECTED_PROVENANCE_ISSUER },
+        },
+      };
+    },
+  };
+}
+
+function createFailingSigstoreVerifier(message: string): MockSigstoreVerifier {
+  return {
+    async verify(): Promise<unknown> {
+      throw new Error(message);
+    },
+  };
+}
+
+function createIdentitySigstoreVerifier(identity: {
+  subjectAlternativeName: string;
+  extensions?: { issuer?: string };
+}): MockSigstoreVerifier {
+  return {
+    async verify(): Promise<unknown> {
+      return { identity };
+    },
+  };
+}
+
 interface PipelineOptions {
   env?: Record<string, string | undefined>;
   failOnPackage?: string | null;
   verifyCliPackages?: (assetsDir: string) => Promise<void> | void;
   githubOverrides?: StubGitHubOverrides;
+  sigstoreVerifier?: MockSigstoreVerifier;
 }
 
 function createPipelineHarness(
@@ -1067,6 +1108,7 @@ function createPipelineHarness(
   };
   const github = createStubGitHubClient(fixture, options.githubOverrides);
   const defaultEnv = options.env ?? {};
+  const defaultSigstoreVerifier = options.sigstoreVerifier ?? createValidSigstoreVerifier();
 
   async function run(overrides: JsonRecord = {}) {
     const tempDir = makeTempDir("changeimpact-publish-run-");
@@ -1087,6 +1129,7 @@ function createPipelineHarness(
       sleep: async () => {},
       publishWorkflowRunUrl,
       publishSourceCommit,
+      sigstoreVerifier: defaultSigstoreVerifier,
       ...(options.verifyCliPackages === undefined
         ? {}
         : { verifyCliPackages: options.verifyCliPackages }),
@@ -1095,7 +1138,7 @@ function createPipelineHarness(
     return { result, assetsDir };
   }
 
-  return { fetchImpl, calls, state, github, run, env: defaultEnv };
+  return { fetchImpl, calls, state, github, run, env: defaultEnv, sigstoreVerifier: defaultSigstoreVerifier };
 }
 
 function fixtureTarballBytes(fixture: ReleaseFixture, packageName: string): Buffer {
@@ -1465,15 +1508,61 @@ describe("registry planning and trusted publication pipeline", () => {
         latest: RELEASE_VERSION,
       });
     }
-    const harness = createPipelineHarness(fixture, registry);
+    const verifiedBundles: unknown[] = [];
+    const harness = createPipelineHarness(fixture, registry, {
+      sigstoreVerifier: createValidSigstoreVerifier(verifiedBundles),
+    });
     const { result } = await harness.run();
     expect(result.plan.every((item: { action: string }) => item.action === "skip")).toBe(true);
     expect(result.results.every((item: { status: string }) => item.status === "skipped")).toBe(true);
     expect(result.results.map((item: { name: string }) => item.name)).toEqual(PUBLISH_ORDER);
+    expect(verifiedBundles).toHaveLength(10);
     expect(harness.calls).toEqual([]);
     expect(registry.uploads).toHaveLength(0);
     expect(registry.requests.some((request) => request.method === "PUT")).toBe(false);
     expect(harness.fetchImpl.origins()).toEqual([registry.origin]);
+  });
+
+  it("accepts the real registry v0.3 Sigstore bundle mediaType after cryptographic verification", async () => {
+    const fixture = buildReleaseFixture();
+    const registry = await startMockRegistry();
+    seedAllPlaceholders(registry);
+    const cliBytes = fixtureTarballBytes(fixture, "@changeimpact/cli");
+    const record = registry.seedRelease("@changeimpact/cli", cliBytes, {
+      latest: RELEASE_VERSION,
+    });
+    const endpoint = buildProvenanceAttestationResponse(
+      "@changeimpact/cli",
+      RELEASE_VERSION,
+      cliBytes,
+    );
+    const attestations = endpoint["attestations"];
+    if (!Array.isArray(attestations)) throw new Error("fixture endpoint lost attestations");
+    const slsaEntry = attestations.find(
+      (entry) => isRecord(entry) && entry["predicateType"] === "https://slsa.dev/provenance/v1",
+    );
+    if (!isRecord(slsaEntry) || !isRecord(slsaEntry["bundle"])) {
+      throw new Error("fixture endpoint lost SLSA bundle");
+    }
+    slsaEntry["bundle"]["mediaType"] = "application/vnd.dev.sigstore.bundle.v0.3+json";
+    registry.setAttestationEndpoint(record.attestationUrl, { status: 200, body: endpoint });
+    const fetchImpl = createLocalhostFetch(registry);
+    const verified = await verifyNpmProvenance({
+      packageName: "@changeimpact/cli",
+      version: RELEASE_VERSION,
+      expectedSha512: sha512Hex(cliBytes),
+      attestationUrl: record.attestationUrl,
+      registryUrl: registry.url,
+      fetchImpl,
+      sigstoreVerifier: createValidSigstoreVerifier(),
+    });
+    expect(verified.attestations[0]?.subjectName).toBe(
+      "pkg:npm/%40changeimpact/cli@1.0.0",
+    );
+    expect(verified.attestations[0]?.certificateIdentity).toBe(
+      EXPECTED_PROVENANCE_IDENTITY_URI,
+    );
+    expect(verified.attestations[0]?.certificateIssuer).toBe(EXPECTED_PROVENANCE_ISSUER);
   });
 
   it("existing matching package without npm provenance metadata aborts with zero publishes", async () => {
@@ -1659,6 +1748,156 @@ describe("registry planning and trusted publication pipeline", () => {
     expect(registry.packages.get("@changeimpact/engine")?.["dist-tags"].latest).toBe(
       EXPECTED_PLACEHOLDER_VERSION,
     );
+  });
+
+  it("existing matching package with invalid DSSE signature aborts with zero publishes", async () => {
+    const fixture = buildReleaseFixture();
+    const registry = await startMockRegistry();
+    seedAllPlaceholders(registry);
+    registry.seedRelease("@changeimpact/cli", fixtureTarballBytes(fixture, "@changeimpact/cli"), {
+      latest: RELEASE_VERSION,
+    });
+    const harness = createPipelineHarness(fixture, registry, {
+      sigstoreVerifier: createFailingSigstoreVerifier(
+        "SIGNATURE_ERROR: signature verification failed",
+      ),
+    });
+    await expect(harness.run()).rejects.toThrow(
+      /npm SLSA provenance cryptographic verification failed: SIGNATURE_ERROR: signature verification failed/u,
+    );
+    expect(harness.calls).toEqual([]);
+    expect(registry.uploads).toHaveLength(0);
+    expect(registry.requests.some((request) => request.method === "PUT")).toBe(false);
+  });
+
+  it("existing matching package with untrusted signing certificate aborts with zero publishes", async () => {
+    const fixture = buildReleaseFixture();
+    const registry = await startMockRegistry();
+    seedAllPlaceholders(registry);
+    registry.seedRelease("@changeimpact/cli", fixtureTarballBytes(fixture, "@changeimpact/cli"), {
+      latest: RELEASE_VERSION,
+    });
+    const harness = createPipelineHarness(fixture, registry, {
+      sigstoreVerifier: createFailingSigstoreVerifier(
+        "CERTIFICATE_ERROR: no trusted certificate path found",
+      ),
+    });
+    await expect(harness.run()).rejects.toThrow(
+      /npm SLSA provenance cryptographic verification failed: CERTIFICATE_ERROR: no trusted certificate path found/u,
+    );
+    expect(harness.calls).toEqual([]);
+    expect(registry.uploads).toHaveLength(0);
+    expect(registry.requests.some((request) => request.method === "PUT")).toBe(false);
+  });
+
+  it("existing matching package with missing or invalid transparency-log proof aborts with zero publishes", async () => {
+    const fixture = buildReleaseFixture();
+    const registry = await startMockRegistry();
+    seedAllPlaceholders(registry);
+    registry.seedRelease("@changeimpact/cli", fixtureTarballBytes(fixture, "@changeimpact/cli"), {
+      latest: RELEASE_VERSION,
+    });
+    const harness = createPipelineHarness(fixture, registry, {
+      sigstoreVerifier: createFailingSigstoreVerifier(
+        "TLOG_ERROR: expected 1 tlog entries, got 0",
+      ),
+    });
+    await expect(harness.run()).rejects.toThrow(
+      /npm SLSA provenance cryptographic verification failed: TLOG_ERROR: expected 1 tlog entries, got 0/u,
+    );
+    expect(harness.calls).toEqual([]);
+    expect(registry.uploads).toHaveLength(0);
+    expect(registry.requests.some((request) => request.method === "PUT")).toBe(false);
+  });
+
+  it("existing matching package with wrong certificate issuer aborts with zero publishes", async () => {
+    const fixture = buildReleaseFixture();
+    const registry = await startMockRegistry();
+    seedAllPlaceholders(registry);
+    registry.seedRelease("@changeimpact/cli", fixtureTarballBytes(fixture, "@changeimpact/cli"), {
+      latest: RELEASE_VERSION,
+    });
+    const harness = createPipelineHarness(fixture, registry, {
+      sigstoreVerifier: createIdentitySigstoreVerifier({
+        subjectAlternativeName: EXPECTED_PROVENANCE_IDENTITY_URI,
+        extensions: { issuer: "https://accounts.google.com" },
+      }),
+    });
+    await expect(harness.run()).rejects.toThrow(
+      /Sigstore certificate issuer mismatch: expected https:\/\/token\.actions\.githubusercontent\.com/u,
+    );
+    expect(harness.calls).toEqual([]);
+    expect(registry.uploads).toHaveLength(0);
+    expect(registry.requests.some((request) => request.method === "PUT")).toBe(false);
+  });
+
+  it("existing matching package with wrong GitHub identity aborts with zero publishes", async () => {
+    const fixture = buildReleaseFixture();
+    const registry = await startMockRegistry();
+    seedAllPlaceholders(registry);
+    registry.seedRelease("@changeimpact/cli", fixtureTarballBytes(fixture, "@changeimpact/cli"), {
+      latest: RELEASE_VERSION,
+    });
+    const harness = createPipelineHarness(fixture, registry, {
+      sigstoreVerifier: createIdentitySigstoreVerifier({
+        subjectAlternativeName:
+          "https://github.com/Aliahasan399/Other/.github/workflows/release.yml@refs/heads/main",
+        extensions: { issuer: EXPECTED_PROVENANCE_ISSUER },
+      }),
+    });
+    await expect(harness.run()).rejects.toThrow(
+      /Sigstore certificate identity mismatch/u,
+    );
+    expect(harness.calls).toEqual([]);
+    expect(registry.uploads).toHaveLength(0);
+    expect(registry.requests.some((request) => request.method === "PUT")).toBe(false);
+  });
+
+  it("correct provenance but wrong registry tarball bytes aborts with zero publishes", async () => {
+    const fixture = buildReleaseFixture();
+    const registry = await startMockRegistry();
+    seedAllPlaceholders(registry);
+    const expectedBytes = fixtureTarballBytes(fixture, "@changeimpact/cli");
+    const tamperedBytes = Buffer.from("tampered registry tarball bytes", "utf8");
+    const record = registry.seedRelease("@changeimpact/cli", tamperedBytes, {
+      integrity: sha512Sri(expectedBytes),
+      shasum: sha1Hex(expectedBytes),
+      latest: RELEASE_VERSION,
+    });
+    registry.setAttestationEndpoint(record.attestationUrl, {
+      status: 200,
+      body: buildProvenanceAttestationResponse(
+        "@changeimpact/cli",
+        RELEASE_VERSION,
+        expectedBytes,
+      ),
+    });
+    const harness = createPipelineHarness(fixture, registry);
+    await expect(harness.run()).rejects.toThrow(
+      /@changeimpact\/cli: registry tarball size mismatch|@changeimpact\/cli: registry tarball SHA-256 mismatch/u,
+    );
+    expect(harness.calls).toEqual([]);
+    expect(registry.uploads).toHaveLength(0);
+    expect(registry.requests.some((request) => request.method === "PUT")).toBe(false);
+  });
+
+  it("invalid attestation during post-publication verification aborts all remaining publications", async () => {
+    const fixture = buildReleaseFixture();
+    const registry = await startMockRegistry();
+    seedAllPlaceholders(registry);
+    const harness = createPipelineHarness(fixture, registry, {
+      sigstoreVerifier: createFailingSigstoreVerifier(
+        "SIGNATURE_ERROR: simulated signature verification failure",
+      ),
+    });
+    await expect(harness.run()).rejects.toThrow(
+      /@changeimpact\/core: npm SLSA provenance cryptographic verification failed: SIGNATURE_ERROR: simulated signature verification failure/u,
+    );
+    expect(harness.calls).toHaveLength(1);
+    expect(registry.uploads.map((upload) => upload.name)).toEqual(["@changeimpact/core"]);
+    for (const name of PUBLISH_ORDER.slice(1)) {
+      expect(registry.packages.get(name)?.versions[RELEASE_VERSION], name).toBeUndefined();
+    }
   });
 
   it("publishes core first, verifies provenance, and records its attestation URL", async () => {

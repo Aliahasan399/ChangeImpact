@@ -17,10 +17,14 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   readdirSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
+import { createRequire } from "node:module";
+import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, URL } from "node:url";
@@ -50,6 +54,10 @@ export const EXPECTED_REPOSITORY_URL =
 export const PROVENANCE_DISTINCTION_STATEMENT =
   "npm provenance identifies this publication workflow execution. The original build origin is established by the GitHub artifact attestation for release v1.0.0. Consumers should verify both attestations and connect them using the package tarball digest.";
 export const SLSA_PROVENANCE_PREDICATE_TYPE = "https://slsa.dev/provenance/v1";
+export const EXPECTED_PROVENANCE_ISSUER = "https://token.actions.githubusercontent.com";
+export const EXPECTED_PROVENANCE_IDENTITY_URI = `https://github.com/${EXPECTED_REPOSITORY}/.github/workflows/release.yml@refs/heads/main`;
+export const EXPECTED_SIGSTORE_VERSION = "4.1.1";
+export const EXPECTED_SIGSTORE_VERIFY_VERSION = "3.1.1";
 
 export const PUBLISH_ORDER = Object.freeze(CLI_CLOSURE.map((entry) => entry.name));
 
@@ -1104,7 +1112,8 @@ function decodeDssEStatement(entry, packageName) {
   invariant(isObjectRecord(bundle), `${packageName}: npm SLSA attestation is missing bundle`);
   invariant(
     typeof bundle.mediaType === "string" &&
-      bundle.mediaType.startsWith("application/vnd.dev.sigstore.bundle+json"),
+      (/^application\/vnd\.dev\.sigstore\.bundle\+json;version=\d\.\d/u.test(bundle.mediaType) ||
+        /^application\/vnd\.dev\.sigstore\.bundle\.v\d\.\d\+json/u.test(bundle.mediaType)),
     `${packageName}: npm SLSA attestation bundle mediaType is invalid`,
   );
   invariant(
@@ -1145,23 +1154,187 @@ function decodeDssEStatement(entry, packageName) {
   return statement;
 }
 
+function escapeRegExp(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+}
+
+function readPackageVersion(packageJsonPath, label) {
+  if (!existsSync(packageJsonPath)) {
+    throw new Error(`${label} package.json not found at ${packageJsonPath}`);
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(readFileSync(packageJsonPath, "utf8"));
+  } catch (error) {
+    throw new Error(`failed to parse ${label} package.json`, { cause: error });
+  }
+  if (!isObjectRecord(parsed) || typeof parsed.version !== "string") {
+    throw new Error(`${label} package.json has no valid version`);
+  }
+  return parsed.version;
+}
+
+export function resolveNpmInstallationRoot(execPath = process.execPath) {
+  const execDir = path.dirname(path.resolve(execPath));
+  const candidates = [
+    path.join(execDir, "node_modules", "npm"),
+    path.resolve(execDir, "..", "lib", "node_modules", "npm"),
+    path.join(execDir, "lib", "node_modules", "npm"),
+  ];
+  for (const candidate of candidates) {
+    if (existsSync(path.join(candidate, "package.json"))) return candidate;
+  }
+  throw new Error(`could not locate the npm installation bundled with ${String(execPath)}`);
+}
+
+/**
+ * Creates the official Sigstore verifier bundled with npm CLI 11.21.3 (Node
+ * 24.24.0). `npm audit signatures` itself calls sigstore.verify without a
+ * certificate issuer/SAN policy, so this wrapper invokes the same official
+ * `sigstore` verifier (`sigstore@4.1.1`, `@sigstore/verify@3.1.1`) with an
+ * explicit Fulcio issuer and exact GitHub Actions workflow identity policy.
+ * Versions are pinned and asserted at runtime; TUF metadata is fetched and
+ * validated against the built-in Sigstore trust root via @sigstore/tuf.
+ */
+export async function createOfficialSigstoreVerifier({
+  npmRoot,
+  tufCachePath,
+  identityUri = EXPECTED_PROVENANCE_IDENTITY_URI,
+  issuer = EXPECTED_PROVENANCE_ISSUER,
+} = {}) {
+  const resolvedNpmRoot = npmRoot ?? resolveNpmInstallationRoot();
+  const npmVersion = readPackageVersion(path.join(resolvedNpmRoot, "package.json"), "npm");
+  invariant(
+    npmVersion === EXPECTED_NPM_VERSION,
+    `npm CLI ${EXPECTED_NPM_VERSION} is required for Sigstore verification, found ${npmVersion}`,
+  );
+  const sigstoreRoot = path.join(resolvedNpmRoot, "node_modules", "sigstore");
+  const sigstoreVersion = readPackageVersion(
+    path.join(sigstoreRoot, "package.json"),
+    "bundled sigstore",
+  );
+  invariant(
+    sigstoreVersion === EXPECTED_SIGSTORE_VERSION,
+    `bundled sigstore ${EXPECTED_SIGSTORE_VERSION} is required, found ${sigstoreVersion}`,
+  );
+  const verifyPackageCandidates = [
+    path.join(resolvedNpmRoot, "node_modules", "@sigstore", "verify", "package.json"),
+    path.join(sigstoreRoot, "node_modules", "@sigstore", "verify", "package.json"),
+  ];
+  const verifyPackagePath = verifyPackageCandidates.find((candidate) => existsSync(candidate));
+  invariant(
+    verifyPackagePath !== undefined,
+    "could not locate bundled @sigstore/verify package.json",
+  );
+  const verifyVersion = readPackageVersion(verifyPackagePath, "bundled @sigstore/verify");
+  invariant(
+    verifyVersion === EXPECTED_SIGSTORE_VERIFY_VERSION,
+    `bundled @sigstore/verify ${EXPECTED_SIGSTORE_VERIFY_VERSION} is required, found ${verifyVersion}`,
+  );
+  invariant(
+    typeof identityUri === "string" && identityUri.length > 0,
+    "Sigstore certificate identity URI policy must be a non-empty string",
+  );
+  invariant(
+    typeof issuer === "string" && issuer.length > 0,
+    "Sigstore certificate issuer policy must be a non-empty string",
+  );
+  const requireFromNpm = createRequire(path.join(resolvedNpmRoot, "package.json"));
+  let sigstore;
+  try {
+    sigstore = requireFromNpm("sigstore");
+  } catch (error) {
+    throw new Error("failed to load the official sigstore verifier bundled with npm", {
+      cause: error,
+    });
+  }
+  invariant(
+    isObjectRecord(sigstore) && typeof sigstore.createVerifier === "function",
+    "bundled sigstore module does not expose createVerifier()",
+  );
+  const ownsTufCache = tufCachePath === undefined;
+  const resolvedTufCachePath =
+    tufCachePath ?? mkdtempSync(path.join(os.tmpdir(), "changeimpact-sigstore-tuf-"));
+  let verifier;
+  try {
+    verifier = await sigstore.createVerifier({
+      tufCachePath: resolvedTufCachePath,
+      tufForceCache: false,
+      certificateIssuer: issuer,
+      certificateIdentityURI: `^${escapeRegExp(identityUri)}$`,
+      retry: { retries: 2 },
+      timeout: 20_000,
+    });
+  } catch (error) {
+    if (ownsTufCache) rmSync(resolvedTufCachePath, { recursive: true, force: true });
+    throw new Error(
+      `failed to initialize official Sigstore verifier with TUF trust root: ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error },
+    );
+  }
+  return {
+    async verify(bundle) {
+      return await verifier.verify(bundle);
+    },
+    cleanup() {
+      if (ownsTufCache) rmSync(resolvedTufCachePath, { recursive: true, force: true });
+    },
+  };
+}
+
 /**
  * Verifies the actual npm registry attestation endpoint response structure
  * (observed from registry.npmjs.org): `{ attestations: [{ predicateType,
- * bundle: { mediaType, verificationMaterial, dsseEnvelope } }] }`, where the
- * SLSA v1 entry's DSSE payload is a base64 in-toto statement whose single
- * subject names the expected package PURL and binds the expected SHA-512
- * tarball digest. Structural bundle/signature checks fail closed; full Sigstore
- * transparency-log verification is additionally provided by `npm audit
- * signatures` for consumers.
+ * bundle: { mediaType, verificationMaterial, dsseEnvelope } }] }`. The SLSA
+ * v1 entry is cryptographically verified using npm's official Sigstore
+ * verifier: DSSE signature, certificate chain to the trusted Sigstore TUF
+ * root, Fulcio issuer, GitHub Actions workflow identity, and transparency-log
+ * inclusion/body. The decoded in-toto v1 statement must have exactly one
+ * subject naming the expected package PURL with the expected SHA-512 digest.
  */
-export async function verifyNpmProvenance({
+export async function verifyNpmProvenance(options) {
+  const {
+    sigstoreVerifier,
+    tufCachePath,
+    expectedIdentityUri = EXPECTED_PROVENANCE_IDENTITY_URI,
+    expectedIssuer = EXPECTED_PROVENANCE_ISSUER,
+  } = options;
+  let verifier = sigstoreVerifier;
+  let ownsVerifier = false;
+  if (verifier === undefined) {
+    verifier = await createOfficialSigstoreVerifier({
+      tufCachePath,
+      identityUri: expectedIdentityUri,
+      issuer: expectedIssuer,
+    });
+    ownsVerifier = true;
+  }
+  invariant(
+    isObjectRecord(verifier) && typeof verifier.verify === "function",
+    "an injected Sigstore verifier with verify() is required",
+  );
+  try {
+    return await verifyNpmProvenanceWithVerifier({
+      ...options,
+      sigstoreVerifier: verifier,
+      expectedIdentityUri,
+      expectedIssuer,
+    });
+  } finally {
+    if (ownsVerifier && typeof verifier.cleanup === "function") verifier.cleanup();
+  }
+}
+
+async function verifyNpmProvenanceWithVerifier({
   packageName,
   version = RELEASE_VERSION,
   expectedSha512,
   attestationUrl,
   registryUrl = PUBLIC_REGISTRY_URL,
   fetchImpl = fetch,
+  sigstoreVerifier,
+  expectedIdentityUri,
+  expectedIssuer,
 }) {
   const registry = normalizeRegistryUrl(registryUrl);
   invariant(
@@ -1238,10 +1411,33 @@ export async function verifyNpmProvenance({
       isObjectRecord(subject.digest) && subject.digest.sha512 === expectedSha512,
       `${packageName}: npm SLSA provenance subject SHA-512 digest does not match the expected package artifact digest`,
     );
+    let signer;
+    try {
+      signer = await sigstoreVerifier.verify(entry.bundle);
+    } catch (error) {
+      throw new Error(
+        `${packageName}: npm SLSA provenance cryptographic verification failed: ${error instanceof Error ? error.message : String(error)}`,
+        { cause: error },
+      );
+    }
+    invariant(
+      isObjectRecord(signer) && isObjectRecord(signer.identity),
+      `${packageName}: Sigstore verifier returned no signer identity`,
+    );
+    invariant(
+      signer.identity.subjectAlternativeName === expectedIdentityUri,
+      `${packageName}: Sigstore certificate identity mismatch: expected ${expectedIdentityUri}, found ${String(signer.identity.subjectAlternativeName)}`,
+    );
+    invariant(
+      signer.identity.extensions?.issuer === expectedIssuer,
+      `${packageName}: Sigstore certificate issuer mismatch: expected ${expectedIssuer}, found ${String(signer.identity.extensions?.issuer)}`,
+    );
     verifiedSubjects.push({
       predicateType: statement.predicateType,
       subjectName: subject.name,
       subjectDigestSha512: subject.digest.sha512,
+      certificateIssuer: signer.identity.extensions.issuer,
+      certificateIdentity: signer.identity.subjectAlternativeName,
     });
   }
   return { attestationUrl, attestations: verifiedSubjects };
@@ -1251,6 +1447,10 @@ export async function planRegistryPublications({
   packages,
   registryUrl = PUBLIC_REGISTRY_URL,
   fetchImpl = fetch,
+  sigstoreVerifier,
+  expectedIdentityUri = EXPECTED_PROVENANCE_IDENTITY_URI,
+  expectedIssuer = EXPECTED_PROVENANCE_ISSUER,
+  tufCachePath,
 }) {
   invariant(Array.isArray(packages) && packages.length === CLI_CLOSURE.length, "exactly ten validated packages are required");
   const registry = normalizeRegistryUrl(registryUrl);
@@ -1270,6 +1470,7 @@ export async function planRegistryPublications({
     invariant(actualSha256 === pkg.sha256, `${pkg.name}: local tarball SHA-256 changed`);
     const expectedIntegrity = sha512Sri(tarballBytes);
     const expectedShasum = sha1Hex(tarballBytes);
+    const expectedSha512 = sha512Hex(tarballBytes);
     const { packument } = await fetchPublicPackument(pkg.name, registry, fetchImpl);
     invariant(
       packument.name === undefined || packument.name === pkg.name,
@@ -1311,6 +1512,7 @@ export async function planRegistryPublications({
         tarballPath,
         bytes: actualBytes,
         sha256: actualSha256,
+        sha512: expectedSha512,
         integrity: expectedIntegrity,
         shasum: expectedShasum,
         attestationUrl: null,
@@ -1371,10 +1573,14 @@ export async function planRegistryPublications({
     const provenance = await verifyNpmProvenance({
       packageName: pkg.name,
       version: RELEASE_VERSION,
-      expectedSha512: sha512Hex(tarballBytes),
+      expectedSha512,
       attestationUrl: attestations.url,
       registryUrl: registry,
       fetchImpl,
+      sigstoreVerifier,
+      expectedIdentityUri,
+      expectedIssuer,
+      tufCachePath,
     });
     plan.push({
       name: pkg.name,
@@ -1384,6 +1590,7 @@ export async function planRegistryPublications({
       tarballPath,
       bytes: actualBytes,
       sha256: actualSha256,
+      sha512: expectedSha512,
       integrity: expectedIntegrity,
       shasum: expectedShasum,
       attestationUrl: provenance.attestationUrl,
@@ -1399,8 +1606,13 @@ export async function verifyPublishedPackage({
   expectedSha256,
   expectedIntegrity,
   expectedShasum,
+  expectedSha512,
   registryUrl = PUBLIC_REGISTRY_URL,
   fetchImpl = fetch,
+  sigstoreVerifier,
+  expectedIdentityUri = EXPECTED_PROVENANCE_IDENTITY_URI,
+  expectedIssuer = EXPECTED_PROVENANCE_ISSUER,
+  tufCachePath,
   attempts = 8,
   delayMs = 1000,
   sleep = delay,
@@ -1467,32 +1679,42 @@ export async function verifyPublishedPackage({
 
     const attestations = dist.attestations;
     invariant(
-      attestations !== null && typeof attestations === "object" && !Array.isArray(attestations),
+      isObjectRecord(attestations),
       `${packageName}: published metadata is missing dist.attestations`,
     );
     invariant(
-      typeof attestations.url === "string" && isRegistryOriginUrl(attestations.url, registry),
-      `${packageName}: dist.attestations.url must be a valid URL on the configured registry origin`,
+      isObjectRecord(attestations.provenance) &&
+        attestations.provenance.predicateType === SLSA_PROVENANCE_PREDICATE_TYPE,
+      `${packageName}: dist.attestations.provenance must declare predicateType ${SLSA_PROVENANCE_PREDICATE_TYPE}`,
     );
-    const provenance = attestations.provenance;
+    const subjectSha512 = expectedSha512 ?? sha512Hex(registryBytes);
+    const provenance = await verifyNpmProvenance({
+      packageName,
+      version: RELEASE_VERSION,
+      expectedSha512: subjectSha512,
+      attestationUrl: attestations.url,
+      registryUrl: registry,
+      fetchImpl,
+      sigstoreVerifier,
+      expectedIdentityUri,
+      expectedIssuer,
+      tufCachePath,
+    });
+    const verifiedAttestation = provenance.attestations[0];
     invariant(
-      provenance !== undefined &&
-        provenance !== null &&
-        JSON.stringify(provenance).includes("https://slsa.dev/provenance"),
-      `${packageName}: dist.attestations.provenance must contain https://slsa.dev/provenance`,
+      verifiedAttestation !== undefined,
+      `${packageName}: npm SLSA provenance verification returned no subject`,
     );
-    const predicateType =
-      typeof provenance === "object" && typeof provenance.predicateType === "string"
-        ? provenance.predicateType
-        : "https://slsa.dev/provenance";
     return {
       name: packageName,
       version: RELEASE_VERSION,
       integrity: expectedIntegrity,
       shasum: expectedShasum,
       tarball: dist.tarball,
-      attestationUrl: attestations.url,
-      provenancePredicate: predicateType,
+      attestationUrl: provenance.attestationUrl,
+      provenancePredicate: verifiedAttestation.predicateType,
+      provenanceIdentity: verifiedAttestation.certificateIdentity,
+      provenanceIssuer: verifiedAttestation.certificateIssuer,
     };
   }
   throw lastMissingError ?? new Error(`${packageName}: post-publish verification failed`);
@@ -1553,7 +1775,7 @@ export function generateProvenanceSummary({
     "## Original build provenance vs npm publication provenance",
     "",
     `- **Original build provenance:** the GitHub artifact attestation from the original tag build (workflow run \`${originalBuildRunId}\`) establishes that the release assets were built from tag \`${releaseTag}\` at commit \`${sourceCommit}\`. The original build origin is established by this GitHub artifact attestation for release v1.0.0.`,
-    "- **npm publication provenance:** the npm attestations linked above are generated by this separate manual publication workflow execution. They identify the publication workflow run and main commit, not the original tag build.",
+    "- **npm publication provenance:** the npm attestations linked above are generated by this separate manual publication workflow execution. They identify the publication workflow run and main commit, not the original tag build. The script cryptographically verifies each SLSA provenance bundle with the official Sigstore verifier bundled with npm 11.21.3 (`sigstore@4.1.1` / `@sigstore/verify@3.1.1`): DSSE signature, Sigstore TUF certificate chain, Fulcio issuer, exact GitHub Actions workflow identity, transparency-log inclusion/proof, and in-toto subject package/digest binding.",
     `- ${PROVENANCE_DISTINCTION_STATEMENT}`,
     "",
     "## Verification commands",
@@ -1615,10 +1837,28 @@ export async function publishExistingRelease(options = {}) {
     cwd: options.cwd,
     verifyCliPackages: options.verifyCliPackages,
   });
+  const expectedIdentityUri =
+    options.expectedProvenanceIdentityUri ?? EXPECTED_PROVENANCE_IDENTITY_URI;
+  const expectedIssuer =
+    options.expectedProvenanceIssuer ?? EXPECTED_PROVENANCE_ISSUER;
+  let sigstoreVerifier = options.sigstoreVerifier;
+  let ownsSigstoreVerifier = false;
+  if (sigstoreVerifier === undefined) {
+    sigstoreVerifier = await createOfficialSigstoreVerifier({
+      tufCachePath: options.sigstoreTufCachePath,
+      identityUri: expectedIdentityUri,
+      issuer: expectedIssuer,
+    });
+    ownsSigstoreVerifier = true;
+  }
   const plan = await planRegistryPublications({
     packages: validation.packages,
     registryUrl,
     fetchImpl,
+    sigstoreVerifier,
+    expectedIdentityUri,
+    expectedIssuer,
+    tufCachePath: options.sigstoreTufCachePath,
   });
 
   const publishEnv = createSubprocessEnv(env);
@@ -1649,8 +1889,13 @@ export async function publishExistingRelease(options = {}) {
       expectedSha256: item.sha256,
       expectedIntegrity: item.integrity,
       expectedShasum: item.shasum,
+      expectedSha512: item.sha512,
       registryUrl,
       fetchImpl,
+      sigstoreVerifier,
+      expectedIdentityUri,
+      expectedIssuer,
+      tufCachePath: options.sigstoreTufCachePath,
       attempts: options.publishVerificationAttempts ?? 6,
       delayMs: options.publishVerificationDelayMs ?? 1000,
       sleep: options.sleep,
@@ -1661,6 +1906,8 @@ export async function publishExistingRelease(options = {}) {
       verified: true,
       attestationUrl: verified.attestationUrl,
       provenancePredicate: verified.provenancePredicate,
+      provenanceIdentity: verified.provenanceIdentity,
+      provenanceIssuer: verified.provenanceIssuer,
     });
   }
 
@@ -1674,6 +1921,9 @@ export async function publishExistingRelease(options = {}) {
     plan,
     results,
   });
+  if (ownsSigstoreVerifier && typeof sigstoreVerifier.cleanup === "function") {
+    sigstoreVerifier.cleanup();
+  }
 
   return {
     assetsDir,
