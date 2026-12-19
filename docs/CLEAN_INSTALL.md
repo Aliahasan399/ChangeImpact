@@ -29,15 +29,16 @@ changeimpact --help
 
 Or run without a global install: `npx --yes @changeimpact/cli@1.0.0 --version`.
 
-> **Publication prerequisite:** The ten public package names exist on npm with
-> public `0.0.0-stage` placeholders; ten `0.0.1-bootstrap` staged submissions
-> remain pending and untouched (staged submissions, not published package
-> versions); and no `1.0.0` version has been published yet. npm Trusted
-> Publisher configuration and the repository variable
-> `NPM_TRUSTED_PUBLISHING_ENABLED` remain outstanding. See
-> [PACKAGING.md](PACKAGING.md), including the manually gated no-rebuild mode
-> for publishing the existing `v1.0.0` release assets. Until publication
-> occurs, use the clean-room tarball verification below.
+> **Publication prerequisite:** `@changeimpact/core@1.0.0` is publicly visible
+> on npm with verified provenance; the remaining nine packages still expose
+> only the public `0.0.0-stage` placeholder, and ten `0.0.1-bootstrap` staged
+> submissions remain pending and untouched (staged submissions, not published
+> package versions). Finish publishing the remaining nine with the manually
+> gated no-rebuild mode in [PACKAGING.md](PACKAGING.md), which waits for npm's
+> publish-time malware-scanning visibility delay, verifies and skips the
+> visible core, and publishes the remaining packages in dependency order.
+> Until all ten `1.0.0` packages are visible, use the clean-room tarball
+> verification below.
 
 ## Verify a sample repository
 

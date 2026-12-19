@@ -59,6 +59,33 @@ export const EXPECTED_PROVENANCE_IDENTITY_URI = `https://github.com/${EXPECTED_R
 export const EXPECTED_SIGSTORE_VERSION = "4.1.1";
 export const EXPECTED_SIGSTORE_VERIFY_VERSION = "3.1.1";
 
+// npm publish-time malware scanning can delay a newly published version from
+// becoming publicly visible (metadata and tarball) by several minutes. Poll in
+// bounded steps and fail closed if visibility cannot be verified in time.
+export const PUBLISH_VISIBILITY_TIMEOUT_MS = 30 * 60 * 1000;
+export const PUBLISH_VISIBILITY_INITIAL_DELAY_MS = 15 * 1000;
+export const PUBLISH_VISIBILITY_MAX_DELAY_MS = 120 * 1000;
+
+export function parseVisibilityTimeoutMs(
+  value,
+  fallback = PUBLISH_VISIBILITY_TIMEOUT_MS,
+) {
+  if (value === undefined || value === null || String(value).trim() === "") {
+    return fallback;
+  }
+  const text = String(value).trim();
+  invariant(
+    /^[0-9]+$/u.test(text),
+    `PUBLISH_VISIBILITY_TIMEOUT_MS must be a positive integer number of milliseconds, found ${String(value)}`,
+  );
+  const parsed = Number(text);
+  invariant(
+    Number.isSafeInteger(parsed) && parsed > 0,
+    `PUBLISH_VISIBILITY_TIMEOUT_MS must be a positive integer number of milliseconds, found ${String(value)}`,
+  );
+  return parsed;
+}
+
 export const PUBLISH_ORDER = Object.freeze(CLI_CLOSURE.map((entry) => entry.name));
 
 export const EXPECTED_PACKAGE_SHA256 = Object.freeze({
@@ -1068,6 +1095,179 @@ async function fetchRegistryTarball(tarballUrl, registryUrl, fetchImpl) {
   return Buffer.from(await response.arrayBuffer());
 }
 
+function readResponseHeader(response, name) {
+  const headers = response?.headers;
+  if (headers === null || headers === undefined) return null;
+  if (typeof headers.get === "function") {
+    const value = headers.get(name);
+    return typeof value === "string" ? value : null;
+  }
+  if (typeof headers === "object") {
+    for (const [key, value] of Object.entries(headers)) {
+      if (key.toLowerCase() === name && typeof value === "string") return value;
+    }
+  }
+  return null;
+}
+
+function parseRetryAfterMs(headerValue, nowMs) {
+  if (typeof headerValue !== "string") return null;
+  const trimmed = headerValue.trim();
+  if (trimmed.length === 0) return null;
+  if (/^[0-9]+$/u.test(trimmed)) {
+    const seconds = Number(trimmed);
+    if (!Number.isFinite(seconds)) return Number.MAX_SAFE_INTEGER;
+    return Math.min(Number.MAX_SAFE_INTEGER, Math.floor(seconds * 1000));
+  }
+  const timestamp = Date.parse(trimmed);
+  if (!Number.isFinite(timestamp)) return null;
+  return Math.max(0, Math.floor(timestamp - nowMs));
+}
+
+function readRetryAfterMs(response, nowMs) {
+  return parseRetryAfterMs(readResponseHeader(response, "retry-after"), nowMs);
+}
+
+function isTransientRegistryStatus(status) {
+  return status === 429 || (status >= 500 && status <= 599);
+}
+
+async function fetchPackumentForVisibility({
+  packageName,
+  registry,
+  fetchImpl,
+  now,
+}) {
+  const url = registryPackumentUrl(registry, packageName);
+  let response;
+  try {
+    response = await fetchImpl(url, {
+      method: "GET",
+      headers: { Accept: "application/json" },
+      redirect: "manual",
+    });
+  } catch (error) {
+    return {
+      ready: false,
+      retryAfterMs: null,
+      reason: `${packageName}: public registry packument request failed: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    };
+  }
+  const status = response.status;
+  const retryAfterMs = readRetryAfterMs(response, now());
+  if (status === 404) {
+    return {
+      ready: false,
+      retryAfterMs,
+      reason: `${packageName}: public registry packument is not yet available (HTTP 404)`,
+    };
+  }
+  if (isTransientRegistryStatus(status)) {
+    return {
+      ready: false,
+      retryAfterMs,
+      reason: `${packageName}: public registry packument returned transient HTTP ${status}`,
+    };
+  }
+  invariant(
+    status === 200,
+    `${packageName}: public registry packument request failed with HTTP ${status}`,
+  );
+  let packument;
+  try {
+    packument = await response.json();
+  } catch {
+    throw new Error(`${packageName}: public registry packument is not valid JSON`);
+  }
+  invariant(isObjectRecord(packument), `${packageName}: public registry packument is invalid`);
+  return { ready: true, packument };
+}
+
+async function fetchRegistryTarballForVisibility({
+  tarballUrl,
+  registry,
+  fetchImpl,
+  now,
+}) {
+  let parsed;
+  try {
+    parsed = new URL(tarballUrl);
+  } catch {
+    throw new Error(`invalid registry tarball URL: ${String(tarballUrl)}`);
+  }
+  invariant(
+    parsed.origin === registry.origin,
+    `registry tarball URL must use the configured registry origin: ${tarballUrl}`,
+  );
+  invariant(
+    parsed.username === "" && parsed.password === "",
+    "registry tarball URL must not contain credentials",
+  );
+  let response;
+  try {
+    response = await fetchImpl(parsed.toString(), {
+      method: "GET",
+      headers: { Accept: "application/octet-stream" },
+      redirect: "manual",
+    });
+  } catch (error) {
+    return {
+      ready: false,
+      retryAfterMs: null,
+      reason: `registry tarball download failed: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    };
+  }
+  const status = response.status;
+  const retryAfterMs = readRetryAfterMs(response, now());
+  if (status === 404) {
+    return {
+      ready: false,
+      retryAfterMs,
+      reason: `registry tarball is not yet available (HTTP 404): ${tarballUrl}`,
+    };
+  }
+  if (isTransientRegistryStatus(status)) {
+    return {
+      ready: false,
+      retryAfterMs,
+      reason: `registry tarball download returned transient HTTP ${status}: ${tarballUrl}`,
+    };
+  }
+  invariant(
+    status === 200,
+    `registry tarball download failed with HTTP ${status}: ${tarballUrl}`,
+  );
+  let bytes;
+  try {
+    bytes = Buffer.from(await response.arrayBuffer());
+  } catch (error) {
+    return {
+      ready: false,
+      retryAfterMs: null,
+      reason: `registry tarball body download failed: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    };
+  }
+  return { ready: true, bytes };
+}
+
+function createRegistryVisibilityTimeoutError({
+  packageName,
+  version,
+  timeoutMs,
+  attempts,
+  lastObservation,
+}) {
+  return new Error(
+    `${packageName}@${version}: npm accepted publication but availability could not be verified within ${timeoutMs} ms (${attempts} attempts; last observation: ${lastObservation}). The published package may still be under npm malware scanning or propagation delay; no second publish was attempted. Wait until ${packageName}@${version} is publicly visible, then rerun the gated publish-existing-release workflow so preflight cryptographically verifies and skips it.`,
+  );
+}
+
 function verifyRegistryTarballBytes({
   packageName,
   bytes,
@@ -1613,111 +1813,173 @@ export async function verifyPublishedPackage({
   expectedIdentityUri = EXPECTED_PROVENANCE_IDENTITY_URI,
   expectedIssuer = EXPECTED_PROVENANCE_ISSUER,
   tufCachePath,
-  attempts = 8,
-  delayMs = 1000,
+  timeoutMs = PUBLISH_VISIBILITY_TIMEOUT_MS,
+  initialDelayMs = PUBLISH_VISIBILITY_INITIAL_DELAY_MS,
+  maxDelayMs = PUBLISH_VISIBILITY_MAX_DELAY_MS,
+  now = Date.now,
   sleep = delay,
 }) {
   const registry = normalizeRegistryUrl(registryUrl);
-  const totalAttempts = Math.max(1, Number.isInteger(attempts) ? attempts : 1);
-  let lastMissingError = null;
-  for (let attempt = 1; attempt <= totalAttempts; attempt += 1) {
-    const { packument } = await fetchPublicPackument(packageName, registry, fetchImpl);
-    const versions = packument.versions;
-    if (
-      versions === null ||
-      typeof versions !== "object" ||
-      Array.isArray(versions) ||
-      !Object.prototype.hasOwnProperty.call(versions, RELEASE_VERSION)
-    ) {
-      lastMissingError = new Error(
-        `${packageName}: ${RELEASE_VERSION} is absent from the public registry after publish`,
-      );
-      if (attempt < totalAttempts) {
-        await sleep(delayMs);
-        continue;
-      }
-      throw lastMissingError;
-    }
-    const versionEntry = versions[RELEASE_VERSION];
+  invariant(
+    Number.isSafeInteger(timeoutMs) && timeoutMs > 0,
+    "visibility timeoutMs must be a positive integer number of milliseconds",
+  );
+  invariant(
+    Number.isSafeInteger(initialDelayMs) && initialDelayMs > 0,
+    "visibility initialDelayMs must be a positive integer number of milliseconds",
+  );
+  invariant(
+    Number.isSafeInteger(maxDelayMs) && maxDelayMs >= initialDelayMs,
+    "visibility maxDelayMs must be an integer greater than or equal to initialDelayMs",
+  );
+  const clockNow = () => {
+    const value = now();
     invariant(
-      versionEntry !== null && typeof versionEntry === "object" && !Array.isArray(versionEntry),
-      `${packageName}: published version metadata is invalid`,
+      typeof value === "number" && Number.isFinite(value),
+      "visibility clock must return a finite millisecond timestamp",
     );
-    invariant(
-      versionEntry.name === packageName,
-      `${packageName}: published metadata name mismatch: ${String(versionEntry.name)}`,
-    );
-    invariant(
-      versionEntry.version === RELEASE_VERSION,
-      `${packageName}: published metadata version mismatch: ${String(versionEntry.version)}`,
-    );
-    invariant(
-      packument["dist-tags"]?.latest === RELEASE_VERSION,
-      `${packageName}: latest dist-tag must be ${RELEASE_VERSION} after publish, found ${String(packument["dist-tags"]?.latest)}`,
-    );
-    const dist = versionEntry.dist;
-    invariant(dist !== null && typeof dist === "object" && !Array.isArray(dist), `${packageName}: published metadata is missing dist`);
-    invariant(dist.integrity === expectedIntegrity, `${packageName}: published dist.integrity mismatch`);
-    invariant(dist.shasum === expectedShasum, `${packageName}: published dist.shasum mismatch`);
-    invariant(
-      typeof dist.tarball === "string" && isRegistryOriginUrl(dist.tarball, registry),
-      `${packageName}: published dist.tarball must be on the configured registry origin`,
-    );
-    const registryBytes = await fetchRegistryTarball(dist.tarball, registry, fetchImpl);
-    invariant(
-      registryBytes.length === expectedBytes,
-      `${packageName}: published registry tarball size mismatch`,
-    );
-    verifyRegistryTarballBytes({
-      packageName,
-      bytes: registryBytes,
-      expectedBytes,
-      expectedSha256,
-      expectedIntegrity,
-      expectedShasum,
-    });
+    return value;
+  };
+  const deadline = clockNow() + timeoutMs;
+  let nextDelayMs = initialDelayMs;
+  let attempts = 0;
+  let lastObservation;
 
-    const attestations = dist.attestations;
-    invariant(
-      isObjectRecord(attestations),
-      `${packageName}: published metadata is missing dist.attestations`,
-    );
-    invariant(
-      isObjectRecord(attestations.provenance) &&
-        attestations.provenance.predicateType === SLSA_PROVENANCE_PREDICATE_TYPE,
-      `${packageName}: dist.attestations.provenance must declare predicateType ${SLSA_PROVENANCE_PREDICATE_TYPE}`,
-    );
-    const subjectSha512 = expectedSha512 ?? sha512Hex(registryBytes);
-    const provenance = await verifyNpmProvenance({
+  for (;;) {
+    attempts += 1;
+    let pendingRetryAfterMs = null;
+    const packumentResult = await fetchPackumentForVisibility({
       packageName,
-      version: RELEASE_VERSION,
-      expectedSha512: subjectSha512,
-      attestationUrl: attestations.url,
-      registryUrl: registry,
+      registry,
       fetchImpl,
-      sigstoreVerifier,
-      expectedIdentityUri,
-      expectedIssuer,
-      tufCachePath,
+      now: clockNow,
     });
-    const verifiedAttestation = provenance.attestations[0];
-    invariant(
-      verifiedAttestation !== undefined,
-      `${packageName}: npm SLSA provenance verification returned no subject`,
-    );
-    return {
-      name: packageName,
-      version: RELEASE_VERSION,
-      integrity: expectedIntegrity,
-      shasum: expectedShasum,
-      tarball: dist.tarball,
-      attestationUrl: provenance.attestationUrl,
-      provenancePredicate: verifiedAttestation.predicateType,
-      provenanceIdentity: verifiedAttestation.certificateIdentity,
-      provenanceIssuer: verifiedAttestation.certificateIssuer,
-    };
+    if (!packumentResult.ready) {
+      lastObservation = packumentResult.reason;
+      pendingRetryAfterMs = packumentResult.retryAfterMs;
+    } else {
+      const packument = packumentResult.packument;
+      invariant(
+        packument.name === undefined || packument.name === packageName,
+        `${packageName}: published packument name mismatch: ${String(packument.name)}`,
+      );
+      const versions = packument.versions;
+      invariant(
+        versions !== null && typeof versions === "object" && !Array.isArray(versions),
+        `${packageName}: public registry packument versions must be an object`,
+      );
+      if (!Object.prototype.hasOwnProperty.call(versions, RELEASE_VERSION)) {
+        lastObservation = `${packageName}: ${RELEASE_VERSION} is absent from the public registry after publish`;
+      } else {
+        const versionEntry = versions[RELEASE_VERSION];
+        invariant(
+          versionEntry !== null && typeof versionEntry === "object" && !Array.isArray(versionEntry),
+          `${packageName}: published version metadata is invalid`,
+        );
+        invariant(
+          versionEntry.name === packageName,
+          `${packageName}: published metadata name mismatch: ${String(versionEntry.name)}`,
+        );
+        invariant(
+          versionEntry.version === RELEASE_VERSION,
+          `${packageName}: published metadata version mismatch: ${String(versionEntry.version)}`,
+        );
+        invariant(
+          packument["dist-tags"]?.latest === RELEASE_VERSION,
+          `${packageName}: latest dist-tag must be ${RELEASE_VERSION} after publish, found ${String(packument["dist-tags"]?.latest)}`,
+        );
+        const dist = versionEntry.dist;
+        invariant(
+          dist !== null && typeof dist === "object" && !Array.isArray(dist),
+          `${packageName}: published metadata is missing dist`,
+        );
+        invariant(dist.integrity === expectedIntegrity, `${packageName}: published dist.integrity mismatch`);
+        invariant(dist.shasum === expectedShasum, `${packageName}: published dist.shasum mismatch`);
+        invariant(
+          typeof dist.tarball === "string" && isRegistryOriginUrl(dist.tarball, registry),
+          `${packageName}: published dist.tarball must be on the configured registry origin`,
+        );
+        const tarballResult = await fetchRegistryTarballForVisibility({
+          tarballUrl: dist.tarball,
+          registry,
+          fetchImpl,
+          now: clockNow,
+        });
+        if (!tarballResult.ready) {
+          lastObservation = `${packageName}: ${tarballResult.reason}`;
+          pendingRetryAfterMs = tarballResult.retryAfterMs;
+        } else {
+          const registryBytes = tarballResult.bytes;
+          invariant(
+            registryBytes.length === expectedBytes,
+            `${packageName}: published registry tarball size mismatch`,
+          );
+          verifyRegistryTarballBytes({
+            packageName,
+            bytes: registryBytes,
+            expectedBytes,
+            expectedSha256,
+            expectedIntegrity,
+            expectedShasum,
+          });
+
+          const attestations = dist.attestations;
+          invariant(
+            isObjectRecord(attestations),
+            `${packageName}: published metadata is missing dist.attestations`,
+          );
+          invariant(
+            isObjectRecord(attestations.provenance) &&
+              attestations.provenance.predicateType === SLSA_PROVENANCE_PREDICATE_TYPE,
+            `${packageName}: dist.attestations.provenance must declare predicateType ${SLSA_PROVENANCE_PREDICATE_TYPE}`,
+          );
+          const subjectSha512 = expectedSha512 ?? sha512Hex(registryBytes);
+          const provenance = await verifyNpmProvenance({
+            packageName,
+            version: RELEASE_VERSION,
+            expectedSha512: subjectSha512,
+            attestationUrl: attestations.url,
+            registryUrl: registry,
+            fetchImpl,
+            sigstoreVerifier,
+            expectedIdentityUri,
+            expectedIssuer,
+            tufCachePath,
+          });
+          const verifiedAttestation = provenance.attestations[0];
+          invariant(
+            verifiedAttestation !== undefined,
+            `${packageName}: npm SLSA provenance verification returned no subject`,
+          );
+          return {
+            name: packageName,
+            version: RELEASE_VERSION,
+            integrity: expectedIntegrity,
+            shasum: expectedShasum,
+            tarball: dist.tarball,
+            attestationUrl: provenance.attestationUrl,
+            provenancePredicate: verifiedAttestation.predicateType,
+            provenanceIdentity: verifiedAttestation.certificateIdentity,
+            provenanceIssuer: verifiedAttestation.certificateIssuer,
+          };
+        }
+      }
+    }
+
+    const remainingMs = deadline - clockNow();
+    if (remainingMs <= 0) {
+      throw createRegistryVisibilityTimeoutError({
+        packageName,
+        version: RELEASE_VERSION,
+        timeoutMs,
+        attempts,
+        lastObservation,
+      });
+    }
+    const waitMs = Math.max(nextDelayMs, pendingRetryAfterMs ?? 0);
+    await sleep(Math.min(waitMs, remainingMs));
+    nextDelayMs = Math.min(nextDelayMs * 2, maxDelayMs);
   }
-  throw lastMissingError ?? new Error(`${packageName}: post-publish verification failed`);
 }
 
 export function generateProvenanceSummary({
@@ -1851,6 +2113,25 @@ export async function publishExistingRelease(options = {}) {
     });
     ownsSigstoreVerifier = true;
   }
+  const visibilityTimeoutMs =
+    options.visibilityTimeoutMs ?? PUBLISH_VISIBILITY_TIMEOUT_MS;
+  invariant(
+    Number.isSafeInteger(visibilityTimeoutMs) && visibilityTimeoutMs > 0,
+    "visibilityTimeoutMs must be a positive integer number of milliseconds",
+  );
+  const visibilityInitialDelayMs =
+    options.visibilityInitialDelayMs ?? PUBLISH_VISIBILITY_INITIAL_DELAY_MS;
+  invariant(
+    Number.isSafeInteger(visibilityInitialDelayMs) && visibilityInitialDelayMs > 0,
+    "visibilityInitialDelayMs must be a positive integer number of milliseconds",
+  );
+  const visibilityMaxDelayMs =
+    options.visibilityMaxDelayMs ?? PUBLISH_VISIBILITY_MAX_DELAY_MS;
+  invariant(
+    Number.isSafeInteger(visibilityMaxDelayMs) &&
+      visibilityMaxDelayMs >= visibilityInitialDelayMs,
+    "visibilityMaxDelayMs must be an integer greater than or equal to visibilityInitialDelayMs",
+  );
   const plan = await planRegistryPublications({
     packages: validation.packages,
     registryUrl,
@@ -1896,8 +2177,10 @@ export async function publishExistingRelease(options = {}) {
       expectedIdentityUri,
       expectedIssuer,
       tufCachePath: options.sigstoreTufCachePath,
-      attempts: options.publishVerificationAttempts ?? 6,
-      delayMs: options.publishVerificationDelayMs ?? 1000,
+      timeoutMs: visibilityTimeoutMs,
+      initialDelayMs: visibilityInitialDelayMs,
+      maxDelayMs: visibilityMaxDelayMs,
+      now: options.now,
       sleep: options.sleep,
     });
     results.push({
@@ -2005,6 +2288,7 @@ async function runCli() {
     assetsDir: args.assetsDir,
     env,
     runtime: runtimeInfo,
+    visibilityTimeoutMs: parseVisibilityTimeoutMs(env.PUBLISH_VISIBILITY_TIMEOUT_MS),
   });
   const summary = result.summary.endsWith("\n") ? result.summary : `${result.summary}\n`;
   process.stdout.write(summary);
