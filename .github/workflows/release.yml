@@ -172,7 +172,7 @@ jobs:
     name: publish-existing-release / verified v1.0.0 assets + npm OIDC
     if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish_existing_release == true && inputs.tag == 'v1.0.0' && inputs.confirm_release == 'v1.0.0' && vars.NPM_TRUSTED_PUBLISHING_ENABLED == 'true' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 360
     concurrency:
       group: npm-publish-existing-v1.0.0
       cancel-in-progress: false
@@ -201,3 +201,4 @@ jobs:
           CONFIRM_RELEASE: ${{ inputs.confirm_release }}
           PUBLISH_WORKFLOW_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           PUBLISH_SOURCE_COMMIT: ${{ github.sha }}
+          PUBLISH_VISIBILITY_TIMEOUT_MS: "1800000"
