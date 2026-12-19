@@ -116,57 +116,46 @@ evidence, not a substitute for CI.
     the dispatch fails closed: no build, publish, or release job runs. See
     [Publishing existing v1.0.0 release assets](#publishing-existing-v100-release-assets-manual-no-rebuild).
 - The tag-push path for future releases is unchanged.
-- **Operator prerequisites for npm publication (external):**
-  **Current verified status (2026-12-19):**
-  - `@changeimpact/core@1.0.0` was accepted by npm during manual run
-    [`50489786226`](https://github.com/Aliahasan399/ChangeImpact/actions/runs/50489786226)
-    and is now publicly visible (`dist-tags.latest=1.0.0`); its downloaded
-    tarball SHA-256 matches the reviewed release digest and its npm provenance
-    cryptographically verifies. That run failed only because post-publish
-    verification did not wait for npm's publish-time malware-scanning visibility
-    delay.
-  - The remaining nine packages still expose only public placeholder version
-    `0.0.0-stage` (`dist-tags.latest=0.0.0-stage`) with no public `1.0.0`.
-  - Ten `0.0.1-bootstrap` staged submissions remain pending and untouched.
-    These are **staged submissions, not published package versions** — they are
-    not approved, published, or installable.
-  - Repository variable `NPM_TRUSTED_PUBLISHING_ENABLED=true` is set for this
-    publication. Use the gated manual existing-release mode below to finish the
-    remaining nine; its preflight verifies and skips the already-visible core.
+- **Publication status and operator prerequisites (2026-12-19):**
+  - `@changeimpact/core@1.0.0` is published on npm and publicly visible
+    (`dist-tags.latest=1.0.0`). Its original `v1.0.0` release tarball hash
+    matches the reviewed hardcoded allowlist
+    (`1abcc5695736bd4c1303a69d376e1abc4006d879061a8de8531904e41de67817`),
+    and its npm cryptographic provenance has been verified with the official
+    Sigstore verifier: DSSE signature, TUF trusted-root certificate chain,
+    Fulcio issuer, exact GitHub Actions workflow identity, transparency-log
+    proof, and in-toto package PURL/SHA-512 digest binding.
+  - The remaining nine CLI-closure packages are **not yet published** at
+    `1.0.0`; they retain public `0.0.0-stage` placeholders
+    (`dist-tags.latest=0.0.0-stage`).
+  - All ten npm Trusted Publishers are configured for GitHub repository
+    `Aliahasan399/ChangeImpact` and workflow `release.yml`, with direct
+    publishing permission enabled. The `publish-existing-release` job declares
+    no `environment:`.
+  - The GitHub repository Actions variable
+    `NPM_TRUSTED_PUBLISHING_ENABLED=true` has been created. It is a hard gate
+    for the manual existing-release job; on a tag push it also gates the
+    `publish` step, which is skipped with a job-summary note while attestations
+    and the GitHub Release still run if the variable is not `'true'`.
+  - The ten `0.0.1-bootstrap` staged submissions remain pending and untouched.
+    These are **staged submissions, not published package versions** — they
+    are not approved, published, or installable. This workflow never approves,
+    rejects, publishes, or modifies them.
+  - The original `v1.0.0` GitHub Release (ID `485891791`, tag `v1.0.0`, tag
+    object `49ab509f033279fd8133bb29c768a5c87affc45f` → commit
+    `69b2e819505f5548ea9dbdade2b634e4e17137f3`) and its 14 assets remain
+    unchanged.
 
-  Trusted publishing for the ten existing package names must target GitHub repo
-  `Aliahasan399/ChangeImpact`, workflow filename `release.yml`, and **no
-  environment** (the `publish-existing-release` job declares no `environment:`).
-  Per npm trusted-publishing rules, a newly created trusted publisher
-  configuration must complete its first successful publish within a **2-day
-  window**; configurations created after **2026-09-03** default to staged
-  publishing only, so enable **"Allow npm publish"** (direct publish) in addition
-  to staged publishing — direct publish is required for both `pnpm publish`
-  (tag path) and `npm publish` (existing-release path) to succeed. Trusted
-  publishing requires npm >= 11.5.1 (the existing-release job pins npm
-  `11.21.3`) on a GitHub-hosted runner; no long-lived npm token or
-  `NODE_AUTH_TOKEN` is used (OIDC only). Do not approve, reject, or modify the
-  ten pending `0.0.1-bootstrap` staged submissions as part of this workflow.
-  This configuration cannot be done from this repository.
-  ([npm trusted publishing docs](https://docs.npmjs.com/trusted-publishers),
-  [npm trust docs](https://docs.npmjs.com/cli/v11/commands/npm-trust))
-
-  The operator must also keep the GitHub repository Actions variable
-  `NPM_TRUSTED_PUBLISHING_ENABLED=true` while publication is in progress. On a
-  tag push, until it is set, the publish step is skipped with a job-summary note
-  while attestations and the GitHub Release still run. For the manual
-  existing-release mode it is a hard job gate: if it is not `'true'`, no job
-  runs (see below).
-
-  For the existing `v1.0.0` release (tag `v1.0.0`, original run `49985528305`),
-  use only the manual existing-release mode below. Do not rerun the `v1.0.0`
-  tag workflow for publication: a tag-push rerun rebuilds the assets with the
-  tag's old workflow snapshot and `github-release` would `--clobber` release
-  assets. The manual mode publishes the original immutable `v1.0.0` assets
-  without rebuilding.
-  No npm account, token, or scope registration is performed by this
-  repository or its local verification. Publication of the remaining nine is
-  reported as pending until the gated workflow completes and verifies it.
+  To finish publishing the remaining nine packages, use only the gated manual
+  existing-release mode below. Do not rerun the `v1.0.0` tag workflow for
+  publication: a tag-push rerun rebuilds the assets with the tag's old
+  workflow snapshot and `github-release` would `--clobber` release assets.
+  The manual mode's all-ten preflight cryptographically verifies the already
+  published core and skips it without republishing, verifies the nine
+  placeholders, and publishes the remaining nine in dependency order through
+  OIDC trusted publishing (no long-lived npm token or `NODE_AUTH_TOKEN`; no
+  npm account, token, or scope registration is performed by this repository).
+  This configuration cannot be changed from this repository.
 
 ### Publishing existing v1.0.0 release assets (manual, no rebuild)
 
@@ -273,14 +262,18 @@ metadata for all ten packages. For each package:
   chain to the Sigstore TUF trusted root, expected Fulcio issuer
   `https://token.actions.githubusercontent.com`, exact GitHub Actions identity
   `https://github.com/Aliahasan399/ChangeImpact/.github/workflows/release.yml@refs/heads/main`,
-  and transparency-log inclusion/proof/body. Missing, malformed,
-  unsigned/incorrectly signed, untrusted, wrong-issuer/identity, invalid
-  transparency-log, wrong-package, or wrong-digest provenance aborts
-  preflight; the package is skipped only after all checks pass. (`npm audit
-  signatures` was evaluated; npm CLI 11.21.3's pacote path calls
-  `sigstore.verify` without certificate issuer/SAN policy, so the script calls
-  the same official verifier directly with the explicit policy above; consumers
-  should still run `npm audit signatures` as an independent verification.)
+  and transparency-log inclusion/proof/body. Temporary `404`, `429`
+  (honoring `Retry-After`), `5xx`, and transient network failures from the
+  attestation endpoint are retried with bounded backoff within the visibility
+  deadline; invalid JSON and any cryptographic or provenance mismatch fail
+  immediately. Missing, malformed, unsigned/incorrectly signed, untrusted,
+  wrong-issuer/identity, invalid transparency-log, wrong-package, or
+  wrong-digest provenance aborts preflight; the package is skipped only after
+  all checks pass. (`npm audit signatures` was evaluated; npm CLI 11.21.3's
+  pacote path calls `sigstore.verify` without certificate issuer/SAN policy,
+  so the script calls the same official verifier directly with the explicit
+  policy above; consumers should still run `npm audit signatures` as an
+  independent verification.)
 
 Any mismatch, missing placeholder, uncertain or invalid metadata, unexpected
 published version, or conflicting `latest` aborts before the first publish.
@@ -307,27 +300,38 @@ package/version is already readable at the public registry. After each
 successful publish, the script polls until both the `1.0.0` metadata and the
 registry tarball endpoint are available:
 
-- **Bounded polling and backoff:** the script probes immediately, then sleeps
-  with bounded exponential backoff starting at 15 seconds (15s, 30s, 60s,
+- **Strict bounded polling and backoff:** before every registry request the
+  script checks the remaining deadline and probes immediately on the first
+  attempt. Bounded exponential backoff starts at 15 seconds (15s, 30s, 60s,
   120s cap) up to a default maximum wait of 30 minutes per package
   (`PUBLISH_VISIBILITY_TIMEOUT_MS`, set to `1800000` in the workflow and
   configurable via the script's `visibilityTimeoutMs` option). Sleeps are
-  clamped to the remaining deadline.
-- **Temporary visibility failures:** a `404` packument response, a `200`
-  packument whose `versions` object does not yet contain `1.0.0`, a missing
-  tarball endpoint (`404`), HTTP `429` (honoring `Retry-After` in seconds or
-  HTTP-date form), transient `5xx` responses, and transient request errors are
-  retried within that deadline. Polling continues until both the exact `1.0.0`
-  metadata and the tarball endpoint are available; a visible version whose
-  tarball is not yet served is still considered not visible.
+  clamped to the remaining deadline, and no request is started after the
+  deadline has elapsed. Every packument, tarball, and provenance request
+  receives an `AbortSignal` whose timeout is no greater than the remaining
+  deadline; the same signal also covers reading the response body. A stalled
+  request or response body is aborted and fails the verification at the
+  deadline, so an unresponsive request cannot extend verification beyond the
+  configured deadline.
+- **Temporary visibility and provenance availability failures:** a `404`
+  packument response, a `200` packument whose `versions` object does not yet
+  contain `1.0.0`, a missing tarball endpoint (`404`), HTTP `429` (honoring
+  `Retry-After` in seconds or HTTP-date form), transient `5xx` responses, and
+  transient request failures are retried within the deadline. Polling continues
+  until both the exact `1.0.0` metadata and the tarball endpoint are available;
+  a visible version whose tarball is not yet served is still considered not
+  visible. After visibility, the npm provenance attestation endpoint also
+  retries temporary `404`, `429`, and `5xx` responses and transient network
+  failures with bounded backoff/`Retry-After` within the same remaining
+  deadline before cryptographic verification can complete.
 - **Fail-closed checks with no retry:** metadata mismatches (packument/package/
   version name, `latest != 1.0.0`, wrong `dist.integrity` SHA-512 SRI, wrong
   `dist.shasum` SHA-1, tarball URL on an unexpected origin), non-404/429/5xx
   HTTP statuses, invalid JSON, wrong registry tarball bytes or digests,
-  missing/malformed `dist.attestations`, and any invalid signature, TUF
-  certificate chain, Fulcio issuer, GitHub Actions identity,
-  transparency-log proof, or in-toto package PURL/SHA-512 subject binding
-  abort immediately without retrying or publishing anything else.
+  missing/malformed `dist.attestations`, and any wrong package PURL/digest,
+  invalid DSSE signature, untrusted certificate chain, wrong Fulcio issuer or
+  GitHub Actions identity, invalid transparency-log proof, or other invalid
+  provenance abort immediately without retrying or publishing anything else.
 - **Full post-visibility verification:** once metadata and tarball bytes are
   available, the script verifies `1.0.0` metadata (name, version,
   `latest=1.0.0`), tarball byte size, SHA-256, SHA-512 integrity, and SHA-1
@@ -337,24 +341,25 @@ registry tarball endpoint are available:
   cryptographic Sigstore verification used for skips (DSSE signature, TUF
   trusted root certificate chain, Fulcio issuer, exact GitHub Actions identity,
   transparency-log inclusion/proof, and in-toto package PURL/SHA-512 digest
-  binding) on every newly published package, not only packages skipped during
-  recovery.
+  binding) to completion on every newly published package, not only packages
+  skipped during recovery. A package is considered published or skipped only
+  after that cryptographic verification succeeds.
 - **Deadline expiry and operator action:** if the deadline expires before both
-  metadata and the tarball can be verified, the script fails with a clear error
-  stating that **npm accepted publication but availability could not be
-  verified**, includes the last observation, and stops the run before any later
-  package. It **never** issues a second `npm publish` for that package and
-  never retries the publish automatically. The package may still be under npm
-  malware scanning. The operator must **not** manually republish,
-  force-publish, unpublish, deprecate, bump versions, modify `latest` or other
-  dist-tags, or approve/modify staged submissions. Instead, check the npm
-  package page / `npm view <package>@1.0.0` and wait for npm's scanning and
-  propagation to finish. Once `1.0.0` metadata **and** its tarball are publicly
-  visible, rerun the same gated manual dispatch on `main`; preflight downloads
-  and cryptographically verifies the existing `1.0.0`, skips it, and resumes
-  the remaining packages in dependency order. If npm reports the package as
-  blocked, removed, or rejected rather than delayed, stop and follow npm's
-  report instead of republishing.
+  metadata and the tarball, or the provenance endpoint, can be verified, the
+  script fails with a clear error stating that **npm accepted publication but
+  availability could not be verified**, includes the last observation, and
+  stops the run before any later package. It **never** issues a second
+  `npm publish` for that package and never retries the publish automatically.
+  The package may still be under npm malware scanning. The operator must
+  **not** manually republish, force-publish, unpublish, deprecate, bump
+  versions, modify `latest` or other dist-tags, or approve/modify staged
+  submissions. Instead, check the npm package page / `npm view <package>@1.0.0`
+  and wait for npm's scanning and propagation to finish. Once `1.0.0` metadata
+  **and** its tarball are publicly visible, rerun the same gated manual
+  dispatch on `main`; preflight downloads and cryptographically verifies the
+  existing `1.0.0`, skips it, and resumes the remaining packages in dependency
+  order. If npm reports the package as blocked, removed, or rejected rather
+  than delayed, stop and follow npm's report instead of republishing.
 
 A summary (immutable release identity, per-package action, tarball SHA-256, npm
 attestation link, provenance explanation, and verification commands) is

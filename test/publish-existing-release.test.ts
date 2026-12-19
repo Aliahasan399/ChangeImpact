@@ -525,6 +525,7 @@ interface MockRegistryFault {
   status: number;
   headers?: Record<string, string>;
   body?: unknown;
+  rawBody?: string | Buffer;
   whenUploadsAtLeast?: number;
   times?: number;
 }
@@ -782,6 +783,12 @@ async function startMockRegistry(): Promise<MockRegistry> {
     const hasContentType = Object.keys(headers).some(
       (name) => name.toLowerCase() === "content-type",
     );
+    if (fault.rawBody !== undefined) {
+      if (!hasContentType) headers["content-type"] = "application/json";
+      response.writeHead(fault.status, headers);
+      response.end(fault.rawBody);
+      return;
+    }
     if (fault.body !== undefined) {
       if (!hasContentType) headers["content-type"] = "application/json";
       response.writeHead(fault.status, headers);
@@ -1009,6 +1016,13 @@ async function startMockRegistry(): Promise<MockRegistry> {
         ...fault,
         ...(fault.headers === undefined ? {} : { headers: { ...fault.headers } }),
         ...(fault.body === undefined ? {} : { body: structuredClone(fault.body) }),
+        ...(fault.rawBody === undefined
+          ? {}
+          : {
+              rawBody: Buffer.isBuffer(fault.rawBody)
+                ? Buffer.from(fault.rawBody)
+                : String(fault.rawBody),
+            }),
         remaining: times,
       });
     },
@@ -2309,6 +2323,86 @@ function createDirectCoreVerification(
   };
 }
 
+interface InstrumentedFetchOptions {
+  hang?: (parsedUrl: URL) => boolean;
+  ignoreAbort?: boolean;
+  stallBody?: (parsedUrl: URL) => boolean;
+  failOnce?: (parsedUrl: URL, seenCountForPath: number) => string | null | undefined;
+  onRequest?: (parsedUrl: URL) => void;
+}
+
+interface InstrumentedLocalhostFetch extends LocalhostFetch {
+  seenSignals: AbortSignal[];
+  abortedSignals: AbortSignal[];
+}
+
+function createInstrumentedLocalhostFetch(
+  registry: MockRegistry,
+  options: InstrumentedFetchOptions = {},
+): InstrumentedLocalhostFetch {
+  const base = createLocalhostFetch(registry);
+  const recordedUrls: string[] = [];
+  const seenSignals: AbortSignal[] = [];
+  const abortedSignals: AbortSignal[] = [];
+  const pathCounts = new Map<string, number>();
+  const fetchImpl = async (url: string, init?: RequestInit): Promise<Response> => {
+    const parsed = new URL(url);
+    recordedUrls.push(parsed.toString());
+    if (parsed.hostname !== "127.0.0.1" || parsed.origin !== registry.origin) {
+      throw new Error(`refusing non-localhost request in test: ${parsed.toString()}`);
+    }
+    const pathKey = decodeURIComponent(parsed.pathname);
+    const seenCount = (pathCounts.get(pathKey) ?? 0) + 1;
+    pathCounts.set(pathKey, seenCount);
+    options.onRequest?.(parsed);
+    const signal = init?.signal;
+    if (signal === undefined || signal === null || !(signal instanceof AbortSignal)) {
+      throw new Error(
+        `registry request is missing an AbortSignal: ${parsed.toString()}`,
+      );
+    }
+    seenSignals.push(signal);
+    signal.addEventListener(
+      "abort",
+      () => {
+        abortedSignals.push(signal);
+      },
+      { once: true },
+    );
+    const failure = options.failOnce?.(parsed, seenCount);
+    if (typeof failure === "string") {
+      throw new TypeError(failure);
+    }
+    if (options.hang?.(parsed) === true) {
+      if (options.ignoreAbort === true) {
+        return await new Promise<Response>(() => {});
+      }
+      return await new Promise<Response>((_, reject) => {
+        const onAbort = () => reject(signal.reason ?? new Error("aborted"));
+        if (signal.aborted) onAbort();
+        else signal.addEventListener("abort", onAbort, { once: true });
+      });
+    }
+    if (options.stallBody?.(parsed) === true) {
+      return {
+        status: 200,
+        headers: new Headers({ "content-type": "application/json" }),
+        text: () => new Promise<string>(() => {}),
+        json: () => new Promise<unknown>(() => {}),
+        arrayBuffer: () => new Promise<ArrayBuffer>(() => {}),
+      } as unknown as Response;
+    }
+    return await base(parsed.toString(), init);
+  };
+  return Object.assign(fetchImpl, {
+    recordedUrls,
+    seenSignals,
+    abortedSignals,
+    origins: () => [...new Set(recordedUrls.map((url) => new URL(url).origin))],
+    hostnames: () => [...new Set(recordedUrls.map((url) => new URL(url).hostname))],
+  });
+}
+
 describe("registry visibility polling after npm publish", () => {
   it("verifies immediately without sleeping when metadata and tarball are already visible", async () => {
     const fixture = buildReleaseFixture();
@@ -2650,7 +2744,7 @@ describe("registry visibility polling after npm publish", () => {
     expect(caught).toBeInstanceOf(Error);
     const message = (caught as Error).message;
     expect(message).toContain(
-      "@changeimpact/core@1.0.0: npm accepted publication but availability could not be verified within 60000 ms (4 attempts",
+      "@changeimpact/core@1.0.0: npm accepted publication but availability could not be verified within 60000 ms (3 attempts",
     );
     expect(message).toContain("under npm malware scanning");
     expect(message).toContain("no second publish was attempted");
@@ -2660,7 +2754,7 @@ describe("registry visibility polling after npm publish", () => {
     expect(verifierCalls).toHaveLength(0);
     expect(
       registryGetPaths(registry).filter((pathname) => pathname === "/@changeimpact/core"),
-    ).toHaveLength(4);
+    ).toHaveLength(3);
   });
 
   it("keeps every visibility retry on the configured localhost registry origin", async () => {
@@ -2716,6 +2810,504 @@ describe("registry visibility polling after npm publish", () => {
     );
   });
 });
+
+describe("strict visibility deadline abort and provenance availability", () => {
+  async function seedDirectCoreRelease(fixture: ReleaseFixture): Promise<MockRegistry> {
+    const registry = await startMockRegistry();
+    registry.seedRelease(CORE_PACKAGE, fixtureTarballBytes(fixture, CORE_PACKAGE), {
+      latest: RELEASE_VERSION,
+    });
+    return registry;
+  }
+
+  it("passes a deadline-bounded AbortSignal to packument, tarball, and attestation requests", async () => {
+    const fixture = buildReleaseFixture();
+    const registry = await seedDirectCoreRelease(fixture);
+    const clock = createFakeClock();
+    const fetchImpl = createInstrumentedLocalhostFetch(registry);
+    const verifierCalls: unknown[] = [];
+    const { options } = createDirectCoreVerification(fixture, registry, clock, {
+      fetchImpl,
+      sigstoreVerifier: createValidSigstoreVerifier(verifierCalls),
+    });
+
+    const result = await verifyPublishedPackage(options);
+    expect(result.name).toBe(CORE_PACKAGE);
+    expect(fetchImpl.seenSignals).toHaveLength(3);
+    expect(
+      fetchImpl.seenSignals.every((signal) => signal instanceof AbortSignal),
+    ).toBe(true);
+    expect(fetchImpl.seenSignals.every((signal) => !signal.aborted)).toBe(true);
+    const paths = fetchImpl.recordedUrls.map((url) =>
+      decodeURIComponent(new URL(url).pathname),
+    );
+    expect(paths.filter((pathname) => pathname === "/@changeimpact/core")).toHaveLength(1);
+    expect(paths.filter((pathname) => pathname.includes("/tarballs/"))).toHaveLength(1);
+    expect(
+      paths.filter((pathname) => pathname.startsWith("/-/npm/v1/attestations/")),
+    ).toHaveLength(1);
+    expect(verifierCalls).toHaveLength(1);
+    expect(fetchImpl.hostnames()).toEqual(["127.0.0.1"]);
+    expect(fetchImpl.origins()).toEqual([registry.origin]);
+  });
+
+  it("aborts a hung packument request at the wall-clock deadline without retrying", async () => {
+    const fixture = buildReleaseFixture();
+    const registry = await seedDirectCoreRelease(fixture);
+    const clock = createFakeClock();
+    const fetchImpl = createInstrumentedLocalhostFetch(registry, {
+      hang: (parsed) => decodeURIComponent(parsed.pathname) === "/@changeimpact/core",
+      ignoreAbort: true,
+    });
+    const { options } = createDirectCoreVerification(fixture, registry, clock, {
+      fetchImpl,
+      timeoutMs: 150,
+      initialDelayMs: 15_000,
+      maxDelayMs: 30_000,
+    });
+
+    const startedAt = Date.now();
+    let caught: unknown;
+    try {
+      await verifyPublishedPackage(options);
+    } catch (error) {
+      caught = error;
+    }
+    const elapsed = Date.now() - startedAt;
+    expect(caught).toBeInstanceOf(Error);
+    const message = (caught as Error).message;
+    expect(message).toContain(
+      "@changeimpact/core@1.0.0: npm accepted publication but availability could not be verified within 150 ms",
+    );
+    expect(message).toContain(
+      "last observation: @changeimpact/core: public registry packument: request timed out at deadline",
+    );
+    expect(fetchImpl.seenSignals).toHaveLength(1);
+    expect(fetchImpl.abortedSignals).toHaveLength(1);
+    expect(fetchImpl.abortedSignals[0]?.aborted).toBe(true);
+    const paths = fetchImpl.recordedUrls.map((url) =>
+      decodeURIComponent(new URL(url).pathname),
+    );
+    expect(paths.filter((pathname) => pathname === "/@changeimpact/core")).toHaveLength(1);
+    expect(paths.filter((pathname) => pathname.includes("/tarballs/"))).toHaveLength(0);
+    expect(clock.sleeps).toEqual([]);
+    expect(elapsed).toBeLessThan(5_000);
+    expect(fetchImpl.hostnames()).toEqual(["127.0.0.1"]);
+  });
+
+  it("aborts a hung tarball request at the wall-clock deadline without retrying", async () => {
+    const fixture = buildReleaseFixture();
+    const registry = await seedDirectCoreRelease(fixture);
+    const clock = createFakeClock();
+    const fetchImpl = createInstrumentedLocalhostFetch(registry, {
+      hang: (parsed) => decodedPathIncludes(parsed, "/tarballs/"),
+    });
+    const { options } = createDirectCoreVerification(fixture, registry, clock, {
+      fetchImpl,
+      timeoutMs: 150,
+      initialDelayMs: 15_000,
+      maxDelayMs: 30_000,
+    });
+
+    let caught: unknown;
+    try {
+      await verifyPublishedPackage(options);
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(Error);
+    const message = (caught as Error).message;
+    expect(message).toContain(
+      "@changeimpact/core@1.0.0: npm accepted publication but availability could not be verified within 150 ms",
+    );
+    expect(message).toContain(
+      "last observation: registry tarball: request timed out at deadline",
+    );
+    expect(fetchImpl.seenSignals).toHaveLength(2);
+    expect(fetchImpl.abortedSignals).toHaveLength(1);
+    expect(fetchImpl.abortedSignals[0]?.aborted).toBe(true);
+    const paths = fetchImpl.recordedUrls.map((url) =>
+      decodeURIComponent(new URL(url).pathname),
+    );
+    expect(paths.filter((pathname) => pathname === "/@changeimpact/core")).toHaveLength(1);
+    expect(paths.filter((pathname) => pathname.includes("/tarballs/"))).toHaveLength(1);
+    expect(clock.sleeps).toEqual([]);
+    expect(fetchImpl.hostnames()).toEqual(["127.0.0.1"]);
+  });
+
+  it("aborts a stalled response body at the wall-clock deadline", async () => {
+    const fixture = buildReleaseFixture();
+    const registry = await seedDirectCoreRelease(fixture);
+    const clock = createFakeClock();
+    const fetchImpl = createInstrumentedLocalhostFetch(registry, {
+      stallBody: (parsed) => decodeURIComponent(parsed.pathname) === "/@changeimpact/core",
+    });
+    const { options } = createDirectCoreVerification(fixture, registry, clock, {
+      fetchImpl,
+      timeoutMs: 150,
+      initialDelayMs: 15_000,
+      maxDelayMs: 30_000,
+    });
+
+    await expect(verifyPublishedPackage(options)).rejects.toThrow(
+      /npm accepted publication but availability could not be verified within 150 ms/u,
+    );
+    expect(fetchImpl.seenSignals).toHaveLength(1);
+    expect(fetchImpl.abortedSignals).toHaveLength(1);
+    expect(fetchImpl.abortedSignals[0]?.aborted).toBe(true);
+    const paths = fetchImpl.recordedUrls.map((url) =>
+      decodeURIComponent(new URL(url).pathname),
+    );
+    expect(paths.filter((pathname) => pathname === "/@changeimpact/core")).toHaveLength(1);
+    expect(paths.filter((pathname) => pathname.includes("/tarballs/"))).toHaveLength(0);
+    expect(clock.sleeps).toEqual([]);
+  });
+
+  it("aborts a hung attestation request at the wall-clock deadline without retrying", async () => {
+    const fixture = buildReleaseFixture();
+    const registry = await seedDirectCoreRelease(fixture);
+    const clock = createFakeClock();
+    const fetchImpl = createInstrumentedLocalhostFetch(registry, {
+      hang: (parsed) => decodedPathIncludes(parsed, "/-/npm/v1/attestations/"),
+    });
+    const verifierCalls: unknown[] = [];
+    const { options } = createDirectCoreVerification(fixture, registry, clock, {
+      fetchImpl,
+      timeoutMs: 150,
+      initialDelayMs: 15_000,
+      maxDelayMs: 30_000,
+      sigstoreVerifier: createValidSigstoreVerifier(verifierCalls),
+    });
+
+    let caught: unknown;
+    try {
+      await verifyPublishedPackage(options);
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(Error);
+    const message = (caught as Error).message;
+    expect(message).toContain(
+      "npm accepted publication but availability could not be verified within 150 ms",
+    );
+    expect(message).toContain(
+      "last observation: @changeimpact/core: npm attestation endpoint: request timed out at deadline",
+    );
+    expect(fetchImpl.seenSignals).toHaveLength(3);
+    expect(fetchImpl.abortedSignals).toHaveLength(1);
+    expect(fetchImpl.abortedSignals[0]?.aborted).toBe(true);
+    const paths = fetchImpl.recordedUrls.map((url) =>
+      decodeURIComponent(new URL(url).pathname),
+    );
+    expect(
+      paths.filter((pathname) => pathname.startsWith("/-/npm/v1/attestations/")),
+    ).toHaveLength(1);
+    expect(verifierCalls).toHaveLength(0);
+    expect(clock.sleeps).toEqual([]);
+    expect(fetchImpl.hostnames()).toEqual(["127.0.0.1"]);
+  });
+
+  it("starts no further registry request once backoff reaches the deadline", async () => {
+    const fixture = buildReleaseFixture();
+    const registry = await seedDirectCoreRelease(fixture);
+    registry.addFault({
+      kind: "packument",
+      packageName: CORE_PACKAGE,
+      status: 404,
+      times: Number.POSITIVE_INFINITY,
+    });
+    const clock = createFakeClock();
+    const requestTimes: number[] = [];
+    const requestPaths: string[] = [];
+    const fetchImpl = createInstrumentedLocalhostFetch(registry, {
+      onRequest: (parsed) => {
+        requestTimes.push(clock.currentMs());
+        requestPaths.push(decodeURIComponent(parsed.pathname));
+      },
+    });
+    const { options } = createDirectCoreVerification(fixture, registry, clock, {
+      fetchImpl,
+      timeoutMs: 60_000,
+      initialDelayMs: 15_000,
+      maxDelayMs: 30_000,
+      sigstoreVerifier: createValidSigstoreVerifier(),
+    });
+
+    await expect(verifyPublishedPackage(options)).rejects.toThrow(
+      /npm accepted publication but availability could not be verified within 60000 ms \(3 attempts/u,
+    );
+    const deadline = 1_700_000_000_000 + 60_000;
+    expect(requestPaths).toEqual([
+      "/@changeimpact/core",
+      "/@changeimpact/core",
+      "/@changeimpact/core",
+    ]);
+    expect(requestTimes).toEqual([
+      1_700_000_000_000,
+      1_700_000_015_000,
+      1_700_000_045_000,
+    ]);
+    expect(requestTimes.every((timestamp) => timestamp < deadline)).toBe(true);
+    expect(clock.currentMs()).toBe(deadline);
+    expect(clock.sleeps).toEqual([15_000, 30_000, 15_000]);
+    expect(fetchImpl.hostnames()).toEqual(["127.0.0.1"]);
+  });
+
+  it("retries attestation endpoint 404 and succeeds after provenance verification", async () => {
+    const fixture = buildReleaseFixture();
+    const registry = await seedDirectCoreRelease(fixture);
+    registry.addFault({
+      kind: "attestation",
+      packageName: CORE_PACKAGE,
+      version: RELEASE_VERSION,
+      status: 404,
+      times: 1,
+    });
+    const clock = createFakeClock();
+    const verifierCalls: unknown[] = [];
+    const fetchImpl = createInstrumentedLocalhostFetch(registry);
+    const { options } = createDirectCoreVerification(fixture, registry, clock, {
+      fetchImpl,
+      sigstoreVerifier: createValidSigstoreVerifier(verifierCalls),
+    });
+
+    const result = await verifyPublishedPackage(options);
+    expect(result.name).toBe(CORE_PACKAGE);
+    expect(clock.sleeps).toEqual([15_000]);
+    expect(verifierCalls).toHaveLength(1);
+    const paths = fetchImpl.recordedUrls.map((url) =>
+      decodeURIComponent(new URL(url).pathname),
+    );
+    expect(
+      paths.filter((pathname) => pathname.startsWith("/-/npm/v1/attestations/")),
+    ).toHaveLength(2);
+    expect(fetchImpl.hostnames()).toEqual(["127.0.0.1"]);
+  });
+
+  it("retries attestation endpoint 503 and succeeds after provenance verification", async () => {
+    const fixture = buildReleaseFixture();
+    const registry = await seedDirectCoreRelease(fixture);
+    registry.addFault({
+      kind: "attestation",
+      packageName: CORE_PACKAGE,
+      version: RELEASE_VERSION,
+      status: 503,
+      times: 1,
+    });
+    const clock = createFakeClock();
+    const verifierCalls: unknown[] = [];
+    const fetchImpl = createInstrumentedLocalhostFetch(registry);
+    const { options } = createDirectCoreVerification(fixture, registry, clock, {
+      fetchImpl,
+      sigstoreVerifier: createValidSigstoreVerifier(verifierCalls),
+    });
+
+    const result = await verifyPublishedPackage(options);
+    expect(result.name).toBe(CORE_PACKAGE);
+    expect(clock.sleeps).toEqual([15_000]);
+    expect(verifierCalls).toHaveLength(1);
+    const paths = fetchImpl.recordedUrls.map((url) =>
+      decodeURIComponent(new URL(url).pathname),
+    );
+    expect(
+      paths.filter((pathname) => pathname.startsWith("/-/npm/v1/attestations/")),
+    ).toHaveLength(2);
+  });
+
+  it("honors Retry-After on attestation endpoint 429 before verifying provenance", async () => {
+    const fixture = buildReleaseFixture();
+    const registry = await seedDirectCoreRelease(fixture);
+    registry.addFault({
+      kind: "attestation",
+      packageName: CORE_PACKAGE,
+      version: RELEASE_VERSION,
+      status: 429,
+      headers: { "retry-after": "40" },
+      times: 1,
+    });
+    const clock = createFakeClock();
+    const verifierCalls: unknown[] = [];
+    const fetchImpl = createInstrumentedLocalhostFetch(registry);
+    const { options } = createDirectCoreVerification(fixture, registry, clock, {
+      fetchImpl,
+      timeoutMs: 120_000,
+      initialDelayMs: 15_000,
+      maxDelayMs: 30_000,
+      sigstoreVerifier: createValidSigstoreVerifier(verifierCalls),
+    });
+
+    const result = await verifyPublishedPackage(options);
+    expect(result.name).toBe(CORE_PACKAGE);
+    expect(clock.sleeps).toEqual([40_000]);
+    expect(verifierCalls).toHaveLength(1);
+    const paths = fetchImpl.recordedUrls.map((url) =>
+      decodeURIComponent(new URL(url).pathname),
+    );
+    expect(
+      paths.filter((pathname) => pathname.startsWith("/-/npm/v1/attestations/")),
+    ).toHaveLength(2);
+  });
+
+  it("retries a transient attestation network failure before verifying provenance", async () => {
+    const fixture = buildReleaseFixture();
+    const registry = await seedDirectCoreRelease(fixture);
+    const clock = createFakeClock();
+    const verifierCalls: unknown[] = [];
+    const fetchImpl = createInstrumentedLocalhostFetch(registry, {
+      failOnce: (parsed, seen) =>
+        seen === 1 && decodedPathIncludes(parsed, "/-/npm/v1/attestations/")
+          ? "simulated socket reset"
+          : null,
+    });
+    const { options } = createDirectCoreVerification(fixture, registry, clock, {
+      fetchImpl,
+      sigstoreVerifier: createValidSigstoreVerifier(verifierCalls),
+    });
+
+    const result = await verifyPublishedPackage(options);
+    expect(result.name).toBe(CORE_PACKAGE);
+    expect(clock.sleeps).toEqual([15_000]);
+    expect(verifierCalls).toHaveLength(1);
+    const paths = fetchImpl.recordedUrls.map((url) =>
+      decodeURIComponent(new URL(url).pathname),
+    );
+    expect(
+      paths.filter((pathname) => pathname.startsWith("/-/npm/v1/attestations/")),
+    ).toHaveLength(2);
+  });
+
+  it("fails at the deadline when the attestation endpoint remains unavailable", async () => {
+    const fixture = buildReleaseFixture();
+    const registry = await seedDirectCoreRelease(fixture);
+    registry.addFault({
+      kind: "attestation",
+      packageName: CORE_PACKAGE,
+      version: RELEASE_VERSION,
+      status: 503,
+      times: Number.POSITIVE_INFINITY,
+    });
+    const clock = createFakeClock();
+    const verifierCalls: unknown[] = [];
+    const attestationRequestTimes: number[] = [];
+    const fetchImpl = createInstrumentedLocalhostFetch(registry, {
+      onRequest: (parsed) => {
+        if (decodedPathIncludes(parsed, "/-/npm/v1/attestations/")) {
+          attestationRequestTimes.push(clock.currentMs());
+        }
+      },
+    });
+    const { options } = createDirectCoreVerification(fixture, registry, clock, {
+      fetchImpl,
+      timeoutMs: 60_000,
+      initialDelayMs: 15_000,
+      maxDelayMs: 30_000,
+      sigstoreVerifier: createValidSigstoreVerifier(verifierCalls),
+    });
+
+    let caught: unknown;
+    try {
+      await verifyPublishedPackage(options);
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(Error);
+    const message = (caught as Error).message;
+    expect(message).toContain(
+      "@changeimpact/core@1.0.0: npm accepted publication but availability could not be verified within 60000 ms",
+    );
+    expect(message).toContain(
+      "last observation: @changeimpact/core: npm attestation endpoint returned transient HTTP 503",
+    );
+    expect(attestationRequestTimes).toEqual([
+      1_700_000_000_000,
+      1_700_000_015_000,
+      1_700_000_045_000,
+    ]);
+    expect(
+      attestationRequestTimes.every(
+        (timestamp) => timestamp < 1_700_000_060_000,
+      ),
+    ).toBe(true);
+    expect(clock.sleeps).toEqual([15_000, 30_000, 15_000]);
+    expect(clock.currentMs()).toBe(1_700_000_060_000);
+    expect(verifierCalls).toHaveLength(0);
+    expect(fetchImpl.hostnames()).toEqual(["127.0.0.1"]);
+  });
+
+  it("fails immediately without retry on invalid attestation endpoint JSON", async () => {
+    const fixture = buildReleaseFixture();
+    const registry = await seedDirectCoreRelease(fixture);
+    registry.addFault({
+      kind: "attestation",
+      packageName: CORE_PACKAGE,
+      version: RELEASE_VERSION,
+      status: 200,
+      rawBody: "this is not JSON",
+      times: 1,
+    });
+    const clock = createFakeClock();
+    const verifierCalls: unknown[] = [];
+    const fetchImpl = createInstrumentedLocalhostFetch(registry);
+    const { options } = createDirectCoreVerification(fixture, registry, clock, {
+      fetchImpl,
+      sigstoreVerifier: createValidSigstoreVerifier(verifierCalls),
+    });
+
+    await expect(verifyPublishedPackage(options)).rejects.toThrow(
+      /@changeimpact\/core: npm attestation endpoint returned invalid JSON/u,
+    );
+    expect(clock.sleeps).toEqual([]);
+    expect(verifierCalls).toHaveLength(0);
+    const paths = fetchImpl.recordedUrls.map((url) =>
+      decodeURIComponent(new URL(url).pathname),
+    );
+    expect(
+      paths.filter((pathname) => pathname.startsWith("/-/npm/v1/attestations/")),
+    ).toHaveLength(1);
+    expect(fetchImpl.hostnames()).toEqual(["127.0.0.1"]);
+  });
+
+  it("fails immediately without retry on a mismatched provenance subject digest", async () => {
+    const fixture = buildReleaseFixture();
+    const registry = await startMockRegistry();
+    const record = registry.seedRelease(
+      CORE_PACKAGE,
+      fixtureTarballBytes(fixture, CORE_PACKAGE),
+      { latest: RELEASE_VERSION },
+    );
+    registry.setAttestationEndpoint(record.attestationUrl, {
+      status: 200,
+      body: buildProvenanceAttestationResponse(
+        CORE_PACKAGE,
+        RELEASE_VERSION,
+        Buffer.from("different tarball bytes", "utf8"),
+      ),
+    });
+    const clock = createFakeClock();
+    const verifierCalls: unknown[] = [];
+    const fetchImpl = createInstrumentedLocalhostFetch(registry);
+    const { options } = createDirectCoreVerification(fixture, registry, clock, {
+      fetchImpl,
+      sigstoreVerifier: createValidSigstoreVerifier(verifierCalls),
+    });
+
+    await expect(verifyPublishedPackage(options)).rejects.toThrow(
+      /@changeimpact\/core: npm SLSA provenance subject SHA-512 digest does not match the expected package artifact digest/u,
+    );
+    expect(clock.sleeps).toEqual([]);
+    expect(verifierCalls).toHaveLength(0);
+    const paths = fetchImpl.recordedUrls.map((url) =>
+      decodeURIComponent(new URL(url).pathname),
+    );
+    expect(
+      paths.filter((pathname) => pathname.startsWith("/-/npm/v1/attestations/")),
+    ).toHaveLength(1);
+  });
+});
+
+function decodedPathIncludes(parsed: URL, fragment: string): boolean {
+  return decodeURIComponent(parsed.pathname).includes(fragment);
+}
 
 describe("post-publish visibility timeout and recovery pipeline", () => {
   it("times out without a second publish, then rerun skips verified core, publishes the remaining nine in order, and never uploads a package twice", async () => {
@@ -2870,6 +3462,54 @@ describe("post-publish visibility timeout and recovery pipeline", () => {
     expect(corePutRequests).toHaveLength(0);
     expect(verifiedBundles).toHaveLength(10);
     expect(harness.clock.sleeps).toEqual([]);
+    expect(harness.fetchImpl.hostnames()).toEqual(["127.0.0.1"]);
+    expect(harness.fetchImpl.origins()).toEqual([registry.origin]);
+  });
+
+  it("recovery preflight retries a transient attestation 503 and still cryptographically verifies and skips core", async () => {
+    const fixture = buildReleaseFixture();
+    const registry = await startMockRegistry();
+    seedAllPlaceholders(registry);
+    registry.seedRelease(CORE_PACKAGE, fixtureTarballBytes(fixture, CORE_PACKAGE), {
+      latest: RELEASE_VERSION,
+    });
+    registry.addFault({
+      kind: "attestation",
+      packageName: CORE_PACKAGE,
+      version: RELEASE_VERSION,
+      status: 503,
+      times: 1,
+    });
+    const verifiedBundles: unknown[] = [];
+    const harness = createPipelineHarness(fixture, registry, {
+      sigstoreVerifier: createValidSigstoreVerifier(verifiedBundles),
+    });
+
+    const { result } = await harness.run();
+    expect(result.plan[0]).toMatchObject({
+      name: CORE_PACKAGE,
+      action: "skip",
+      provenancePredicate: "https://slsa.dev/provenance/v1",
+    });
+    expect(result.results[0]).toMatchObject({
+      name: CORE_PACKAGE,
+      status: "skipped",
+    });
+    expect(
+      result.results.slice(1).map((item: { status: string }) => item.status),
+    ).toEqual(PUBLISH_ORDER.slice(1).map(() => "published"));
+    expect(harness.clock.sleeps).toEqual([15_000]);
+    expect(harness.calls).toHaveLength(9);
+    expect(registry.uploads.map((upload) => upload.name)).toEqual(
+      PUBLISH_ORDER.slice(1),
+    );
+    const corePutRequests = registry.requests.filter(
+      (request) =>
+        request.method === "PUT" &&
+        decodeURIComponent(new URL(request.url).pathname) === "/@changeimpact/core",
+    );
+    expect(corePutRequests).toHaveLength(0);
+    expect(verifiedBundles).toHaveLength(10);
     expect(harness.fetchImpl.hostnames()).toEqual(["127.0.0.1"]);
     expect(harness.fetchImpl.origins()).toEqual([registry.origin]);
   });

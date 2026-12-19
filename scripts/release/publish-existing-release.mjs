@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/* global process, fetch */
+/* global process, fetch, setTimeout, clearTimeout, AbortController */
 /**
  * Publish the already-built, immutable v1.0.0 GitHub Release assets through
  * npm trusted publishing (OIDC) without rebuilding or repacking anything.
@@ -1095,6 +1095,113 @@ async function fetchRegistryTarball(tarballUrl, registryUrl, fetchImpl) {
   return Buffer.from(await response.arrayBuffer());
 }
 
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
+
+class RegistryRequestNetworkError extends Error {
+  constructor(message, options = {}) {
+    super(message, options);
+    this.name = "RegistryRequestNetworkError";
+  }
+}
+
+class RegistryDeadlineExceededError extends Error {
+  constructor(message, lastObservation = null) {
+    super(message);
+    this.name = "RegistryDeadlineExceededError";
+    this.lastObservation = lastObservation;
+  }
+}
+
+function createVisibilityClock(now = Date.now) {
+  return () => {
+    const value = now();
+    invariant(
+      typeof value === "number" && Number.isFinite(value),
+      "visibility clock must return a finite millisecond timestamp",
+    );
+    return value;
+  };
+}
+
+function validateVisibilityTiming({ timeoutMs, initialDelayMs, maxDelayMs }) {
+  invariant(
+    Number.isSafeInteger(timeoutMs) && timeoutMs > 0,
+    "visibility timeoutMs must be a positive integer number of milliseconds",
+  );
+  invariant(
+    Number.isSafeInteger(initialDelayMs) && initialDelayMs > 0,
+    "visibility initialDelayMs must be a positive integer number of milliseconds",
+  );
+  invariant(
+    Number.isSafeInteger(maxDelayMs) && maxDelayMs >= initialDelayMs,
+    "visibility maxDelayMs must be an integer greater than or equal to initialDelayMs",
+  );
+}
+
+async function executeRegistryRequestWithDeadline({
+  deadline,
+  clockNow,
+  fetchImpl,
+  url,
+  init,
+  label,
+  consume,
+}) {
+  const remainingMs = deadline - clockNow();
+  if (remainingMs <= 0) {
+    throw new RegistryDeadlineExceededError(
+      `${label}: deadline elapsed before starting request`,
+      `${label}: deadline elapsed before request`,
+    );
+  }
+  const controller = new AbortController();
+  let deadlineError = null;
+  let rejectDeadline;
+  const deadlinePromise = new Promise((_, reject) => {
+    rejectDeadline = reject;
+  });
+  const timerDelayMs = Math.max(0, Math.min(remainingMs, MAX_TIMER_DELAY_MS));
+  const timer = setTimeout(() => {
+    deadlineError = new RegistryDeadlineExceededError(
+      `${label}: request timed out at the visibility deadline`,
+      `${label}: request timed out at deadline`,
+    );
+    controller.abort(deadlineError);
+    rejectDeadline(deadlineError);
+  }, timerDelayMs);
+  try {
+    let response;
+    try {
+      response = await Promise.race([
+        Promise.resolve().then(() =>
+          fetchImpl(url, { ...init, signal: controller.signal }),
+        ),
+        deadlinePromise,
+      ]);
+    } catch (error) {
+      if (deadlineError !== null) throw deadlineError;
+      if (error instanceof RegistryDeadlineExceededError) throw error;
+      throw new RegistryRequestNetworkError(
+        error instanceof Error ? error.message : String(error),
+        { cause: error },
+      );
+    }
+    if (deadlineError !== null) throw deadlineError;
+    try {
+      return await Promise.race([
+        Promise.resolve().then(() => consume(response)),
+        deadlinePromise,
+      ]);
+    } catch (error) {
+      if (deadlineError !== null) throw deadlineError;
+      if (error instanceof RegistryDeadlineExceededError) throw error;
+      throw error;
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function readResponseHeader(response, name) {
   const headers = response?.headers;
   if (headers === null || headers === undefined) return null;
@@ -1137,52 +1244,75 @@ async function fetchPackumentForVisibility({
   registry,
   fetchImpl,
   now,
+  deadline,
 }) {
   const url = registryPackumentUrl(registry, packageName);
-  let response;
   try {
-    response = await fetchImpl(url, {
-      method: "GET",
-      headers: { Accept: "application/json" },
-      redirect: "manual",
+    return await executeRegistryRequestWithDeadline({
+      deadline,
+      clockNow: now,
+      fetchImpl,
+      url,
+      init: {
+        method: "GET",
+        headers: { Accept: "application/json" },
+        redirect: "manual",
+      },
+      label: `${packageName}: public registry packument`,
+      consume: async (response) => {
+        const status = response.status;
+        const retryAfterMs = readRetryAfterMs(response, now());
+        if (status === 404) {
+          return {
+            ready: false,
+            retryAfterMs,
+            reason: `${packageName}: public registry packument is not yet available (HTTP 404)`,
+          };
+        }
+        if (isTransientRegistryStatus(status)) {
+          return {
+            ready: false,
+            retryAfterMs,
+            reason: `${packageName}: public registry packument returned transient HTTP ${status}`,
+          };
+        }
+        invariant(
+          status === 200,
+          `${packageName}: public registry packument request failed with HTTP ${status}`,
+        );
+        let text;
+        try {
+          text = await response.text();
+        } catch (error) {
+          throw new RegistryRequestNetworkError(
+            `body read failed: ${error instanceof Error ? error.message : String(error)}`,
+            { cause: error },
+          );
+        }
+        let packument;
+        try {
+          packument = JSON.parse(text);
+        } catch {
+          throw new Error(`${packageName}: public registry packument is not valid JSON`);
+        }
+        invariant(
+          isObjectRecord(packument),
+          `${packageName}: public registry packument is invalid`,
+        );
+        return { ready: true, packument };
+      },
     });
   } catch (error) {
-    return {
-      ready: false,
-      retryAfterMs: null,
-      reason: `${packageName}: public registry packument request failed: ${
-        error instanceof Error ? error.message : String(error)
-      }`,
-    };
+    if (error instanceof RegistryDeadlineExceededError) throw error;
+    if (error instanceof RegistryRequestNetworkError) {
+      return {
+        ready: false,
+        retryAfterMs: null,
+        reason: `${packageName}: public registry packument request failed: ${error.message}`,
+      };
+    }
+    throw error;
   }
-  const status = response.status;
-  const retryAfterMs = readRetryAfterMs(response, now());
-  if (status === 404) {
-    return {
-      ready: false,
-      retryAfterMs,
-      reason: `${packageName}: public registry packument is not yet available (HTTP 404)`,
-    };
-  }
-  if (isTransientRegistryStatus(status)) {
-    return {
-      ready: false,
-      retryAfterMs,
-      reason: `${packageName}: public registry packument returned transient HTTP ${status}`,
-    };
-  }
-  invariant(
-    status === 200,
-    `${packageName}: public registry packument request failed with HTTP ${status}`,
-  );
-  let packument;
-  try {
-    packument = await response.json();
-  } catch {
-    throw new Error(`${packageName}: public registry packument is not valid JSON`);
-  }
-  invariant(isObjectRecord(packument), `${packageName}: public registry packument is invalid`);
-  return { ready: true, packument };
 }
 
 async function fetchRegistryTarballForVisibility({
@@ -1190,6 +1320,7 @@ async function fetchRegistryTarballForVisibility({
   registry,
   fetchImpl,
   now,
+  deadline,
 }) {
   let parsed;
   try {
@@ -1205,55 +1336,62 @@ async function fetchRegistryTarballForVisibility({
     parsed.username === "" && parsed.password === "",
     "registry tarball URL must not contain credentials",
   );
-  let response;
   try {
-    response = await fetchImpl(parsed.toString(), {
-      method: "GET",
-      headers: { Accept: "application/octet-stream" },
-      redirect: "manual",
+    return await executeRegistryRequestWithDeadline({
+      deadline,
+      clockNow: now,
+      fetchImpl,
+      url: parsed.toString(),
+      init: {
+        method: "GET",
+        headers: { Accept: "application/octet-stream" },
+        redirect: "manual",
+      },
+      label: "registry tarball",
+      consume: async (response) => {
+        const status = response.status;
+        const retryAfterMs = readRetryAfterMs(response, now());
+        if (status === 404) {
+          return {
+            ready: false,
+            retryAfterMs,
+            reason: `registry tarball is not yet available (HTTP 404): ${tarballUrl}`,
+          };
+        }
+        if (isTransientRegistryStatus(status)) {
+          return {
+            ready: false,
+            retryAfterMs,
+            reason: `registry tarball download returned transient HTTP ${status}: ${tarballUrl}`,
+          };
+        }
+        invariant(
+          status === 200,
+          `registry tarball download failed with HTTP ${status}: ${tarballUrl}`,
+        );
+        let bytes;
+        try {
+          bytes = Buffer.from(await response.arrayBuffer());
+        } catch (error) {
+          throw new RegistryRequestNetworkError(
+            `body download failed: ${error instanceof Error ? error.message : String(error)}`,
+            { cause: error },
+          );
+        }
+        return { ready: true, bytes };
+      },
     });
   } catch (error) {
-    return {
-      ready: false,
-      retryAfterMs: null,
-      reason: `registry tarball download failed: ${
-        error instanceof Error ? error.message : String(error)
-      }`,
-    };
+    if (error instanceof RegistryDeadlineExceededError) throw error;
+    if (error instanceof RegistryRequestNetworkError) {
+      return {
+        ready: false,
+        retryAfterMs: null,
+        reason: `registry tarball download failed: ${error.message}`,
+      };
+    }
+    throw error;
   }
-  const status = response.status;
-  const retryAfterMs = readRetryAfterMs(response, now());
-  if (status === 404) {
-    return {
-      ready: false,
-      retryAfterMs,
-      reason: `registry tarball is not yet available (HTTP 404): ${tarballUrl}`,
-    };
-  }
-  if (isTransientRegistryStatus(status)) {
-    return {
-      ready: false,
-      retryAfterMs,
-      reason: `registry tarball download returned transient HTTP ${status}: ${tarballUrl}`,
-    };
-  }
-  invariant(
-    status === 200,
-    `registry tarball download failed with HTTP ${status}: ${tarballUrl}`,
-  );
-  let bytes;
-  try {
-    bytes = Buffer.from(await response.arrayBuffer());
-  } catch (error) {
-    return {
-      ready: false,
-      retryAfterMs: null,
-      reason: `registry tarball body download failed: ${
-        error instanceof Error ? error.message : String(error)
-      }`,
-    };
-  }
-  return { ready: true, bytes };
 }
 
 function createRegistryVisibilityTimeoutError({
@@ -1498,7 +1636,20 @@ export async function verifyNpmProvenance(options) {
     tufCachePath,
     expectedIdentityUri = EXPECTED_PROVENANCE_IDENTITY_URI,
     expectedIssuer = EXPECTED_PROVENANCE_ISSUER,
+    now = Date.now,
+    sleep = delay,
+    deadline,
+    timeoutMs = PUBLISH_VISIBILITY_TIMEOUT_MS,
+    initialDelayMs = PUBLISH_VISIBILITY_INITIAL_DELAY_MS,
+    maxDelayMs = PUBLISH_VISIBILITY_MAX_DELAY_MS,
   } = options;
+  validateVisibilityTiming({ timeoutMs, initialDelayMs, maxDelayMs });
+  const clockNow = createVisibilityClock(now);
+  const effectiveDeadline = deadline ?? clockNow() + timeoutMs;
+  invariant(
+    typeof effectiveDeadline === "number" && Number.isFinite(effectiveDeadline),
+    "visibility deadline must be a finite millisecond timestamp",
+  );
   let verifier = sigstoreVerifier;
   let ownsVerifier = false;
   if (verifier === undefined) {
@@ -1519,6 +1670,12 @@ export async function verifyNpmProvenance(options) {
       sigstoreVerifier: verifier,
       expectedIdentityUri,
       expectedIssuer,
+      deadline: effectiveDeadline,
+      now: clockNow,
+      sleep,
+      timeoutMs,
+      initialDelayMs,
+      maxDelayMs,
     });
   } finally {
     if (ownsVerifier && typeof verifier.cleanup === "function") verifier.cleanup();
@@ -1535,6 +1692,11 @@ async function verifyNpmProvenanceWithVerifier({
   sigstoreVerifier,
   expectedIdentityUri,
   expectedIssuer,
+  deadline,
+  now = Date.now,
+  sleep = delay,
+  initialDelayMs = PUBLISH_VISIBILITY_INITIAL_DELAY_MS,
+  maxDelayMs = PUBLISH_VISIBILITY_MAX_DELAY_MS,
 }) {
   const registry = normalizeRegistryUrl(registryUrl);
   invariant(
@@ -1545,29 +1707,109 @@ async function verifyNpmProvenanceWithVerifier({
     typeof expectedSha512 === "string" && /^[0-9a-f]{128}$/u.test(expectedSha512),
     `${packageName}: expected SHA-512 hex digest is invalid`,
   );
-  let response;
-  try {
-    response = await fetchImpl(attestationUrl, {
-      method: "GET",
-      headers: { Accept: "application/json" },
-      redirect: "manual",
-    });
-  } catch (error) {
-    throw new Error(
-      `${packageName}: npm attestation endpoint request failed: ${error instanceof Error ? error.message : String(error)}`,
-      { cause: error },
-    );
-  }
+  const clockNow = createVisibilityClock(now);
   invariant(
-    response.status === 200,
-    `${packageName}: npm attestation endpoint returned HTTP ${response.status}`,
+    typeof deadline === "number" && Number.isFinite(deadline),
+    `${packageName}: npm attestation visibility deadline is invalid`,
   );
-  let body;
-  try {
-    body = await response.json();
-  } catch {
-    throw new Error(`${packageName}: npm attestation endpoint returned invalid JSON`);
+  let nextDelayMs = initialDelayMs;
+  let lastObservation = `${packageName}: npm attestation endpoint is not yet available`;
+  let responseBody;
+  let responseReady = false;
+  for (;;) {
+    if (deadline - clockNow() <= 0) {
+      throw new RegistryDeadlineExceededError(
+        `${packageName}: npm attestation endpoint availability deadline exceeded before request (last observation: ${lastObservation})`,
+        lastObservation,
+      );
+    }
+    let pendingRetryAfterMs = null;
+    try {
+      const outcome = await executeRegistryRequestWithDeadline({
+        deadline,
+        clockNow,
+        fetchImpl,
+        url: attestationUrl,
+        init: {
+          method: "GET",
+          headers: { Accept: "application/json" },
+          redirect: "manual",
+        },
+        label: `${packageName}: npm attestation endpoint`,
+        consume: async (response) => {
+          const status = response.status;
+          const retryAfterMs = readRetryAfterMs(response, clockNow());
+          if (status === 404) {
+            return {
+              ready: false,
+              retryAfterMs,
+              reason: `${packageName}: npm attestation endpoint is not yet available (HTTP 404)`,
+            };
+          }
+          if (isTransientRegistryStatus(status)) {
+            return {
+              ready: false,
+              retryAfterMs,
+              reason: `${packageName}: npm attestation endpoint returned transient HTTP ${status}`,
+            };
+          }
+          invariant(
+            status === 200,
+            `${packageName}: npm attestation endpoint returned HTTP ${status}`,
+          );
+          let text;
+          try {
+            text = await response.text();
+          } catch (error) {
+            throw new RegistryRequestNetworkError(
+              `body read failed: ${error instanceof Error ? error.message : String(error)}`,
+              { cause: error },
+            );
+          }
+          let parsed;
+          try {
+            parsed = JSON.parse(text);
+          } catch {
+            throw new Error(`${packageName}: npm attestation endpoint returned invalid JSON`);
+          }
+          return { ready: true, body: parsed };
+        },
+      });
+      if (outcome.ready) {
+        responseBody = outcome.body;
+        responseReady = true;
+      } else {
+        lastObservation = outcome.reason;
+        pendingRetryAfterMs = outcome.retryAfterMs;
+      }
+    } catch (error) {
+      if (error instanceof RegistryDeadlineExceededError) {
+        const observation = error.lastObservation ?? lastObservation;
+        throw new RegistryDeadlineExceededError(
+          `${packageName}: npm attestation endpoint availability deadline exceeded (last observation: ${observation})`,
+          observation,
+        );
+      }
+      if (error instanceof RegistryRequestNetworkError) {
+        lastObservation = `${packageName}: npm attestation endpoint request failed: ${error.message}`;
+        pendingRetryAfterMs = null;
+      } else {
+        throw error;
+      }
+    }
+    if (responseReady) break;
+    const remainingMs = deadline - clockNow();
+    if (remainingMs <= 0) {
+      throw new RegistryDeadlineExceededError(
+        `${packageName}: npm attestation endpoint availability deadline exceeded (last observation: ${lastObservation})`,
+        lastObservation,
+      );
+    }
+    const waitMs = Math.max(nextDelayMs, pendingRetryAfterMs ?? 0);
+    await sleep(Math.min(waitMs, remainingMs));
+    nextDelayMs = Math.min(nextDelayMs * 2, maxDelayMs);
   }
+  const body = responseBody;
   invariant(isObjectRecord(body), `${packageName}: npm attestation response must be an object`);
   invariant(
     Array.isArray(body.attestations) && body.attestations.length > 0,
@@ -1651,8 +1893,15 @@ export async function planRegistryPublications({
   expectedIdentityUri = EXPECTED_PROVENANCE_IDENTITY_URI,
   expectedIssuer = EXPECTED_PROVENANCE_ISSUER,
   tufCachePath,
+  now = Date.now,
+  sleep = delay,
+  timeoutMs = PUBLISH_VISIBILITY_TIMEOUT_MS,
+  initialDelayMs = PUBLISH_VISIBILITY_INITIAL_DELAY_MS,
+  maxDelayMs = PUBLISH_VISIBILITY_MAX_DELAY_MS,
 }) {
   invariant(Array.isArray(packages) && packages.length === CLI_CLOSURE.length, "exactly ten validated packages are required");
+  validateVisibilityTiming({ timeoutMs, initialDelayMs, maxDelayMs });
+  const clockNow = createVisibilityClock(now);
   const registry = normalizeRegistryUrl(registryUrl);
   const plan = [];
   for (let index = 0; index < packages.length; index += 1) {
@@ -1781,6 +2030,11 @@ export async function planRegistryPublications({
       expectedIdentityUri,
       expectedIssuer,
       tufCachePath,
+      now: clockNow,
+      sleep,
+      timeoutMs,
+      initialDelayMs,
+      maxDelayMs,
     });
     plan.push({
       name: pkg.name,
@@ -1820,161 +2074,166 @@ export async function verifyPublishedPackage({
   sleep = delay,
 }) {
   const registry = normalizeRegistryUrl(registryUrl);
-  invariant(
-    Number.isSafeInteger(timeoutMs) && timeoutMs > 0,
-    "visibility timeoutMs must be a positive integer number of milliseconds",
-  );
-  invariant(
-    Number.isSafeInteger(initialDelayMs) && initialDelayMs > 0,
-    "visibility initialDelayMs must be a positive integer number of milliseconds",
-  );
-  invariant(
-    Number.isSafeInteger(maxDelayMs) && maxDelayMs >= initialDelayMs,
-    "visibility maxDelayMs must be an integer greater than or equal to initialDelayMs",
-  );
-  const clockNow = () => {
-    const value = now();
-    invariant(
-      typeof value === "number" && Number.isFinite(value),
-      "visibility clock must return a finite millisecond timestamp",
-    );
-    return value;
-  };
+  validateVisibilityTiming({ timeoutMs, initialDelayMs, maxDelayMs });
+  const clockNow = createVisibilityClock(now);
   const deadline = clockNow() + timeoutMs;
   let nextDelayMs = initialDelayMs;
   let attempts = 0;
-  let lastObservation;
+  let lastObservation = `${packageName}: ${RELEASE_VERSION} is not yet visible`;
+
+  const throwVisibilityTimeout = () => {
+    throw createRegistryVisibilityTimeoutError({
+      packageName,
+      version: RELEASE_VERSION,
+      timeoutMs,
+      attempts,
+      lastObservation,
+    });
+  };
 
   for (;;) {
+    if (deadline - clockNow() <= 0) {
+      throwVisibilityTimeout();
+    }
     attempts += 1;
     let pendingRetryAfterMs = null;
-    const packumentResult = await fetchPackumentForVisibility({
-      packageName,
-      registry,
-      fetchImpl,
-      now: clockNow,
-    });
-    if (!packumentResult.ready) {
-      lastObservation = packumentResult.reason;
-      pendingRetryAfterMs = packumentResult.retryAfterMs;
-    } else {
-      const packument = packumentResult.packument;
-      invariant(
-        packument.name === undefined || packument.name === packageName,
-        `${packageName}: published packument name mismatch: ${String(packument.name)}`,
-      );
-      const versions = packument.versions;
-      invariant(
-        versions !== null && typeof versions === "object" && !Array.isArray(versions),
-        `${packageName}: public registry packument versions must be an object`,
-      );
-      if (!Object.prototype.hasOwnProperty.call(versions, RELEASE_VERSION)) {
-        lastObservation = `${packageName}: ${RELEASE_VERSION} is absent from the public registry after publish`;
+    try {
+      const packumentResult = await fetchPackumentForVisibility({
+        packageName,
+        registry,
+        fetchImpl,
+        now: clockNow,
+        deadline,
+      });
+      if (!packumentResult.ready) {
+        lastObservation = packumentResult.reason;
+        pendingRetryAfterMs = packumentResult.retryAfterMs;
       } else {
-        const versionEntry = versions[RELEASE_VERSION];
+        const packument = packumentResult.packument;
         invariant(
-          versionEntry !== null && typeof versionEntry === "object" && !Array.isArray(versionEntry),
-          `${packageName}: published version metadata is invalid`,
+          packument.name === undefined || packument.name === packageName,
+          `${packageName}: published packument name mismatch: ${String(packument.name)}`,
         );
+        const versions = packument.versions;
         invariant(
-          versionEntry.name === packageName,
-          `${packageName}: published metadata name mismatch: ${String(versionEntry.name)}`,
+          versions !== null && typeof versions === "object" && !Array.isArray(versions),
+          `${packageName}: public registry packument versions must be an object`,
         );
-        invariant(
-          versionEntry.version === RELEASE_VERSION,
-          `${packageName}: published metadata version mismatch: ${String(versionEntry.version)}`,
-        );
-        invariant(
-          packument["dist-tags"]?.latest === RELEASE_VERSION,
-          `${packageName}: latest dist-tag must be ${RELEASE_VERSION} after publish, found ${String(packument["dist-tags"]?.latest)}`,
-        );
-        const dist = versionEntry.dist;
-        invariant(
-          dist !== null && typeof dist === "object" && !Array.isArray(dist),
-          `${packageName}: published metadata is missing dist`,
-        );
-        invariant(dist.integrity === expectedIntegrity, `${packageName}: published dist.integrity mismatch`);
-        invariant(dist.shasum === expectedShasum, `${packageName}: published dist.shasum mismatch`);
-        invariant(
-          typeof dist.tarball === "string" && isRegistryOriginUrl(dist.tarball, registry),
-          `${packageName}: published dist.tarball must be on the configured registry origin`,
-        );
-        const tarballResult = await fetchRegistryTarballForVisibility({
-          tarballUrl: dist.tarball,
-          registry,
-          fetchImpl,
-          now: clockNow,
-        });
-        if (!tarballResult.ready) {
-          lastObservation = `${packageName}: ${tarballResult.reason}`;
-          pendingRetryAfterMs = tarballResult.retryAfterMs;
+        if (!Object.prototype.hasOwnProperty.call(versions, RELEASE_VERSION)) {
+          lastObservation = `${packageName}: ${RELEASE_VERSION} is absent from the public registry after publish`;
         } else {
-          const registryBytes = tarballResult.bytes;
+          const versionEntry = versions[RELEASE_VERSION];
           invariant(
-            registryBytes.length === expectedBytes,
-            `${packageName}: published registry tarball size mismatch`,
-          );
-          verifyRegistryTarballBytes({
-            packageName,
-            bytes: registryBytes,
-            expectedBytes,
-            expectedSha256,
-            expectedIntegrity,
-            expectedShasum,
-          });
-
-          const attestations = dist.attestations;
-          invariant(
-            isObjectRecord(attestations),
-            `${packageName}: published metadata is missing dist.attestations`,
+            versionEntry !== null && typeof versionEntry === "object" && !Array.isArray(versionEntry),
+            `${packageName}: published version metadata is invalid`,
           );
           invariant(
-            isObjectRecord(attestations.provenance) &&
-              attestations.provenance.predicateType === SLSA_PROVENANCE_PREDICATE_TYPE,
-            `${packageName}: dist.attestations.provenance must declare predicateType ${SLSA_PROVENANCE_PREDICATE_TYPE}`,
+            versionEntry.name === packageName,
+            `${packageName}: published metadata name mismatch: ${String(versionEntry.name)}`,
           );
-          const subjectSha512 = expectedSha512 ?? sha512Hex(registryBytes);
-          const provenance = await verifyNpmProvenance({
-            packageName,
-            version: RELEASE_VERSION,
-            expectedSha512: subjectSha512,
-            attestationUrl: attestations.url,
-            registryUrl: registry,
+          invariant(
+            versionEntry.version === RELEASE_VERSION,
+            `${packageName}: published metadata version mismatch: ${String(versionEntry.version)}`,
+          );
+          invariant(
+            packument["dist-tags"]?.latest === RELEASE_VERSION,
+            `${packageName}: latest dist-tag must be ${RELEASE_VERSION} after publish, found ${String(packument["dist-tags"]?.latest)}`,
+          );
+          const dist = versionEntry.dist;
+          invariant(
+            dist !== null && typeof dist === "object" && !Array.isArray(dist),
+            `${packageName}: published metadata is missing dist`,
+          );
+          invariant(dist.integrity === expectedIntegrity, `${packageName}: published dist.integrity mismatch`);
+          invariant(dist.shasum === expectedShasum, `${packageName}: published dist.shasum mismatch`);
+          invariant(
+            typeof dist.tarball === "string" && isRegistryOriginUrl(dist.tarball, registry),
+            `${packageName}: published dist.tarball must be on the configured registry origin`,
+          );
+          const tarballResult = await fetchRegistryTarballForVisibility({
+            tarballUrl: dist.tarball,
+            registry,
             fetchImpl,
-            sigstoreVerifier,
-            expectedIdentityUri,
-            expectedIssuer,
-            tufCachePath,
+            now: clockNow,
+            deadline,
           });
-          const verifiedAttestation = provenance.attestations[0];
-          invariant(
-            verifiedAttestation !== undefined,
-            `${packageName}: npm SLSA provenance verification returned no subject`,
-          );
-          return {
-            name: packageName,
-            version: RELEASE_VERSION,
-            integrity: expectedIntegrity,
-            shasum: expectedShasum,
-            tarball: dist.tarball,
-            attestationUrl: provenance.attestationUrl,
-            provenancePredicate: verifiedAttestation.predicateType,
-            provenanceIdentity: verifiedAttestation.certificateIdentity,
-            provenanceIssuer: verifiedAttestation.certificateIssuer,
-          };
+          if (!tarballResult.ready) {
+            lastObservation = `${packageName}: ${tarballResult.reason}`;
+            pendingRetryAfterMs = tarballResult.retryAfterMs;
+          } else {
+            const registryBytes = tarballResult.bytes;
+            invariant(
+              registryBytes.length === expectedBytes,
+              `${packageName}: published registry tarball size mismatch`,
+            );
+            verifyRegistryTarballBytes({
+              packageName,
+              bytes: registryBytes,
+              expectedBytes,
+              expectedSha256,
+              expectedIntegrity,
+              expectedShasum,
+            });
+
+            const attestations = dist.attestations;
+            invariant(
+              isObjectRecord(attestations),
+              `${packageName}: published metadata is missing dist.attestations`,
+            );
+            invariant(
+              isObjectRecord(attestations.provenance) &&
+                attestations.provenance.predicateType === SLSA_PROVENANCE_PREDICATE_TYPE,
+              `${packageName}: dist.attestations.provenance must declare predicateType ${SLSA_PROVENANCE_PREDICATE_TYPE}`,
+            );
+            const subjectSha512 = expectedSha512 ?? sha512Hex(registryBytes);
+            const provenance = await verifyNpmProvenance({
+              packageName,
+              version: RELEASE_VERSION,
+              expectedSha512: subjectSha512,
+              attestationUrl: attestations.url,
+              registryUrl: registry,
+              fetchImpl,
+              sigstoreVerifier,
+              expectedIdentityUri,
+              expectedIssuer,
+              tufCachePath,
+              deadline,
+              now: clockNow,
+              sleep,
+              timeoutMs,
+              initialDelayMs,
+              maxDelayMs,
+            });
+            const verifiedAttestation = provenance.attestations[0];
+            invariant(
+              verifiedAttestation !== undefined,
+              `${packageName}: npm SLSA provenance verification returned no subject`,
+            );
+            return {
+              name: packageName,
+              version: RELEASE_VERSION,
+              integrity: expectedIntegrity,
+              shasum: expectedShasum,
+              tarball: dist.tarball,
+              attestationUrl: provenance.attestationUrl,
+              provenancePredicate: verifiedAttestation.predicateType,
+              provenanceIdentity: verifiedAttestation.certificateIdentity,
+              provenanceIssuer: verifiedAttestation.certificateIssuer,
+            };
+          }
         }
       }
+    } catch (error) {
+      if (error instanceof RegistryDeadlineExceededError) {
+        lastObservation = error.lastObservation ?? error.message;
+        throwVisibilityTimeout();
+      }
+      throw error;
     }
 
     const remainingMs = deadline - clockNow();
     if (remainingMs <= 0) {
-      throw createRegistryVisibilityTimeoutError({
-        packageName,
-        version: RELEASE_VERSION,
-        timeoutMs,
-        attempts,
-        lastObservation,
-      });
+      throwVisibilityTimeout();
     }
     const waitMs = Math.max(nextDelayMs, pendingRetryAfterMs ?? 0);
     await sleep(Math.min(waitMs, remainingMs));
@@ -2140,6 +2399,11 @@ export async function publishExistingRelease(options = {}) {
     expectedIdentityUri,
     expectedIssuer,
     tufCachePath: options.sigstoreTufCachePath,
+    now: options.now,
+    sleep: options.sleep,
+    timeoutMs: visibilityTimeoutMs,
+    initialDelayMs: visibilityInitialDelayMs,
+    maxDelayMs: visibilityMaxDelayMs,
   });
 
   const publishEnv = createSubprocessEnv(env);

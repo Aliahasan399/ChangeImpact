@@ -29,16 +29,21 @@ changeimpact --help
 
 Or run without a global install: `npx --yes @changeimpact/cli@1.0.0 --version`.
 
-> **Publication prerequisite:** `@changeimpact/core@1.0.0` is publicly visible
-> on npm with verified provenance; the remaining nine packages still expose
-> only the public `0.0.0-stage` placeholder, and ten `0.0.1-bootstrap` staged
-> submissions remain pending and untouched (staged submissions, not published
-> package versions). Finish publishing the remaining nine with the manually
-> gated no-rebuild mode in [PACKAGING.md](PACKAGING.md), which waits for npm's
-> publish-time malware-scanning visibility delay, verifies and skips the
-> visible core, and publishes the remaining packages in dependency order.
-> Until all ten `1.0.0` packages are visible, use the clean-room tarball
-> verification below.
+**Publication status:** `@changeimpact/core@1.0.0` is published on npm with a
+matching original `v1.0.0` release tarball hash and verified npm cryptographic
+provenance. The remaining nine packages are **not yet published** at `1.0.0`
+(they still expose `0.0.0-stage` placeholders). All ten npm Trusted Publishers
+are configured for GitHub repository `Aliahasan399/ChangeImpact` and workflow
+`release.yml` with direct publishing permission enabled, and the GitHub
+repository variable `NPM_TRUSTED_PUBLISHING_ENABLED=true` has been created. The
+ten `0.0.1-bootstrap` staged submissions remain pending and untouched (staged
+submissions, not published package versions), and the original `v1.0.0`
+GitHub Release and its 14 assets remain unchanged. Finish publication with the
+manually gated no-rebuild mode in [PACKAGING.md](PACKAGING.md), which waits for
+npm's publish-time malware-scanning visibility delay, cryptographically
+verifies and skips the published core, and publishes the remaining nine
+packages in dependency order. Until all ten `1.0.0` packages are publicly
+visible, use the clean-room tarball verification below.
 
 ## Verify a sample repository
 
@@ -59,7 +64,7 @@ impact.json --no-network` (exit 0, `impact-report@1.1`). `changes` and
 Exit codes: `0` success, `1` risk policy gate failed (`--fail-on`), `2`
 usage/repository error, `3` analysis/hard-limit failure.
 
-## Clean-room verification from source (pre-publication / release check)
+## Clean-room verification from source (tarball/release check)
 
 Requires Node 24, pnpm 11.9, Git, and network access for npm's third-party
 dependencies (commander, typescript, zod, Prisma packages, pg, BullMQ,
