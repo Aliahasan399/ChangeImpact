@@ -29,11 +29,15 @@ changeimpact --help
 
 Or run without a global install: `npx --yes @changeimpact/cli@1.0.0 --version`.
 
-> **Publication prerequisite:** `@changeimpact/cli@1.0.0` is built and
-> clean-room verified by this repository, but actual npm publication requires
-> operator setup of the `@changeimpact` scope and npm trusted publishers
-> (see [PACKAGING.md](PACKAGING.md)). Until that exists, use the clean-room
-> tarball verification below.
+> **Publication prerequisite:** The ten public package names exist on npm with
+> public `0.0.0-stage` placeholders; ten `0.0.1-bootstrap` staged submissions
+> remain pending and untouched (staged submissions, not published package
+> versions); and no `1.0.0` version has been published yet. npm Trusted
+> Publisher configuration and the repository variable
+> `NPM_TRUSTED_PUBLISHING_ENABLED` remain outstanding. See
+> [PACKAGING.md](PACKAGING.md), including the manually gated no-rebuild mode
+> for publishing the existing `v1.0.0` release assets. Until publication
+> occurs, use the clean-room tarball verification below.
 
 ## Verify a sample repository
 
